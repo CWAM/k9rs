@@ -1,0 +1,24 @@
+# k9rs
+
+A Kubernetes terminal UI written in Rust — a ground-up rewrite of
+[k9s](https://github.com/derailed/k9s), aiming to be faster, leaner, and more
+capable, borrowing ideas from Lens and from best-in-class Rust CLIs such as
+ripgrep and bat.
+
+> Status: **planning**. No code yet — see the roadmap.
+
+## Docs
+
+| Doc | What it is |
+|---|---|
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Phased plan from skeleton to 1.0 and beyond |
+| [docs/research/](docs/research/) | Source research: k9s architecture, GitHub feature requests, Lens & competitors, Rust ecosystem |
+| [docs/adr/](docs/adr/) | Architecture Decision Records |
+
+## Goals
+
+1. Feature parity with k9s for daily workflows, with less code: one generic
+   resource pipeline instead of per-kind copy-paste.
+2. Fast on big clusters: bounded memory, virtualized tables, incremental updates.
+3. Features k9s users have asked for for years, plus the best of Lens, in a terminal.
+4. Compatible where it counts: reads existing k9s config, skins, aliases and plugins.
