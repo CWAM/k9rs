@@ -1,0 +1,316 @@
+# k9rs Roadmap
+
+_Last updated: 2026-12-20 · Status: proposal, open for review_
+
+k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
+The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
+plus the features k9s users have asked for for years and the best of Lens,
+in a smaller, faster and better-tested codebase.
+
+This roadmap is built on four research documents in [`research/`](research/):
+
+| Doc | Used for |
+|---|---|
+| [k9s-architecture.md](research/k9s-architecture.md) | What k9s does, how it's built, and which of its code to leave behind |
+| [feature-requests.md](research/feature-requests.md) | What users ask for, ranked by 👍, plus the bugs that reveal design flaws |
+| [lens-and-competitors.md](research/lens-and-competitors.md) | Lens, Freelens, Headlamp, kdash, kubetui, Aptakube, Radar and krew plugins |
+| [rust-ecosystem.md](research/rust-ecosystem.md) | Crate choices (versions verified 2026-12-20) and patterns from ripgrep, bat, gitui and helix |
+
+Key decisions are recorded as ADRs in [`adr/`](adr/).
+
+---
+
+## 1. Why a rewrite, not a port
+
+k9s is about 50.6k lines of Go in `internal/`, and much of it repeats itself:
+
+| k9s today | Effect | k9rs answer |
+|---|---|---|
+| 41 of 50 `render/*.go` files repeat the same Header/Render/`specs.realize` boilerplate | Every new kind means a new file; behaviour drifts | **One descriptor-driven resource engine** ([ADR-0002](adr/0002-descriptor-driven-resources.md)) |
+| 4 hand-maintained GVR registries (`model/registry.go`, `dao/accessor.go`, `view/registrar.go`, `dao/registry.go`) | Adding a kind touches 3–4 files | One registry, built at startup from discovery plus built-in descriptors |
+| Extender decorator chains (`NewPortForwardExtender(NewVulnerabilityExtender(NewRestartExtender(…))))`) and `logOptions` copied into 6 views | Copy-paste views | **Actions as data**: capability table plus key map |
+| Pod status computed twice (`render/pod.go:465` and `:569`) | Table and sanitize can disagree | One `pod_status()` used by table, health, pulses and xray |
+| Poll-over-cache: re-list and re-render **every row every 2 s**; generic kinds and CRDs re-list from the API server every tick | Slow above ~5–10k rows (#1462); API load (#1715, #4375, #4248) | **Watch-driven incremental updates** with a virtualised table ([ADR-0001](adr/0001-watch-driven-data-plane.md)) |
+| Shells out to `kubectl` for edit, shell, attach and dir (10 call sites) | Hidden runtime dependency, untestable | **Native exec, attach and edit** through kube-rs ([ADR-0004](adr/0004-native-operations.md)) |
+| Embedded grype and syft (`go.mod` is ~430 lines) | Heavy build and binary | Optional feature or external process ([ADR-0007](adr/0007-optional-heavy-features.md)) |
+| Global mutable registries, back-edges between packages, 16 `BOZO`s | Races on context switch, hard to test | Layered crates with no back-edges; `ClusterSession` per context |
+| No end-to-end tests, no screen snapshots, `dao` under-tested (19 of 49 files) | Regressions in logs, exec and port-forward | Snapshot tests for screens, a fake API server, and kind/KWOK end-to-end runs in CI |
+
+A line-by-line port would carry all of this over. The plan instead keeps
+**k9s's UX and config formats** and rebuilds the internals.
+
+---
+
+## 2. Principles
+
+1. **Keyboard-first, k9s-familiar.** Default keys match k9s. A `--keymap vim|k9s|emacs` preset and full remapping are first-class (#625, #1318).
+2. **Fast at any cluster size.** Watch, don't poll. Format only the rows on screen. Sort and filter off the render thread. Re-render only what changed.
+3. **Data over code.** Columns, actions, aliases, jumps and themes are declarative. Rust code is only for truly computed values such as pod status or CPU %.
+4. **Safe by default.** Destructive actions are RBAC-aware, read-only mode is enforced everywhere, and high-blast-radius deletes need the resource name typed to confirm (#319, #2819, #4478, #4292).
+5. **Honest errors.** A status bar and error pane replace "check the log file". k9rs starts in a degraded mode with limited RBAC instead of panicking (#2465, #724).
+6. **Drop-in for k9s users.** k9rs reads existing k9s `config.yaml`, skins, aliases, hotkeys, `views.yaml`, `plugins.yaml` and `jumps.yaml` ([ADR-0005](adr/0005-k9s-config-compatibility.md)).
+7. **No redundant code, enforced by tooling.** See §6.
+8. **Single static binary with no runtime dependencies.** `kubectl` is only an optional fallback.
+
+---
+
+## 3. Architecture at a glance
+
+```
+                ┌──────────────────────── k9rs (bin) ────────────────────────┐
+                │ clap CLI · panic hook (restores terminal) · tracing init   │
+                └──────────────┬─────────────────────────────────────────────┘
+                               ▼
+  k9rs-tui ── ratatui + crossterm · TEA loop (Action enum) · view stack · keymap trie
+     │         virtualised table · syntect YAML/JSON · charts · mouse hit-map
+     ▼
+  k9rs-resources ── descriptors per GVK (columns, health, sort keys, capabilities)
+     │              computed fns (pod_status, node_roles, ready, cpu%)
+     │              generic fallback = server-side Table columns
+     ├── k9rs-filter ── regex smart-case · inverse · label selector · nucleo fuzzy · jq (opt)
+     ├── k9rs-config ── k9s-compatible loaders · layering · schemars JSON Schemas · miette errors
+     ├── k9rs-plugin ── k9s shell plugins · $VAR expansion · (later) JSON-RPC host
+     ▼
+  k9rs-kube ── ClusterSession · kubeconfig (multi-file) · discovery + aliases
+     │          ReflectorManager (one watch per GVK+scope, shared, metadata-only when possible)
+     │          logs · exec/attach · port-forward · metrics.k8s.io · RBAC can-i cache
+     ▼
+  k9rs-core ── Gvr ids · Row/Column/Delta model · Quantity · Action/Event enums · jobs
+                (no I/O, no UI)
+
+  k9rs-testkit ── fake API server · fixtures · TestBackend + insta helpers · kind/KWOK harness
+```
+
+Dependencies only point downward. `k9rs-kube` has no UI dependencies, so it can
+also power headless subcommands (`k9rs get`, `k9rs export`) and the MCP server
+planned for Phase 4. The rule of thumb, borrowed from ripgrep, is to split a crate
+off only when it has a clean API and a second consumer. `filter` and `plugin`
+qualify. Highlighting stays inside `tui` until something else needs it.
+
+**Core stack** (versions as of 2026-12-20, see the
+[dependency shortlist](research/rust-ecosystem.md#9-dependency-shortlist-all-versions-verified-on-cratesio-2026-12-20-unless-noted)):
+
+| Area | Choice |
+|---|---|
+| Kubernetes client | `kube` / `kube-runtime` 5.3, `k8s-openapi` 0.29, `rustls-tls` |
+| Terminal UI | `ratatui` 0.30 (pinned `~0.30`; 0.31 has breaking changes pending), `crossterm` 0.29 |
+| Async runtime | `tokio` |
+| Filtering | `regex`, `nucleo` |
+| Highlighting and diffs | `syntect` (pure-Rust engine, small embedded dump, bat-style), `similar` |
+| Config and YAML | `serde-saphyr` (`serde_yaml` is deprecated), `schemars` |
+| CLI, errors, logs | `clap`, `thiserror` + `color-eyre`, `tracing` |
+| Testing | `insta` + `TestBackend`, `cargo-nextest` |
+| Release | `cargo-dist` |
+
+MSRV follows kube (currently 1.95). Edition 2024.
+
+---
+
+## 4. Phases
+
+Version numbers are targets, not dates. Each phase ends with exit criteria that
+can be measured. Issue numbers refer to `derailed/k9s`.
+
+### Phase 0 — Foundations (`v0.0.x`, internal)
+
+Goal: a workspace where it is easier to do the right thing than to cut corners.
+
+- [ ] Cargo workspace with the crates above, shared `[workspace.dependencies]`, workspace `[lints]` (`clippy::pedantic` warn, `unsafe_code = "forbid"`), `rust-toolchain.toml`, edition 2024.
+- [ ] CI (GitHub Actions) on Linux, macOS and Windows:
+  - fmt, clippy `-D warnings`, nextest, doc tests
+  - `cargo-deny` (licences and advisories), `cargo-machete` (unused dependencies)
+  - MSRV check and the duplication gate (§6)
+- [ ] `k9rs-testkit`: a fake API server (`wiremock`, or a kube `Client` over `tower-test`) plus a `TestBackend` → `insta` snapshot helper.
+- [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
+- [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
+- [ ] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
+
+**Exit:** CI is green on 3 OSes. An empty TUI opens and quits, restoring the terminal even on panic. The KWOK benchmark harness runs.
+
+### Phase 1 — Read-only core (`v0.1`) — "browse anything, fast"
+
+Goal: replace k9s for looking at a cluster, and beat it on large clusters.
+
+- [ ] **Connectivity:**
+  - kubeconfig with multiple `KUBECONFIG` files (#829), contexts and namespaces
+  - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
+  - a limited-RBAC degraded mode (#724, #2687)
+- [ ] **Discovery:**
+  - aggregated discovery at startup, cached on disk
+  - CRDs added after startup are picked up live (#4274)
+  - an alias registry built from short names, singulars and `aliases.yaml`
+- [ ] **Data plane ([ADR-0001](adr/0001-watch-driven-data-plane.md)):**
+  - `ReflectorManager` with one shared watch per (GVK, scope)
+  - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
+  - incremental row deltas
+- [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
+  - built-in descriptors for the ~40 kinds k9s renders specially
+  - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
+- [ ] **Virtualised table:**
+  - format only the visible window
+  - sort with typed values (`Quantity`, durations, ints), fixing #3793 and #4423
+  - wide mode, column sort keys, marks
+- [ ] **Command and filter:**
+  - `:` grammar (`:pod kube-system /re -l app=x @ctx`) with a single tested parser
+  - `/` filter: regex with smart case (ripgrep), `!` inverse, `-l`, `-f` fuzzy (nucleo)
+- [ ] **Detail views:**
+  - YAML and describe with syntect highlighting, search with `n`/`N`, and copy that keeps brackets intact (#4379)
+  - secret decode toggle (#1017, #4080)
+- [ ] **Events view** and an events tab per resource (#784, #1678).
+- [ ] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
+- [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
+
+**Exit (measured on KWOK):**
+- With 50k pods across all namespaces, the first rows render ≤ 1 s after watch sync.
+- Scrolling stays ≥ 30 FPS, and filter results update ≤ 100 ms after a keystroke.
+- RSS is under half of k9s on the same cluster (the benchmark records both).
+- Zero API-server list calls in steady state, only watches. Verified with apiserver audit logs.
+
+### Phase 2 — Daily-driver parity (`v0.5`, public beta)
+
+Goal: a k9s user can switch and not miss anything they use every day.
+
+- [ ] **Logs v1 ([ADR-0001](adr/0001-watch-driven-data-plane.md) §logs):**
+  - a bounded ring buffer with a visible "N lines dropped" counter (k9s drops lines silently)
+  - automatic reconnect that resumes with `sinceTime` (#1228, #1399, #901)
+  - follow, previous, timestamps, wrap, fast horizontal scroll (#1705, #4337)
+  - container picker, time ranges, save with a configurable path (#343), local-timezone timestamps (#1302)
+- [ ] **Native operations ([ADR-0004](adr/0004-native-operations.md)):**
+  - exec/shell and attach over WebSocket v5, with a `kubectl` fallback for SPDY-only clusters
+  - edit with `$EDITOR` and server-side apply, with a conflict view on failure
+  - robust suspend and resume, including when the terminal is resized during the edit (#4425)
+- [ ] **Actions:**
+  - delete with propagation and force, using typed-name confirmation for dangerous deletes
+  - scale and restart; set image (#603); ReplicaSet rollback
+  - CronJob trigger and suspend; node cordon and drain; kill
+  - quick scale (#12); bracketed paste can't trigger actions (#4292)
+- [ ] **Port-forward manager:**
+  - native kube-rs `Portforwarder` with IPv6 (#4398)
+  - forward from a Service to its pods (#4299)
+  - a list of active forwards with auto-reconnect
+- [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
+- [ ] **k9s compatibility ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
+  - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
+  - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
+  - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
+  - key-conflict detection for plugins (#4234)
+- [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
+- [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).
+- [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
+- [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
+
+**Exit:**
+- Parity checklist complete against the k9s feature inventory in [k9s-architecture.md §4](research/k9s-architecture.md#4-complete-feature-inventory), except the items deferred by [ADR-0007](adr/0007-optional-heavy-features.md).
+- End-to-end tests on kind cover logs, exec, edit, port-forward, scale, delete and drain.
+- No `kubectl` needed on PATH.
+
+### Phase 3 — Beyond k9s (`v1.0`)
+
+Goal: ship the features k9s closed as "not planned" that users still want, plus the best of Lens.
+
+**Logs v2 — best-in-class**
+- [ ] Combined streams from several pods and containers, coloured per source, selected by workload, label or regex (#827; stern and kubetui).
+- [ ] JSON log mode: detect, pretty-print, filter by field and level, optional `jaq` expressions (#364, 147 👍).
+- [ ] Pipe the visible buffer to an external command (#785). Search and highlighting work like ripgrep.
+
+**Navigation and workspace**
+- [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
+- [ ] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens).
+- [ ] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
+
+**Multi-scope views**
+- [ ] Choose several namespaces at once (#1679).
+- [ ] Mixed-kind views (#771) — "workloads" generalised to any user-defined set of kinds.
+
+**Insight**
+- [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
+- [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
+- [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
+- [ ] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512).
+
+**Workflows**
+- [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
+- [ ] File copy between a pod and your machine with progress, over a native tar stream (#658).
+- [ ] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969).
+- [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
+
+**Theming:** per-cluster skin selected by a regex (#1487), the system 16-colour theme (#1234), correct truecolor and 256-colour detection under tmux (#4285).
+
+**Exit:**
+- Each P0 and P1 recommendation in [feature-requests.md §5](research/feature-requests.md#5-recommendations-for-k9rs) is shipped or explicitly deferred with a reason.
+- The Phase 1 performance budgets still hold.
+
+### Phase 4 — Platform (`v1.x`)
+
+- [ ] **Merged multi-cluster views** with a `CONTEXT` column (Aptakube), and a k9s issue that is still open (#4480). One `ClusterSession` per context feeds a merged store.
+- [ ] **GitOps status:** Argo CD Applications and Flux Kustomizations and HelmReleases, showing sync, health and drift.
+- [ ] **Security:** read Trivy Operator and Kubescape report CRDs, plus an optional `grype` or `trivy` subprocess scan ([ADR-0007](adr/0007-optional-heavy-features.md)). Show policy, Gateway API and admission-policy views (Lens 2026.5).
+- [ ] **Event retention:** a local SQLite store keeps events past the cluster's roughly 1 h default (Radar).
+- [ ] **Plugins tier 1:** JSON-RPC over stdio for column providers, custom views and hooks ([ADR-0006](adr/0006-plugin-tiers.md)).
+- [ ] **`k9rs-mcp`:** a separate MCP server binary that reuses `k9rs-kube`. Read-only by default, with the same RBAC checks (Lens and Radar ship one).
+- [ ] **Optional AI assistant panel:** bring your own OpenAI-compatible or local endpoint. Opt-in, and every action needs confirmation.
+- [ ] Discover clusters through the `aws`, `az` and `gcloud` CLIs. Auto-update check (#657).
+
+---
+
+## 5. What we deliberately leave behind
+
+| k9s feature or code | Decision |
+|---|---|
+| Embedded grype and syft scanning | Optional cargo feature or subprocess, off by default ([ADR-0007](adr/0007-optional-heavy-features.md)) |
+| Built-in `hey` benchmarks | Deferred. A small `reqwest`-based load tool may return behind a feature |
+| Popeye docs (no implementation in the code) | Dropped. Phase 4 security reports replace it |
+| `PodSecurityPolicy`, hard-coded deprecated GVRs | Dropped. Discovery decides what exists |
+| `cow` Easter egg | Something better, later 🙂 |
+| The `model1/pool.go` duplicate, four fsnotify watchers, the `perf`, `slogs` and `color` packages | Replaced by one `notify` watcher service, `tracing` and `tokio` |
+| tview `Pages` and form dialogs | ratatui modal stack |
+
+---
+
+## 6. Keeping redundancy out
+
+The project brief asks for redundant code to be caught and removed. That is a
+process, not a one-time cleanup:
+
+- **Architecture:** each concept has one owner. One registry, one pod-status function, one action table, one watcher service, one filter engine. Adding a resource kind should be a descriptor entry. A PR that adds a per-kind view file needs a written reason.
+- **CI gates:**
+  - `cargo-machete` for unused dependencies.
+  - `clippy` with `-D warnings`.
+  - A copy-paste detector (`jscpd`, or `similarity-rs` if it is good enough) over `crates/`, with a low threshold that ratchets down.
+  - `cargo-llvm-cov` coverage, so dead code shows up as uncovered.
+  - `cargo-deny` for duplicate crate versions.
+- **Review checklist:** "Does this duplicate an existing helper? Could it be a descriptor or config entry instead of code?"
+- **Quarterly pass:** a `cargo-udeps` and dead-code sweep, tracked as an issue.
+
+---
+
+## 7. Risks and open questions
+
+| Risk | Mitigation |
+|---|---|
+| kube-rs has no SPDY, so some old or proxied clusters can't exec or port-forward | `kubectl` fallback behind `--legacy-exec`, detected automatically on a protocol failure |
+| No typed `metrics.k8s.io` or server-side `Table` types in kube-rs | Small in-house serde types and a `Quantity` parser in `k9rs-core`, property-tested |
+| ratatui 0.31 breaking changes | Pin `~0.30`. Isolate widget use inside `k9rs-tui`. Plan one migration PR |
+| MSRV 1.95 is recent | Accept it, and document it clearly. Distribute binaries so most users never compile |
+| `serde-saphyr` key order when emitting k8s YAML | Prototype in Phase 0. Fall back to `serde_json::Value` with `preserve_order` |
+| Embedded terminal pane (`tui-term`) for exec vs suspend-and-spawn | Phase 2 ships suspend-and-spawn. An embedded pane is a Phase 3 spike |
+| k9s config compatibility drifting as k9s evolves | Compatibility tests against k9s's own JSON Schemas and `testdata/`. Pin to a k9s version per k9rs release |
+| Scope creep from Lens-style features | The Phase 3 and 4 exits need the Phase 1 performance budgets to still hold |
+
+**Open questions for the maintainer:**
+1. Licence: Apache-2.0 to match k9s, or MIT OR Apache-2.0 (the Rust convention)?
+2. Config home: share `~/.config/k9s` read-only, or use `~/.config/k9rs` with import? ADR-0005 proposes reading k9s files and writing k9rs files.
+3. Supported Kubernetes window: the last 4 minors (`k8s-openapi` `v1_34`–`v1_37`)?
+
+---
+
+## 8. Checkpoints
+
+| Checkpoint | What it means |
+|---|---|
+| `docs/research/*` committed | Research frozen as of 2026-12-20 |
+| `docs/ROADMAP.md` + `docs/adr/0001-0008` | Plan proposed; ADRs move to *Accepted* after review |
+| Tag `v0.0.1` | End of Phase 0 |
+| Tag `v0.1.0` | Read-only core plus the scale benchmark results |
+| Tag `v0.5.0` | Parity beta |
+| Tag `v1.0.0` | Beyond k9s |
