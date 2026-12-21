@@ -4,6 +4,9 @@
 //! throwaway cluster through [`E2E_ENV`] / [`BENCH_ENV`]. When the variable is unset every
 //! test prints a note and returns, so `cargo test --workspace` stays offline and green.
 
+#[cfg(unix)]
+pub mod pty;
+
 use std::path::PathBuf;
 use std::time::Duration;
 

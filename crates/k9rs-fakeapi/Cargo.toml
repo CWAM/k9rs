@@ -1,0 +1,36 @@
+[package]
+name = "k9rs-fakeapi"
+description = "In-memory fake Kubernetes API server for local UI tests and demos (no cluster, no container runtime)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "k9rs-fakeapi"
+path = "src/main.rs"
+
+[dependencies]
+async-stream.workspace = true
+axum.workspace = true
+bytes.workspace = true
+clap.workspace = true
+form_urlencoded.workspace = true
+futures.workspace = true
+http.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+serde-saphyr.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "net"] }

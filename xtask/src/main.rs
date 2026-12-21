@@ -1,6 +1,7 @@
-//! Developer tasks: `cargo xtask <ci|e2e|bench|schema>`.
+//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema>`.
 
 mod bench;
+mod demo;
 mod e2e;
 
 use std::process::{Command, ExitCode};
@@ -10,14 +11,16 @@ fn main() -> ExitCode {
         Some("ci") => ci(),
         Some("e2e") => e2e::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("bench") => bench::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("demo") => demo::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("schema") => schema(),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|e2e|bench|schema>
+                "usage: cargo xtask <ci|e2e|bench|demo|schema>
 
   ci      fmt --check, clippy -D warnings, test
   e2e     end-to-end tests on a throwaway kind cluster (see --help)
   bench   scale benchmark on a KWOK cluster (see --help)
+  demo    try the UI against an in-memory fake API (no cluster needed)
   schema  write JSON schemas to schema/"
             );
             ExitCode::from(2)

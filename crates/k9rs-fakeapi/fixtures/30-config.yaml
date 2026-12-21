@@ -1,0 +1,33 @@
+apiVersion: v1
+kind: Service
+metadata: {name: web, namespace: default, creationTimestamp: "-3d", labels: {app: web}}
+spec:
+  type: ClusterIP
+  clusterIP: 10.96.12.34
+  selector: {app: web}
+  ports: [{name: http, port: 80, targetPort: 80, protocol: TCP}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kube-dns, namespace: kube-system, creationTimestamp: "-30d"}
+spec:
+  type: ClusterIP
+  clusterIP: 10.96.0.10
+  ports: [{name: dns, port: 53, protocol: UDP}, {name: dns-tcp, port: 53, protocol: TCP}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: app-config, namespace: default, creationTimestamp: "-3d"}
+data:
+  LOG_LEVEL: info
+  FEATURE_FLAGS: "a,b,c"
+---
+apiVersion: v1
+kind: Secret
+metadata: {name: db-credentials, namespace: default, creationTimestamp: "-6d"}
+type: Opaque
+data: {username: YWRtaW4=, password: czNjcjN0}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: default, namespace: default, creationTimestamp: "-30d"}

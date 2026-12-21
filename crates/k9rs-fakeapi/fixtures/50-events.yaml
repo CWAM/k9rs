@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Event
+metadata: {name: crashloop.backoff, namespace: default, creationTimestamp: "-3m"}
+type: Warning
+reason: BackOff
+message: "Back-off restarting failed container fail in pod crashloop"
+count: 42
+lastTimestamp: "-3m"
+firstTimestamp: "-2h"
+involvedObject: {kind: Pod, name: crashloop, namespace: default, apiVersion: v1}
+source: {component: kubelet, host: k9rs-worker}
+---
+apiVersion: v1
+kind: Event
+metadata: {name: pending-pod.failedscheduling, namespace: default, creationTimestamp: "-19m"}
+type: Warning
+reason: FailedScheduling
+message: "0/3 nodes are available: 3 Insufficient cpu."
+count: 4
+lastTimestamp: "-19m"
+firstTimestamp: "-20m"
+involvedObject: {kind: Pod, name: pending-pod, namespace: default, apiVersion: v1}
+source: {component: default-scheduler}
+---
+apiVersion: v1
+kind: Event
+metadata: {name: web-abcde.scheduled, namespace: default, creationTimestamp: "-3d"}
+type: Normal
+reason: Scheduled
+message: "Successfully assigned default/web-7d9f8b6c5-abcde to k9rs-worker"
+count: 1
+lastTimestamp: "-3d"
+firstTimestamp: "-3d"
+involvedObject: {kind: Pod, name: web-7d9f8b6c5-abcde, namespace: default, apiVersion: v1}
+source: {component: default-scheduler}

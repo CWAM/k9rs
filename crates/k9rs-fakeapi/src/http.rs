@@ -1,0 +1,1043 @@
+//! HTTP routing and handlers.
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::response::Response;
+use bytes::Bytes;
+use http::{Method, StatusCode, header};
+use serde_json::{Value, json};
+
+use crate::registry::Res;
+use crate::select::{FieldSelector, Selector};
+use crate::store::{ApiError, Key, Store, WatchStart};
+use crate::{patch, synth, table};
+
+/// State shared by all handlers.
+pub struct Shared {
+    /// The object store.
+    pub store: Arc<Store>,
+    /// Denied verbs (`*` = all); enforced and reported by access reviews.
+    pub deny: Vec<String>,
+    /// Interval between lines of a followed log.
+    pub log_interval: Duration,
+}
+
+type Query = HashMap<String, String>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fmt {
+    Json,
+    Table,
+    Partial,
+}
+
+fn accept_fmt(accept: &str) -> Fmt {
+    for part in accept.split(',') {
+        if part.contains("as=Table") {
+            return Fmt::Table;
+        }
+        if part.contains("as=PartialObjectMetadata") {
+            return Fmt::Partial;
+        }
+        if part.trim().starts_with("application/json") {
+            return Fmt::Json;
+        }
+    }
+    Fmt::Json
+}
+
+fn resp(code: u16, ctype: &str, body: impl Into<Body>) -> Response {
+    let mut r = Response::new(body.into());
+    *r.status_mut() = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
+    if let Ok(v) = header::HeaderValue::from_str(ctype) {
+        r.headers_mut().insert(header::CONTENT_TYPE, v);
+    }
+    r
+}
+
+fn json_resp(code: u16, v: &Value) -> Response {
+    resp(code, "application/json", v.to_string())
+}
+
+fn err(e: &ApiError) -> Response {
+    json_resp(e.code, &e.status())
+}
+
+enum Route {
+    Health,
+    Version,
+    CoreRoot,
+    GroupsRoot,
+    Group(String),
+    GroupVersion(String, String),
+    Resource {
+        group: String,
+        version: String,
+        ns: Option<String>,
+        plural: String,
+        name: Option<String>,
+        sub: Option<String>,
+        legacy_watch: bool,
+    },
+    Unknown,
+}
+
+fn route(store: &Store, path: &str) -> Route {
+    let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let (group, version, rest): (String, String, &[&str]) = match segs.as_slice() {
+        ["healthz" | "readyz" | "livez", ..] => return Route::Health,
+        ["version"] => return Route::Version,
+        ["api"] => return Route::CoreRoot,
+        ["apis"] => return Route::GroupsRoot,
+        ["apis", g] => return Route::Group((*g).into()),
+        ["api", v, rest @ ..] => (String::new(), (*v).into(), rest),
+        ["apis", g, v, rest @ ..] => ((*g).into(), (*v).into(), rest),
+        _ => return Route::Unknown,
+    };
+    if rest.is_empty() {
+        return Route::GroupVersion(group, version);
+    }
+    let (legacy_watch, rest) = if rest[0] == "watch" {
+        (true, &rest[1..])
+    } else {
+        (false, rest)
+    };
+    if rest.is_empty() {
+        return Route::Unknown;
+    }
+    let namespaced_form = rest[0] == "namespaces"
+        && rest.len() >= 3
+        && store
+            .find(&group, &version, rest[2])
+            .is_some_and(|r| r.namespaced);
+    let (ns, r) = if namespaced_form {
+        (Some(rest[1].to_owned()), &rest[2..])
+    } else {
+        (None, rest)
+    };
+    Route::Resource {
+        group,
+        version,
+        ns,
+        plural: r[0].into(),
+        name: r.get(1).map(|s| (*s).into()),
+        sub: r.get(2).map(|s| (*s).into()),
+        legacy_watch,
+    }
+}
+
+/// The catch-all handler.
+pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = match axum::body::to_bytes(body, 64 << 20).await {
+        Ok(b) => b,
+        Err(e) => return err(&ApiError::bad_request(e.to_string())),
+    };
+    let q: Query = parts
+        .uri
+        .query()
+        .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
+        .unwrap_or_default();
+    let hdr = |n: header::HeaderName| {
+        parts
+            .headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned()
+    };
+    let accept = hdr(header::ACCEPT);
+    let ctype = hdr(header::CONTENT_TYPE);
+    let ctx = Ctx {
+        sh: &sh,
+        q,
+        accept,
+        ctype,
+        body,
+    };
+    ctx.dispatch(&parts.method, parts.uri.path())
+}
+
+struct Ctx<'a> {
+    sh: &'a Shared,
+    q: Query,
+    accept: String,
+    ctype: String,
+    body: Bytes,
+}
+
+impl Ctx<'_> {
+    fn denied(&self, verb: &str) -> bool {
+        self.sh.deny.iter().any(|d| d == "*" || d == verb)
+    }
+
+    fn body_json(&self) -> Result<Value, ApiError> {
+        if self.ctype.contains("yaml") {
+            let text = std::str::from_utf8(&self.body)
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            serde_saphyr::from_str(text).map_err(|e| ApiError::bad_request(e.to_string()))
+        } else {
+            serde_json::from_slice(&self.body).map_err(|e| ApiError::bad_request(e.to_string()))
+        }
+    }
+
+    fn flag(&self, k: &str) -> bool {
+        self.q.get(k).is_some_and(|v| v == "true" || v == "1")
+    }
+
+    fn dispatch(&self, method: &Method, path: &str) -> Response {
+        let store = &self.sh.store;
+        match route(store, path) {
+            Route::Health => resp(200, "text/plain", "ok"),
+            Route::Version => json_resp(
+                200,
+                &json!({"major": "1", "minor": "31", "gitVersion": "v1.31.0-k9rs-fake",
+                        "gitCommit": "fake", "gitTreeState": "clean", "buildDate": "2026-01-01T00:00:00Z",
+                        "goVersion": "go1.23", "compiler": "gc", "platform": "linux/amd64"}),
+            ),
+            Route::CoreRoot => self.core_root(),
+            Route::GroupsRoot => self.groups_root(),
+            Route::Group(g) => self.group(&g),
+            Route::GroupVersion(g, v) => self.group_version(&g, &v),
+            Route::Resource {
+                group,
+                version,
+                ns,
+                plural,
+                name,
+                sub,
+                legacy_watch,
+            } => {
+                let Some(res) = store.find(&group, &version, &plural) else {
+                    return err(&ApiError::not_found(format!(
+                        "the server could not find the requested resource ({path})"
+                    )));
+                };
+                if res.namespaced && ns.is_none() && name.is_some() {
+                    return err(&ApiError::not_found("namespace-less object"));
+                }
+                self.resource(
+                    method,
+                    &res,
+                    ns.as_deref(),
+                    name.as_deref(),
+                    sub.as_deref(),
+                    legacy_watch,
+                )
+            }
+            Route::Unknown => err(&ApiError::not_found(format!("path {path}"))),
+        }
+    }
+
+    // ---- discovery ------------------------------------------------------
+
+    fn aggregated(&self) -> Option<&'static str> {
+        self.accept.contains("as=APIGroupDiscoveryList").then(|| {
+            if self.accept.contains("v=v2;")
+                || self.accept.contains("v=v2,")
+                || self.accept.ends_with("v=v2")
+                || self.accept.contains("v=v2;as")
+            {
+                "v2"
+            } else {
+                "v2beta1"
+            }
+        })
+    }
+
+    fn discovery_group(group: &str, resources: &[Res]) -> Value {
+        let mut versions: Vec<String> = vec![];
+        for r in resources.iter().filter(|r| r.group == group) {
+            if !versions.contains(&r.version) {
+                versions.push(r.version.clone());
+            }
+        }
+        let vs: Vec<Value> = versions
+            .iter()
+            .map(|v| {
+                let rs: Vec<Value> = resources
+                    .iter()
+                    .filter(|r| r.group == group && &r.version == v)
+                    .map(|r| {
+                        let gvk = json!({"group": r.group, "version": r.version, "kind": r.kind});
+                        let mut subs = vec![];
+                        if r.stored {
+                            subs.push(json!({"subresource": "status", "responseKind": gvk, "verbs": ["get", "patch", "update"]}));
+                        }
+                        if r.group.is_empty() && r.plural == "pods" {
+                            subs.push(json!({"subresource": "log", "responseKind": {"group": "", "version": "v1", "kind": "Pod"}, "verbs": ["get"]}));
+                        }
+                        if r.group == "apps" && r.plural != "daemonsets" {
+                            subs.push(json!({"subresource": "scale", "responseKind": {"group": "autoscaling", "version": "v1", "kind": "Scale"}, "verbs": ["get", "patch", "update"]}));
+                        }
+                        json!({
+                            "resource": r.plural, "responseKind": gvk,
+                            "scope": if r.namespaced { "Namespaced" } else { "Cluster" },
+                            "singularResource": r.singular, "verbs": r.verbs,
+                            "shortNames": r.short, "categories": r.cats, "subresources": subs,
+                        })
+                    })
+                    .collect();
+                json!({"version": v, "resources": rs, "freshness": "Current"})
+            })
+            .collect();
+        let mut item = json!({"versions": vs});
+        item["metadata"] = if group.is_empty() {
+            json!({})
+        } else {
+            json!({"name": group})
+        };
+        item
+    }
+
+    fn agg_resp(ver: &str, items: &[Value]) -> Response {
+        resp(
+            200,
+            &format!("application/json;g=apidiscovery.k8s.io;v={ver};as=APIGroupDiscoveryList"),
+            json!({"kind": "APIGroupDiscoveryList", "apiVersion": format!("apidiscovery.k8s.io/{ver}"),
+                   "metadata": {}, "items": items})
+            .to_string(),
+        )
+    }
+
+    fn core_root(&self) -> Response {
+        let all = self.sh.store.resources();
+        if let Some(ver) = self.aggregated() {
+            return Self::agg_resp(ver, &[Self::discovery_group("", &all)]);
+        }
+        json_resp(
+            200,
+            &json!({"kind": "APIVersions", "versions": ["v1"],
+                    "serverAddressByClientCIDRs": [{"clientCIDR": "0.0.0.0/0", "serverAddress": "127.0.0.1:6443"}]}),
+        )
+    }
+
+    fn groups(all: &[Res]) -> Vec<String> {
+        let mut gs: Vec<String> = all
+            .iter()
+            .filter(|r| !r.group.is_empty())
+            .map(|r| r.group.clone())
+            .collect();
+        gs.sort();
+        gs.dedup();
+        gs
+    }
+
+    fn groups_root(&self) -> Response {
+        let all = self.sh.store.resources();
+        let gs = Self::groups(&all);
+        if let Some(ver) = self.aggregated() {
+            return Self::agg_resp(
+                ver,
+                &gs.iter()
+                    .map(|g| Self::discovery_group(g, &all))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        json_resp(
+            200,
+            &json!({"kind": "APIGroupList", "apiVersion": "v1",
+                    "groups": gs.iter().map(|g| Self::group_doc(g, &all)).collect::<Vec<_>>()}),
+        )
+    }
+
+    fn group_doc(group: &str, all: &[Res]) -> Value {
+        let mut vs: Vec<String> = vec![];
+        for r in all.iter().filter(|r| r.group == group) {
+            if !vs.contains(&r.version) {
+                vs.push(r.version.clone());
+            }
+        }
+        let versions: Vec<Value> = vs
+            .iter()
+            .map(|v| json!({"groupVersion": format!("{group}/{v}"), "version": v}))
+            .collect();
+        json!({"name": group, "versions": versions, "preferredVersion": versions.first()})
+    }
+
+    fn group(&self, g: &str) -> Response {
+        let all = self.sh.store.resources();
+        if all.iter().any(|r| r.group == g) {
+            let mut d = Self::group_doc(g, &all);
+            d["kind"] = json!("APIGroup");
+            d["apiVersion"] = json!("v1");
+            json_resp(200, &d)
+        } else {
+            err(&ApiError::not_found(format!("group {g}")))
+        }
+    }
+
+    fn group_version(&self, g: &str, v: &str) -> Response {
+        let all = self.sh.store.resources();
+        let here: Vec<&Res> = all
+            .iter()
+            .filter(|r| r.group == g && r.version == v)
+            .collect();
+        if here.is_empty() {
+            return err(&ApiError::not_found(format!("group version {g}/{v}")));
+        }
+        let mut rs: Vec<Value> = vec![];
+        for r in here {
+            rs.push(json!({"name": r.plural, "singularName": r.singular, "namespaced": r.namespaced,
+                           "kind": r.kind, "verbs": r.verbs, "shortNames": r.short, "categories": r.cats}));
+            if r.stored {
+                rs.push(json!({"name": format!("{}/status", r.plural), "singularName": "", "namespaced": r.namespaced,
+                               "kind": r.kind, "verbs": ["get", "patch", "update"]}));
+            }
+            if r.group.is_empty() && r.plural == "pods" {
+                rs.push(json!({"name": "pods/log", "singularName": "", "namespaced": true, "kind": "Pod", "verbs": ["get"]}));
+            }
+        }
+        json_resp(
+            200,
+            &json!({"kind": "APIResourceList", "apiVersion": "v1",
+                    "groupVersion": if g.is_empty() { v.to_owned() } else { format!("{g}/{v}") },
+                    "resources": rs}),
+        )
+    }
+
+    // ---- resources --------------------------------------------------------
+
+    fn resource(
+        &self,
+        method: &Method,
+        res: &Res,
+        ns: Option<&str>,
+        name: Option<&str>,
+        sub: Option<&str>,
+        legacy_watch: bool,
+    ) -> Response {
+        if res.group == "authorization.k8s.io" {
+            return self.access_review(method, res);
+        }
+        let verb = match (method.as_str(), name) {
+            ("GET", Some(_)) => "get",
+            ("GET", None) if legacy_watch || self.flag("watch") => "watch",
+            ("GET", None) => "list",
+            ("POST", _) => "create",
+            ("PUT", _) => "update",
+            ("PATCH", _) => "patch",
+            ("DELETE", Some(_)) => "delete",
+            ("DELETE", None) => "deletecollection",
+            _ => "",
+        };
+        if self.denied(verb) {
+            return err(&ApiError::forbidden(format!(
+                "{} is forbidden: User \"fake\" cannot {verb} resource \"{}\"",
+                res.plural, res.plural
+            )));
+        }
+        let res_ref = res;
+        match (method.as_str(), name, sub) {
+            ("GET", None, None) if legacy_watch || self.flag("watch") => self.watch(res_ref, ns),
+            ("GET", None, None) => self.list(res_ref, ns),
+            ("GET", Some(n), Some("log")) => self.logs(ns, n),
+            ("GET", Some(n), Some("scale")) => self.scale(res_ref, ns, n, None),
+            ("GET", Some(n), None | Some("status")) => self.get(res_ref, ns, n),
+            ("POST", None, None) => self.create(res_ref, ns),
+            ("POST", Some(n), Some("eviction")) => self.evict(res_ref, ns, n),
+            ("POST", Some(_), Some(_)) => json_resp(
+                200,
+                &json!({"kind": "Status", "apiVersion": "v1", "status": "Success", "metadata": {}}),
+            ),
+            ("PUT" | "PATCH", Some(n), Some("scale")) => match self.body_json() {
+                Ok(b) => self.scale(
+                    res_ref,
+                    ns,
+                    n,
+                    b.pointer("/spec/replicas").and_then(Value::as_i64),
+                ),
+                Err(e) => err(&e),
+            },
+            ("PUT", Some(n), sub @ (None | Some("status"))) => {
+                self.replace(res_ref, ns, n, sub.is_some())
+            }
+            ("PATCH", Some(n), None | Some("status")) => self.patch(res_ref, ns, n),
+            ("DELETE", Some(n), None) => self.delete(res_ref, ns, n),
+            ("DELETE", None, None) => self.delete_collection(res_ref, ns),
+            _ => err(&ApiError {
+                code: 405,
+                reason: "MethodNotAllowed",
+                message: format!("{method} not supported here"),
+            }),
+        }
+    }
+
+    fn selectors(&self) -> (Selector, FieldSelector) {
+        (
+            Selector::parse(self.q.get("labelSelector").map_or("", String::as_str)),
+            FieldSelector::parse(self.q.get("fieldSelector").map_or("", String::as_str)),
+        )
+    }
+
+    fn matching(&self, res: &Res, ns: Option<&str>) -> (u64, Vec<Value>) {
+        let (ls, fs) = self.selectors();
+        let store = &self.sh.store;
+        let (rv, items) = if res.stored {
+            store.list(&res.group, &res.plural, ns)
+        } else if res.group == "metrics.k8s.io" {
+            let (rv, src) = if res.plural == "pods" {
+                store.list("", "pods", ns)
+            } else {
+                store.list("", "nodes", None)
+            };
+            let f = if res.plural == "pods" {
+                synth::pod_metrics
+            } else {
+                synth::node_metrics
+            };
+            // Selectors apply to the underlying pods / nodes.
+            let src: Vec<Value> = src
+                .into_iter()
+                .filter(|o| ls.matches(o) && fs.matches(o))
+                .collect();
+            return (rv, src.iter().filter_map(f).collect());
+        } else {
+            (store.rv(), vec![])
+        };
+        (
+            rv,
+            items
+                .into_iter()
+                .filter(|o| ls.matches(o) && fs.matches(o))
+                .collect(),
+        )
+    }
+
+    fn list(&self, res: &Res, ns: Option<&str>) -> Response {
+        let (rv, items) = self.matching(res, ns);
+        let fmt = accept_fmt(&self.accept);
+        if fmt == Fmt::Table && res.stored {
+            let include = self
+                .q
+                .get("includeObject")
+                .map_or("Metadata", String::as_str);
+            return resp(
+                200,
+                "application/json",
+                table::table(res, &items, rv, include).to_string(),
+            );
+        }
+        let (kind, items): (String, Vec<Value>) = if fmt == Fmt::Partial {
+            (
+                "PartialObjectMetadataList".into(),
+                items.iter().map(table::partial).collect(),
+            )
+        } else {
+            (
+                format!("{}List", res.kind),
+                items
+                    .into_iter()
+                    .map(|mut o| {
+                        if res.stored
+                            && let Some(m) = o.as_object_mut()
+                        {
+                            // Like the real server, list items carry no type meta.
+                            m.remove("apiVersion");
+                            m.remove("kind");
+                        }
+                        o
+                    })
+                    .collect(),
+            )
+        };
+        let api = if fmt == Fmt::Partial {
+            "meta.k8s.io/v1".to_owned()
+        } else {
+            res.api_version()
+        };
+        json_resp(
+            200,
+            &json!({"kind": kind, "apiVersion": api, "metadata": {"resourceVersion": rv.to_string()}, "items": items}),
+        )
+    }
+
+    fn get(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        let key = Key {
+            group: res.group.clone(),
+            plural: res.plural.clone(),
+            ns: ns.unwrap_or_default().into(),
+            name: name.into(),
+        };
+        let obj = if res.stored {
+            self.sh.store.get(&key)
+        } else if res.group == "metrics.k8s.io" {
+            let src = if res.plural == "pods" {
+                self.sh.store.get(&Key {
+                    group: String::new(),
+                    ..key.clone()
+                })
+            } else {
+                self.sh.store.get(&Key {
+                    group: String::new(),
+                    ns: String::new(),
+                    ..key.clone()
+                })
+            };
+            src.as_ref().and_then(|o| {
+                if res.plural == "pods" {
+                    synth::pod_metrics(o)
+                } else {
+                    synth::node_metrics(o)
+                }
+            })
+        } else {
+            None
+        };
+        match obj {
+            None => err(&ApiError::not_found(format!("{} \"{name}\"", res.plural))),
+            Some(o) => match accept_fmt(&self.accept) {
+                Fmt::Table if res.stored => resp(
+                    200,
+                    "application/json",
+                    table::table(res, &[o], self.sh.store.rv(), "Object").to_string(),
+                ),
+                Fmt::Partial => json_resp(200, &table::partial(&o)),
+                _ => json_resp(200, &o),
+            },
+        }
+    }
+
+    fn create(&self, res: &Res, ns: Option<&str>) -> Response {
+        if !res.stored {
+            return err(&ApiError::bad_request("resource is read-only"));
+        }
+        match self
+            .body_json()
+            .and_then(|b| self.sh.store.create(res, ns, b))
+        {
+            Ok(o) => {
+                if res.plural == "pods" && res.group.is_empty() {
+                    self.promote_later(&o);
+                }
+                json_resp(201, &o)
+            }
+            Err(e) => err(&e),
+        }
+    }
+
+    /// Created pods start `Pending`; make them `Running` a moment later.
+    fn promote_later(&self, pod: &Value) {
+        if pod.pointer("/status/phase").and_then(Value::as_str) != Some("Pending") {
+            return;
+        }
+        let (Some(ns), Some(name)) = (
+            pod.pointer("/metadata/namespace")
+                .and_then(Value::as_str)
+                .map(String::from),
+            pod.pointer("/metadata/name")
+                .and_then(Value::as_str)
+                .map(String::from),
+        ) else {
+            return;
+        };
+        let store = self.sh.store.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            promote(&store, &ns, &name);
+        });
+    }
+
+    fn replace(&self, res: &Res, ns: Option<&str>, name: &str, status_sub: bool) -> Response {
+        let new = match self.body_json() {
+            Ok(b) => b,
+            Err(e) => return err(&e),
+        };
+        let r = self.sh.store.update(res, ns, name, |old| {
+            let mut new = new;
+            for k in ["uid", "creationTimestamp", "generation"] {
+                new["metadata"][k] = old["metadata"][k].clone();
+            }
+            if !status_sub && let Some(s) = old.get("status") {
+                new["status"] = s.clone();
+            }
+            new["apiVersion"] = old["apiVersion"].clone();
+            new["kind"] = old["kind"].clone();
+            *old = new;
+            Ok(())
+        });
+        r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
+    }
+
+    fn patch(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        let body = match self.body_json() {
+            Ok(b) => b,
+            Err(e) => return err(&e),
+        };
+        let ct = self.ctype.as_str();
+        let apply = ct.contains("apply-patch");
+        let exists = self
+            .sh
+            .store
+            .get(&Key {
+                group: res.group.clone(),
+                plural: res.plural.clone(),
+                ns: ns.unwrap_or_default().into(),
+                name: name.into(),
+            })
+            .is_some();
+        if apply && !exists {
+            let mut b = body;
+            b["metadata"]["name"] = json!(name);
+            return match self.sh.store.create(res, ns, b) {
+                Ok(o) => json_resp(201, &o),
+                Err(e) => err(&e),
+            };
+        }
+        let r = self.sh.store.update(res, ns, name, |o| {
+            if ct.contains("json-patch+json") {
+                patch::json_patch(o, &body)
+            } else {
+                patch::merge(o, &body);
+                Ok(())
+            }
+        });
+        r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
+    }
+
+    fn scale(&self, res: &Res, ns: Option<&str>, name: &str, set: Option<i64>) -> Response {
+        let result = if let Some(n) = set {
+            self.sh.store.update(res, ns, name, |o| {
+                o["spec"]["replicas"] = json!(n);
+                if res.plural != "daemonsets" {
+                    for f in [
+                        "replicas",
+                        "readyReplicas",
+                        "availableReplicas",
+                        "updatedReplicas",
+                    ] {
+                        o["status"][f] = json!(n);
+                    }
+                }
+                Ok(())
+            })
+        } else {
+            self.sh
+                .store
+                .get(&Key {
+                    group: res.group.clone(),
+                    plural: res.plural.clone(),
+                    ns: ns.unwrap_or_default().into(),
+                    name: name.into(),
+                })
+                .ok_or_else(|| ApiError::not_found(format!("{} \"{name}\"", res.plural)))
+        };
+        match result {
+            Ok(o) => json_resp(
+                200,
+                &json!({"apiVersion": "autoscaling/v1", "kind": "Scale",
+                        "metadata": {"name": name, "namespace": ns, "uid": o["metadata"]["uid"],
+                                     "resourceVersion": o["metadata"]["resourceVersion"]},
+                        "spec": {"replicas": o["spec"]["replicas"]},
+                        "status": {"replicas": o["status"]["replicas"], "selector": ""}}),
+            ),
+            Err(e) => err(&e),
+        }
+    }
+
+    fn delete(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        match self.sh.store.delete(res, ns, name) {
+            Ok(o) => {
+                if let Some(uid) = o.pointer("/metadata/uid").and_then(Value::as_str) {
+                    cascade(&self.sh.store, uid);
+                }
+                json_resp(
+                    200,
+                    &json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success",
+                            "details": {"name": name, "kind": res.singular, "group": res.group, "uid": o["metadata"]["uid"]}}),
+                )
+            }
+            Err(e) => err(&e),
+        }
+    }
+
+    fn delete_collection(&self, res: &Res, ns: Option<&str>) -> Response {
+        let (_, items) = self.matching(res, ns);
+        for o in items {
+            let n = o["metadata"]["name"].as_str().unwrap_or_default();
+            let item_ns = o.pointer("/metadata/namespace").and_then(Value::as_str);
+            let _ = self.sh.store.delete(res, item_ns, n);
+        }
+        json_resp(
+            200,
+            &json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success"}),
+        )
+    }
+
+    fn evict(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        match self.sh.store.delete(res, ns, name) {
+            Ok(_) => json_resp(
+                201,
+                &json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success"}),
+            ),
+            Err(e) => err(&e),
+        }
+    }
+
+    fn access_review(&self, method: &Method, res: &Res) -> Response {
+        if method != Method::POST {
+            return err(&ApiError::bad_request("access reviews are POST-only"));
+        }
+        let mut body = match self.body_json() {
+            Ok(b) => b,
+            Err(e) => return err(&e),
+        };
+        if res.plural == "selfsubjectrulesreviews" {
+            let verbs: Vec<&str> = if self.sh.deny.is_empty() {
+                vec!["*"]
+            } else if self.denied("get") && self.sh.deny.iter().any(|d| d == "*") {
+                vec![]
+            } else {
+                [
+                    "get",
+                    "list",
+                    "watch",
+                    "create",
+                    "update",
+                    "patch",
+                    "delete",
+                    "deletecollection",
+                ]
+                .into_iter()
+                .filter(|v| !self.denied(v))
+                .collect()
+            };
+            body["status"] = json!({"resourceRules": [{"verbs": verbs, "apiGroups": ["*"], "resources": ["*"]}],
+                                    "nonResourceRules": [{"verbs": ["get"], "nonResourceURLs": ["*"]}], "incomplete": false});
+        } else {
+            let verb = body
+                .pointer("/spec/resourceAttributes/verb")
+                .and_then(Value::as_str)
+                .unwrap_or("get");
+            let allowed = !self.denied(verb);
+            body["status"] = json!({"allowed": allowed,
+                "reason": if allowed { "fake API allows everything" } else { "denied by --deny" }});
+        }
+        body["apiVersion"] = json!("authorization.k8s.io/v1");
+        body["kind"] = json!(res.kind);
+        json_resp(201, &body)
+    }
+
+    // ---- watch ------------------------------------------------------------
+
+    fn watch(&self, res: &Res, ns: Option<&str>) -> Response {
+        if !res.stored {
+            return err(&ApiError::bad_request(
+                "watch is not supported for this resource",
+            ));
+        }
+        let since = self
+            .q
+            .get("resourceVersion")
+            .and_then(|v| v.parse::<u64>().ok());
+        let initial = self.flag("sendInitialEvents");
+        let bookmarks = self.flag("allowWatchBookmarks");
+        let timeout = self
+            .q
+            .get("timeoutSeconds")
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1800);
+        let partial = accept_fmt(&self.accept) == Fmt::Partial;
+        let (ls, fs) = self.selectors();
+        let start = self.sh.store.watch(&res.group, &res.plural, since);
+        let (group, plural, ns) = (res.group.clone(), res.plural.clone(), ns.map(String::from));
+        let api_version = res.api_version();
+        let kind = res.kind.clone();
+
+        let wanted = move |k: &Key, o: &Value| {
+            k.group == group
+                && k.plural == plural
+                && ns.as_ref().is_none_or(|n| &k.ns == n)
+                && ls.matches(o)
+                && fs.matches(o)
+        };
+        let line = move |t: &str, o: &Value| -> Result<Bytes, Infallible> {
+            let o = if partial {
+                table::partial(o)
+            } else {
+                o.clone()
+            };
+            let mut s = json!({"type": t, "object": o}).to_string();
+            s.push('\n');
+            Ok(Bytes::from(s))
+        };
+        let bookmark = move |rv: u64, end: bool| -> Result<Bytes, Infallible> {
+            let mut meta = json!({"resourceVersion": rv.to_string()});
+            if end {
+                meta["annotations"] = json!({"k8s.io/initial-events-end": "true"});
+            }
+            let mut s = json!({"type": "BOOKMARK", "object": {"apiVersion": api_version, "kind": kind, "metadata": meta}}).to_string();
+            s.push('\n');
+            Ok(Bytes::from(s))
+        };
+
+        let stream = async_stream::stream! {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+            let mut last_rv;
+            let mut rx = match start {
+                WatchStart::Gone => {
+                    let e = json!({"type": "ERROR", "object": {"kind": "Status", "apiVersion": "v1", "metadata": {},
+                        "status": "Failure", "message": "too old resource version", "reason": "Expired", "code": 410}});
+                    yield Ok(Bytes::from(format!("{e}\n")));
+                    return;
+                }
+                WatchStart::Snapshot { rv, items, rx } => {
+                    last_rv = rv;
+                    for (k, o) in &items {
+                        if wanted(k, o) {
+                            yield line("ADDED", o);
+                        }
+                    }
+                    if initial {
+                        yield bookmark(rv, true);
+                    }
+                    rx
+                }
+                WatchStart::Replay { events, rx } => {
+                    last_rv = since.unwrap_or(0);
+                    for e in &events {
+                        last_rv = e.rv;
+                        if wanted(&e.key, &e.obj) {
+                            yield line(e.kind.as_str(), &e.obj);
+                        }
+                    }
+                    rx
+                }
+            };
+            let mut tick = tokio::time::interval(Duration::from_secs(5));
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep_until(deadline) => break,
+                    _ = tick.tick(), if bookmarks => yield bookmark(last_rv, false),
+                    ev = rx.recv() => match ev {
+                        Ok(e) => {
+                            last_rv = e.rv;
+                            if wanted(&e.key, &e.obj) {
+                                yield line(e.kind.as_str(), &e.obj);
+                            }
+                        }
+                        // Lagged or closed: end the stream, the client re-lists.
+                        Err(_) => break,
+                    },
+                }
+            }
+        };
+        resp(200, "application/json", Body::from_stream(stream))
+    }
+
+    // ---- logs -------------------------------------------------------------
+
+    fn logs(&self, ns: Option<&str>, name: &str) -> Response {
+        let key = Key {
+            group: String::new(),
+            plural: "pods".into(),
+            ns: ns.unwrap_or_default().into(),
+            name: name.into(),
+        };
+        let Some(pod) = self.sh.store.get(&key) else {
+            return err(&ApiError::not_found(format!("pods \"{name}\"")));
+        };
+        let container = self
+            .q
+            .get("container")
+            .cloned()
+            .or_else(|| {
+                pod.pointer("/spec/containers/0/name")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+            .unwrap_or_default();
+        let known = pod
+            .pointer("/spec/containers")
+            .and_then(Value::as_array)
+            .is_some_and(|cs| cs.iter().any(|c| c["name"] == container.as_str()));
+        if !known {
+            return err(&ApiError::bad_request(format!(
+                "container {container} is not valid for pod {name}"
+            )));
+        }
+        let stamps = self.flag("timestamps");
+        let follow = self.flag("follow");
+        let tail = self
+            .q
+            .get("tailLines")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(30)
+            .min(1000);
+        let interval = self.sh.log_interval;
+        let label = format!("{name}/{container}");
+        let stream = async_stream::stream! {
+            let mut i = 0usize;
+            let initial = tail;
+            while i < initial {
+                let back = i64::try_from(initial - i).unwrap_or(0);
+                yield Ok::<_, Infallible>(Bytes::from(log_line(&label, i, stamps, back)));
+                i += 1;
+            }
+            if follow {
+                loop {
+                    tokio::time::sleep(interval).await;
+                    yield Ok(Bytes::from(log_line(&label, i, stamps, 0)));
+                    i += 1;
+                }
+            }
+        };
+        resp(200, "text/plain", Body::from_stream(stream))
+    }
+}
+
+fn log_line(label: &str, i: usize, stamps: bool, seconds_ago: i64) -> String {
+    let ts = if stamps {
+        let t = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds_ago);
+        format!("{t} ")
+    } else {
+        String::new()
+    };
+    let h = synth::hash(&format!("{label}{i}"));
+    let msg = match i % 23 {
+        22 => format!(
+            "ERROR upstream connection reset by peer id={:04x}",
+            h & 0xffff
+        ),
+        0 if i > 0 => format!(
+            "WARN slow request path=/api/items latency={}ms",
+            800 + h % 900
+        ),
+        _ => format!(
+            "INFO request handled path=/api/items/{} status=200 latency={}ms",
+            h % 97,
+            1 + h % 40
+        ),
+    };
+    format!("{ts}{label} #{i} {msg}\n")
+}
+
+/// Mark pod `ns/name` as started.
+pub fn promote(store: &Store, ns: &str, name: &str) {
+    let Some(res) = store.find("", "v1", "pods") else {
+        return;
+    };
+    let _ = store.update(&res, Some(ns), name, |p| {
+        if p.pointer("/status/phase").and_then(Value::as_str) == Some("Pending") {
+            p["status"] = synth::running_status(p);
+        }
+        Ok(())
+    });
+}
+
+/// Delete every object owned (transitively) by `uid`.
+fn cascade(store: &Store, uid: &str) {
+    for key in store.owned_by(uid) {
+        if let Some(o) = store.delete_key(&key)
+            && let Some(u) = o.pointer("/metadata/uid").and_then(Value::as_str)
+        {
+            cascade(store, u);
+        }
+    }
+}

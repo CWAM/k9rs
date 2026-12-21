@@ -1,0 +1,315 @@
+//! PTY-driven end-to-end helpers: run the real `k9rs` binary in a pseudo-terminal, feed it
+//! keystrokes and inspect the rendered screen (parsed with `vt100`).
+//!
+//! Locating the binary: integration tests of this crate do not get
+//! `CARGO_BIN_EXE_k9rs` (that only exists for the package that owns the binary), so
+//! [`k9rs_binary`] looks for `<target>/<profile>/k9rs` next to the test executable and runs
+//! `cargo build -p k9rs` once per test process to make sure it is fresh. Set `K9RS_BIN` to
+//! use a specific binary (no build), or `K9RS_PTY_NO_BUILD=1` to skip the build step. When
+//! no binary can be found the tests print `SKIP: …` and pass.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::time::{Duration, Instant};
+
+use k9rs_fakeapi::{FakeApi, Options};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+/// Terminal height.
+pub const ROWS: u16 = 40;
+/// Terminal width.
+pub const COLS: u16 = 140;
+/// Default wait for something to appear on screen; generous so loaded CI machines pass.
+pub const WAIT: Duration = Duration::from_secs(30);
+
+/// Path of the `k9rs` binary, building it if needed. `None` (after printing a `SKIP` note)
+/// when it cannot be found.
+pub fn k9rs_binary() -> Option<PathBuf> {
+    static BUILD: Once = Once::new();
+    if let Some(p) = std::env::var_os("K9RS_BIN").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let exe = std::env::current_exe().ok()?;
+    // <target>/<profile>/deps/<test-binary>
+    let profile_dir = exe.parent()?.parent()?.to_path_buf();
+    let bin = profile_dir.join(format!("k9rs{}", std::env::consts::EXE_SUFFIX));
+    BUILD.call_once(|| {
+        if std::env::var_os("K9RS_PTY_NO_BUILD").is_some() {
+            return;
+        }
+        let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
+        cmd.args(["build", "-p", "k9rs", "--quiet"]);
+        if profile_dir.file_name().is_some_and(|n| n == "release") {
+            cmd.arg("--release");
+        }
+        match cmd.status() {
+            Ok(s) if s.success() => {}
+            Ok(s) => eprintln!("warning: `cargo build -p k9rs` failed ({s})"),
+            Err(e) => eprintln!("warning: cannot run cargo to build k9rs: {e}"),
+        }
+    });
+    if bin.is_file() {
+        Some(bin)
+    } else {
+        eprintln!(
+            "SKIP: k9rs binary not found at {} (run `cargo build -p k9rs` or set K9RS_BIN)",
+            bin.display()
+        );
+        None
+    }
+}
+
+/// A running `k9rs` in a pseudo-terminal.
+pub struct Term {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    parser: Arc<Mutex<vt100::Parser>>,
+    eof: Arc<AtomicBool>,
+    _home: tempfile::TempDir,
+}
+
+impl std::fmt::Debug for Term {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Term").finish_non_exhaustive()
+    }
+}
+
+impl Term {
+    /// Spawn `bin` with `--kubeconfig <kubeconfig> --no-import` plus `args`. Config, state,
+    /// cache and `HOME` are redirected into a temporary directory.
+    ///
+    /// # Panics
+    /// Panics if the PTY cannot be created or the binary cannot be started.
+    pub fn spawn(bin: &Path, kubeconfig: &Path, args: &[&str]) -> Self {
+        let home = tempfile::tempdir().expect("tempdir");
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: ROWS,
+                cols: COLS,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let mut cmd = CommandBuilder::new(bin);
+        cmd.arg("--kubeconfig");
+        cmd.arg(kubeconfig);
+        cmd.arg("--no-import");
+        cmd.args(args);
+        cmd.env_clear();
+        for k in ["PATH", "LANG", "LC_ALL"] {
+            if let Some(v) = std::env::var_os(k) {
+                cmd.env(k, v);
+            }
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("HOME", home.path());
+        cmd.env("XDG_CONFIG_HOME", home.path().join("config"));
+        cmd.env("XDG_STATE_HOME", home.path().join("state"));
+        cmd.env("XDG_CACHE_HOME", home.path().join("cache"));
+        cmd.env("XDG_DATA_HOME", home.path().join("data"));
+        cmd.env("NO_PROXY", "127.0.0.1,localhost,::1");
+        cmd.env("NO_COLOR", "");
+        cmd.env_remove("NO_COLOR");
+        let child = pair.slave.spawn_command(cmd).expect("spawn k9rs");
+        drop(pair.slave);
+        let mut reader = pair.master.try_clone_reader().expect("pty reader");
+        let writer = pair.master.take_writer().expect("pty writer");
+        let parser = Arc::new(Mutex::new(vt100::Parser::new(
+            std::num::NonZeroU16::new(ROWS).expect("rows"),
+            std::num::NonZeroU16::new(COLS).expect("cols"),
+            0,
+        )));
+        let eof = Arc::new(AtomicBool::new(false));
+        {
+            let (parser, eof) = (parser.clone(), eof.clone());
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 16 * 1024];
+                while let Ok(n) = reader.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    parser
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .process(&buf[..n]);
+                }
+                eof.store(true, Ordering::SeqCst);
+            });
+        }
+        Self {
+            master: pair.master,
+            writer,
+            child,
+            parser,
+            eof,
+            _home: home,
+        }
+    }
+
+    /// The visible screen as plain text (trailing blanks trimmed, rows joined by `\n`).
+    pub fn screen(&self) -> String {
+        let p = self.parser.lock().unwrap_or_else(PoisonError::into_inner);
+        p.screen()
+            .rows(0, COLS)
+            .map(|r| r.trim_end().to_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `true` while the terminal is in the alternate screen buffer.
+    pub fn in_alt_screen(&self) -> bool {
+        self.parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .screen()
+            .alternate_screen()
+    }
+
+    /// `true` if the application has hidden the cursor.
+    pub fn cursor_hidden(&self) -> bool {
+        self.parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .screen()
+            .hide_cursor()
+    }
+
+    /// Type `text` verbatim (use `\r` for Enter, `\x1b` for Esc).
+    ///
+    /// # Panics
+    /// Panics if the write to the PTY fails while the process is still alive.
+    pub fn send(&mut self, text: &str) {
+        if let Err(e) = self
+            .writer
+            .write_all(text.as_bytes())
+            .and_then(|()| self.writer.flush())
+            && !self.eof.load(Ordering::SeqCst)
+        {
+            panic!("write to pty failed: {e}");
+        }
+    }
+
+    /// Poll until `pred` holds for the screen, or `timeout` passes. `Err` carries the last screen.
+    pub fn wait_until(
+        &self,
+        timeout: Duration,
+        pred: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        let end = Instant::now() + timeout;
+        loop {
+            let s = self.screen();
+            if pred(&s) {
+                return Ok(s);
+            }
+            if Instant::now() >= end {
+                return Err(s);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Wait until `needle` is on screen; `Err` carries the final screen dump.
+    pub fn wait_for_text(&self, needle: &str, timeout: Duration) -> Result<String, String> {
+        self.wait_until(timeout, |s| s.contains(needle))
+    }
+
+    /// [`Self::wait_for_text`] with [`WAIT`] that panics with a screen dump on failure.
+    ///
+    /// # Panics
+    /// Panics (with the screen contents) if `needle` does not appear.
+    pub fn expect(&self, needle: &str) -> String {
+        self.wait_for_text(needle, WAIT)
+            .unwrap_or_else(|s| fail(&format!("timed out waiting for {needle:?}"), &s))
+    }
+
+    /// Wait until `needle` is no longer on screen.
+    ///
+    /// # Panics
+    /// Panics (with the screen contents) if `needle` stays visible.
+    pub fn expect_gone(&self, needle: &str) -> String {
+        self.wait_until(WAIT, |s| !s.contains(needle))
+            .unwrap_or_else(|s| fail(&format!("{needle:?} never disappeared"), &s))
+    }
+
+    /// Wait for the process to exit; returns its exit code.
+    pub fn wait_exit(&mut self, timeout: Duration) -> Option<u32> {
+        let end = Instant::now() + timeout;
+        loop {
+            if let Ok(Some(st)) = self.child.try_wait() {
+                // Let the reader drain the last bytes (the alt-screen restore sequence).
+                std::thread::sleep(Duration::from_millis(100));
+                return Some(st.exit_code());
+            }
+            if Instant::now() >= end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    /// Resize the terminal.
+    pub fn resize(&self, rows: u16, cols: u16) {
+        let _ = self.master.resize(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        });
+    }
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// Panic with `msg` and a framed dump of `screen`.
+///
+/// # Panics
+/// Always.
+pub fn fail(msg: &str, screen: &str) -> ! {
+    let bar = "─".repeat(60);
+    panic!("{msg}\n┌{bar}\n{}\n└{bar}", screen.replace('\n', "\n│"));
+}
+
+/// A fake API server plus a `k9rs` running against it.
+#[derive(Debug)]
+pub struct Session {
+    /// The fake server (mutate `api.store()` to change the "cluster").
+    pub api: FakeApi,
+    /// The terminal running k9rs.
+    pub term: Term,
+    _dir: tempfile::TempDir,
+}
+
+impl Session {
+    /// Start the fake API with `opts` and k9rs with `args`. `None` if the binary is missing.
+    ///
+    /// # Panics
+    /// Panics when the fake server cannot start.
+    pub fn start(opts: Options, args: &[&str]) -> Option<Self> {
+        let bin = k9rs_binary()?;
+        let api = FakeApi::start_blocking(opts).expect("start fake API");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let kc = dir.path().join("kubeconfig");
+        api.write_kubeconfig(&kc).expect("write kubeconfig");
+        let term = Term::spawn(&bin, &kc, args);
+        Some(Self {
+            api,
+            term,
+            _dir: dir,
+        })
+    }
+
+    /// [`Self::start`] with default fixtures, waiting for the pods table to appear.
+    pub fn start_ready() -> Option<Self> {
+        let s = Self::start(Options::default(), &[])?;
+        s.term.expect("crashloop");
+        Some(s)
+    }
+}
