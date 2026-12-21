@@ -1,0 +1,221 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: default
+  creationTimestamp: "-3d"
+  labels: {app: web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+        - {name: nginx, image: "nginx:1.27", ports: [{containerPort: 80}]}
+status: {replicas: 2, readyReplicas: 2, availableReplicas: 2, updatedReplicas: 2}
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: web-7d9f8b6c5
+  namespace: default
+  creationTimestamp: "-3d"
+  labels: {app: web, pod-template-hash: 7d9f8b6c5}
+  ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: web, controller: true}]
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web, pod-template-hash: 7d9f8b6c5}}
+status: {replicas: 2, readyReplicas: 2, availableReplicas: 2}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-7d9f8b6c5-abcde
+  namespace: default
+  creationTimestamp: "-3d"
+  labels: {app: web, pod-template-hash: 7d9f8b6c5}
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web-7d9f8b6c5, controller: true}]
+spec:
+  nodeName: k9rs-worker
+  containers:
+    - {name: nginx, image: "nginx:1.27", ports: [{containerPort: 80}]}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-7d9f8b6c5-fghij
+  namespace: default
+  creationTimestamp: "-3d"
+  labels: {app: web, pod-template-hash: 7d9f8b6c5}
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web-7d9f8b6c5, controller: true}]
+spec:
+  nodeName: k9rs-worker
+  containers:
+    - {name: nginx, image: "nginx:1.27", ports: [{containerPort: 80}]}
+    - {name: sidecar, image: "busybox:1.36"}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: crashloop
+  namespace: default
+  creationTimestamp: "-2h"
+  labels: {app: crashloop}
+spec:
+  nodeName: k9rs-worker
+  restartPolicy: Always
+  containers:
+    - {name: fail, image: "busybox:1.36", command: ["sh", "-c", "exit 1"]}
+status:
+  phase: Running
+  podIP: 10.244.1.77
+  hostIP: 192.168.49.3
+  startTime: "-2h"
+  containerStatuses:
+    - name: fail
+      image: "busybox:1.36"
+      imageID: ""
+      ready: false
+      started: false
+      restartCount: 17
+      state: {waiting: {reason: CrashLoopBackOff, message: "back-off 5m0s restarting failed container=fail"}}
+      lastState: {terminated: {exitCode: 1, reason: Error, startedAt: "-6m", finishedAt: "-6m"}}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pending-pod
+  namespace: default
+  creationTimestamp: "-20m"
+  labels: {app: pending}
+spec:
+  containers:
+    - {name: big, image: "registry.k8s.io/pause:3.10", resources: {requests: {cpu: "64"}}}
+status:
+  phase: Pending
+  conditions:
+    - {type: PodScheduled, status: "False", reason: Unschedulable, message: "0/3 nodes are available: 3 Insufficient cpu."}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: done-x7k2p
+  namespace: default
+  creationTimestamp: "-5h"
+  labels: {job-name: done}
+  ownerReferences: [{apiVersion: batch/v1, kind: Job, name: done, controller: true}]
+spec:
+  nodeName: k9rs-worker
+  restartPolicy: Never
+  containers:
+    - {name: done, image: "busybox:1.36", command: ["sh", "-c", "echo done"]}
+status:
+  phase: Succeeded
+  podIP: 10.244.1.30
+  hostIP: 192.168.49.3
+  containerStatuses:
+    - name: done
+      image: "busybox:1.36"
+      imageID: ""
+      ready: false
+      restartCount: 0
+      state: {terminated: {exitCode: 0, reason: Completed, startedAt: "-5h", finishedAt: "-5h"}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: done, namespace: default, creationTimestamp: "-5h"}
+spec:
+  completions: 1
+  template:
+    spec:
+      restartPolicy: Never
+      containers: [{name: done, image: "busybox:1.36"}]
+status: {succeeded: 1, completionTime: "-5h"}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: nightly, namespace: default, creationTimestamp: "-8d"}
+spec:
+  schedule: "0 3 * * *"
+  suspend: true
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers: [{name: job, image: "busybox:1.36"}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: db, namespace: default, creationTimestamp: "-6d", labels: {app: db}}
+spec:
+  replicas: 1
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  template:
+    metadata: {labels: {app: db}}
+    spec:
+      containers: [{name: postgres, image: "postgres:16"}]
+status: {replicas: 1, readyReplicas: 1}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: db-0
+  namespace: default
+  creationTimestamp: "-6d"
+  labels: {app: db}
+  ownerReferences: [{apiVersion: apps/v1, kind: StatefulSet, name: db, controller: true}]
+spec:
+  nodeName: k9rs-worker
+  containers: [{name: postgres, image: "postgres:16"}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coredns
+  namespace: kube-system
+  creationTimestamp: "-30d"
+  labels: {k8s-app: kube-dns}
+spec:
+  replicas: 2
+  selector: {matchLabels: {k8s-app: kube-dns}}
+  template:
+    metadata: {labels: {k8s-app: kube-dns}}
+    spec:
+      containers: [{name: coredns, image: "registry.k8s.io/coredns/coredns:v1.11.3"}]
+status: {replicas: 2, readyReplicas: 2, availableReplicas: 2, updatedReplicas: 2}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: coredns-6f6b679f8f-m4q2z
+  namespace: kube-system
+  creationTimestamp: "-30d"
+  labels: {k8s-app: kube-dns}
+spec:
+  nodeName: k9rs-control-plane
+  containers: [{name: coredns, image: "registry.k8s.io/coredns/coredns:v1.11.3"}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: coredns-6f6b679f8f-t8d5n
+  namespace: kube-system
+  creationTimestamp: "-30d"
+  labels: {k8s-app: kube-dns}
+spec:
+  nodeName: k9rs-control-plane
+  containers: [{name: coredns, image: "registry.k8s.io/coredns/coredns:v1.11.3"}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: etcd-k9rs-control-plane
+  namespace: kube-system
+  creationTimestamp: "-30d"
+  labels: {component: etcd}
+spec:
+  nodeName: k9rs-control-plane
+  containers: [{name: etcd, image: "registry.k8s.io/etcd:3.5.15-0"}]

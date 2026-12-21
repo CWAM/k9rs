@@ -21,6 +21,7 @@ k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
 k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
 k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
 k9rs-testkit = { path = "crates/k9rs-testkit", version = "0.0.1" }
+k9rs-fakeapi = { path = "crates/k9rs-fakeapi", version = "0.0.1" }
 
 # kubernetes
 kube = { version = "5.3", default-features = false, features = ["client", "runtime", "ws", "rustls-tls", "ring", "http-proxy", "socks5"] }
@@ -32,6 +33,10 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 syntect = { version = "5", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 
 # async
+async-stream = "0.3"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+bytes = "1"
+form_urlencoded = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 futures = "0.3"
 
@@ -68,6 +73,8 @@ proptest = "1"
 tower-test = "0.4"
 http = "1"
 tempfile = "3"
+portable-pty = "0.9"
+vt100 = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

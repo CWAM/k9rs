@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: Node
+metadata:
+  name: k9rs-control-plane
+  creationTimestamp: "-30d"
+  labels: {kubernetes.io/hostname: k9rs-control-plane, node-role.kubernetes.io/control-plane: ""}
+spec: {podCIDR: 10.244.0.0/24}
+status:
+  conditions:
+    - {type: Ready, status: "True", reason: KubeletReady}
+    - {type: MemoryPressure, status: "False"}
+    - {type: DiskPressure, status: "False"}
+  addresses: [{type: InternalIP, address: 192.168.49.2}]
+  capacity: {cpu: "4", memory: 8Gi, pods: "110"}
+  allocatable: {cpu: "4", memory: 8Gi, pods: "110"}
+  nodeInfo:
+    kubeletVersion: v1.31.0
+    osImage: Debian GNU/Linux 12 (bookworm)
+    kernelVersion: 6.8.0-fake
+    containerRuntimeVersion: containerd://1.7.18
+    architecture: amd64
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: k9rs-worker
+  creationTimestamp: "-30d"
+  labels: {kubernetes.io/hostname: k9rs-worker, node-role.kubernetes.io/worker: ""}
+spec: {podCIDR: 10.244.1.0/24}
+status:
+  conditions:
+    - {type: Ready, status: "True", reason: KubeletReady}
+  addresses: [{type: InternalIP, address: 192.168.49.3}]
+  capacity: {cpu: "4", memory: 8Gi, pods: "110"}
+  allocatable: {cpu: "4", memory: 8Gi, pods: "110"}
+  nodeInfo: {kubeletVersion: v1.31.0, osImage: Debian GNU/Linux 12 (bookworm), kernelVersion: 6.8.0-fake, containerRuntimeVersion: containerd://1.7.18, architecture: amd64}
+---
+apiVersion: v1
+kind: Node
+metadata:
+  name: k9rs-worker2
+  creationTimestamp: "-12d"
+  labels: {kubernetes.io/hostname: k9rs-worker2, node-role.kubernetes.io/worker: ""}
+spec: {podCIDR: 10.244.2.0/24, unschedulable: true}
+status:
+  conditions:
+    - {type: Ready, status: "False", reason: KubeletNotReady}
+  addresses: [{type: InternalIP, address: 192.168.49.4}]
+  capacity: {cpu: "2", memory: 4Gi, pods: "110"}
+  allocatable: {cpu: "2", memory: 4Gi, pods: "110"}
+  nodeInfo: {kubeletVersion: v1.30.4, osImage: Debian GNU/Linux 12 (bookworm), kernelVersion: 6.8.0-fake, containerRuntimeVersion: containerd://1.7.18, architecture: amd64}

@@ -1,0 +1,15 @@
+# Fixtures for k9rs-fakeapi. Strings like "-90m" are rewritten to "90 minutes ago" at load time.
+apiVersion: v1
+kind: Namespace
+metadata: {name: default, creationTimestamp: "-30d"}
+status: {phase: Active}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: kube-system, creationTimestamp: "-30d"}
+status: {phase: Active}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: demo, creationTimestamp: "-10d", labels: {team: platform}}
+status: {phase: Active}
