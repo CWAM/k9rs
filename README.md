@@ -22,3 +22,9 @@ ripgrep and bat.
 2. Fast on big clusters: bounded memory, virtualized tables, incremental updates.
 3. Features k9s users have asked for for years, plus the best of Lens, in a terminal.
 4. Compatible where it counts: reads existing k9s config, skins, aliases and plugins.
+
+## License
+
+Dual-licensed under the [Unlicense](UNLICENSE) or [MIT](LICENSE-MIT), at your
+option (same as ripgrep). See [COPYING](COPYING) and
+[ADR-0009](docs/adr/0009-license.md).
