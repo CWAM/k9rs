@@ -156,7 +156,9 @@ struct ViewState {
     log: Option<LogSession>,
     /// Helm and diff state.
     extra: Extra,
-    _task: Option<TaskGuard>,
+    /// Keeps the view's table up to date; aborted with the view.
+    #[allow(dead_code)]
+    task: Option<TaskGuard>,
 }
 
 /// The content of a YAML or describe view.
@@ -808,7 +810,7 @@ impl AppController {
             decoded: false,
             log: None,
             extra: Extra::None,
-            _task: Some(TaskGuard(task)),
+            task: Some(TaskGuard(task)),
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -925,7 +927,7 @@ impl AppController {
             decoded: false,
             log: None,
             extra: Extra::None,
-            _task: None,
+            task: None,
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -1045,7 +1047,7 @@ impl AppController {
                 forwards,
                 self.actions.clone(),
             ));
-            top._task = Some(TaskGuard(task));
+            top.task = Some(TaskGuard(task));
         }
     }
 
@@ -1325,7 +1327,7 @@ impl AppController {
             decoded,
             log: None,
             extra: Extra::None,
-            _task: None,
+            task: None,
         });
         self.ui(UiCmd::PushDetail { title, text });
     }
@@ -1440,7 +1442,7 @@ impl AppController {
             decoded: false,
             log: Some(session),
             extra: Extra::None,
-            _task: None,
+            task: None,
         });
         self.ui(UiCmd::PushLog(shared));
     }

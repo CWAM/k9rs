@@ -49,7 +49,7 @@ fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         decoded: false,
         log: None,
         extra: Extra::None,
-        _task: None,
+        task: None,
     }
 }
 
@@ -105,7 +105,7 @@ impl AppController {
             scope_ns: ns,
             special: Special::Helm,
             extra: Extra::Helm { page, data },
-            _task: Some(TaskGuard(task)),
+            task: Some(TaskGuard(task)),
             ..blank(ViewKind::Table, helm_view::secrets_gvr())
         });
         self.ui(UiCmd::PushTable {
@@ -344,7 +344,7 @@ impl AppController {
         let tree = SharedTree::new(TreeView::new(Vec::new()).with_theme(self.cfg.theme.clone()));
         let task = tokio::spawn(xray.run(tree.clone(), self.actions.clone()));
         self.views.push(ViewState {
-            _task: Some(TaskGuard(task)),
+            task: Some(TaskGuard(task)),
             ..blank(ViewKind::Tree, gvr)
         });
         self.ui(UiCmd::PushTree(tree));
