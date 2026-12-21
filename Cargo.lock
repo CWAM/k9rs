@@ -1682,6 +1682,7 @@ dependencies = [
  "k9rs-config",
  "k9rs-core",
  "k9rs-filter",
+ "k9rs-resources",
  "k9rs-testkit",
  "ratatui",
  "syntect",
