@@ -495,4 +495,25 @@ mod tests {
         assert_eq!(texts(&d.lines, LineKind::Removed), ["  replicas: 1"]);
         assert_eq!(texts(&d.lines, LineKind::Added), ["  replicas: 3"]);
     }
+
+    #[test]
+    fn snapshot_cross_object_diff_with_gutter() {
+        let a = json!({
+            "metadata": {"name": "web", "namespace": "prod", "labels": {"app": "web"}},
+            "spec": {"replicas": 3, "strategy": {"type": "RollingUpdate"}},
+        });
+        let b = json!({
+            "metadata": {"name": "web", "namespace": "staging", "labels": {"app": "web"}},
+            "spec": {"replicas": 1, "strategy": {"type": "RollingUpdate"}, "paused": true},
+        });
+        let d = diff_objects_across("prod/web", &a, "staging/web", &b);
+        let marks = gutter(&d.lines);
+        let out: Vec<String> = d
+            .lines
+            .iter()
+            .zip(marks)
+            .map(|(line, (marker, no))| format!("{marker} {no:>3} {}", line.text))
+            .collect();
+        insta::assert_snapshot!(out.join("\n"));
+    }
 }
