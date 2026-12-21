@@ -1,0 +1,6 @@
+---
+source: crates/k9rs-tui/src/table_view.rs
+expression: "snapshot(&mut v, 60, 5)"
+---
+NAMESPACE    NAME↑   STATUS              RESTARTS
+default      web-2   Running                    0

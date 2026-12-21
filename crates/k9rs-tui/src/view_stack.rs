@@ -1,0 +1,141 @@
+//! A stack of views; Esc pops.
+
+use k9rs_core::Action;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+
+use crate::component::{Component, KeyHint};
+use crate::input::MouseInput;
+
+/// Holds boxed components; only the top one is drawn and receives input.
+/// Data actions ([`Action::TableDelta`], [`Action::SetColumns`],
+/// [`Action::ConnState`], `Tick`, `Resize`) go to **every** view so views below
+/// stay current while hidden.
+#[derive(Default)]
+pub struct ViewStack {
+    views: Vec<Box<dyn Component>>,
+}
+
+impl ViewStack {
+    /// An empty stack.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Push a view; it becomes the active one.
+    pub fn push(&mut self, view: Box<dyn Component>) {
+        self.views.push(view);
+    }
+
+    /// Pop the top view. The last view is never popped (returns `None`).
+    pub fn pop(&mut self) -> Option<Box<dyn Component>> {
+        if self.views.len() > 1 {
+            self.views.pop()
+        } else {
+            None
+        }
+    }
+
+    /// Drop everything above the first view.
+    pub fn pop_to_root(&mut self) {
+        self.views.truncate(1);
+    }
+
+    /// Number of views.
+    pub fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    /// True when empty.
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+
+    /// Titles bottom to top (breadcrumbs).
+    pub fn titles(&self) -> Vec<String> {
+        self.views.iter().map(|v| v.title()).collect()
+    }
+
+    /// Hints of the top view.
+    pub fn hints(&self) -> Vec<KeyHint> {
+        self.views.last().map_or_else(Vec::new, |v| v.hints())
+    }
+
+    fn is_broadcast(action: &Action) -> bool {
+        matches!(
+            action,
+            Action::TableDelta(..)
+                | Action::SetColumns(..)
+                | Action::ConnState(_)
+                | Action::Tick
+                | Action::Resize(..)
+        )
+    }
+}
+
+impl Component for ViewStack {
+    fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        if Self::is_broadcast(action) {
+            self.views
+                .iter_mut()
+                .flat_map(|v| v.handle_action(action))
+                .collect()
+        } else {
+            self.views
+                .last_mut()
+                .map_or_else(Vec::new, |v| v.handle_action(action))
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        if let Some(v) = self.views.last_mut() {
+            v.draw(frame, area);
+        }
+    }
+
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        self.views
+            .last_mut()
+            .map_or_else(Vec::new, |v| v.handle_mouse(event))
+    }
+
+    fn title(&self) -> String {
+        self.views.last().map_or_else(String::new, |v| v.title())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Probe(&'static str, Rc<RefCell<Vec<String>>>);
+    impl Component for Probe {
+        fn handle_action(&mut self, a: &Action) -> Vec<Action> {
+            self.1.borrow_mut().push(format!("{}:{a:?}", self.0));
+            Vec::new()
+        }
+        fn draw(&mut self, _: &mut Frame, _: Rect) {}
+        fn title(&self) -> String {
+            self.0.to_owned()
+        }
+    }
+
+    #[test]
+    fn push_pop_and_routing() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let mut s = ViewStack::new();
+        s.push(Box::new(Probe("a", log.clone())));
+        s.push(Box::new(Probe("b", log.clone())));
+        assert_eq!(s.titles(), ["a", "b"]);
+        s.handle_action(&Action::SetFilter("x".into()));
+        s.handle_action(&Action::Tick);
+        let l = log.borrow().clone();
+        assert_eq!(l.len(), 3); // filter -> top only; tick -> both
+        assert!(l[0].starts_with("b:"));
+        assert!(s.pop().is_some());
+        assert!(s.pop().is_none(), "root view stays");
+        assert_eq!(s.len(), 1);
+    }
+}

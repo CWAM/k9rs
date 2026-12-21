@@ -204,6 +204,29 @@ pub enum Preset {
     Vim,
 }
 
+/// Which kind of view a keymap is for. Some keys mean different things per view
+/// (`N` sorts by name in a table but is "previous match" in a detail view), so
+/// each view type gets its own trie built from the same preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Context {
+    /// Resource tables (default).
+    #[default]
+    Table,
+    /// Text viewers (YAML, describe, logs).
+    Detail,
+}
+
+const TABLE_ONLY: &[&str] = &[
+    ids::MARK,
+    ids::MARK_RANGE,
+    ids::MARK_CLEAR,
+    ids::SORT_NAME,
+    ids::SORT_AGE,
+    ids::SORT_STATUS,
+    ids::ENTER,
+];
+const DETAIL_ONLY: &[&str] = &[ids::SEARCH_NEXT, ids::SEARCH_PREV];
+
 /// A binding that could not be added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conflict {
@@ -258,8 +281,12 @@ pub struct Keymap {
     root: Node,
 }
 
-fn preset_bindings(preset: Preset) -> Vec<(&'static str, Vec<&'static str>)> {
-    use ids::*;
+fn preset_bindings(preset: Preset, ctx: Context) -> Vec<(&'static str, Vec<&'static str>)> {
+    use ids::{
+        BACK, BOTTOM, COMMAND, DOWN, ENTER, FILTER, HALF_DOWN, HALF_UP, LEFT, MARK, MARK_CLEAR,
+        MARK_RANGE, PAGE_DOWN, PAGE_UP, RIGHT, SEARCH_NEXT, SEARCH_PREV, SORT_AGE, SORT_NAME,
+        SORT_STATUS, TOGGLE_WIDE, TOP, UP,
+    };
     let mut v = vec![
         (UP, vec!["up", "k"]),
         (DOWN, vec!["down", "j"]),
@@ -292,18 +319,33 @@ fn preset_bindings(preset: Preset) -> Vec<(&'static str, Vec<&'static str>)> {
     }
     v.push((HALF_UP, vec!["ctrl-u"]));
     v.push((HALF_DOWN, vec!["ctrl-d"]));
+    let skip = match ctx {
+        Context::Table => DETAIL_ONLY,
+        Context::Detail => TABLE_ONLY,
+    };
+    v.retain(|(id, _)| !skip.contains(id));
     v
 }
 
 impl Keymap {
-    /// The default (k9s) bindings.
+    /// The default (k9s) bindings for tables.
     pub fn k9s() -> Self {
         Self::preset(Preset::K9s)
     }
 
-    /// A preset. Presets are conflict-free (covered by a test).
+    /// The default (k9s) bindings for detail views.
+    pub fn detail() -> Self {
+        Self::preset_for(Preset::K9s, Context::Detail)
+    }
+
+    /// A table-context preset.
     pub fn preset(preset: Preset) -> Self {
-        let bindings = preset_bindings(preset)
+        Self::preset_for(preset, Context::Table)
+    }
+
+    /// A preset for a view type. Presets are conflict-free (covered by a test).
+    pub fn preset_for(preset: Preset, ctx: Context) -> Self {
+        let bindings = preset_bindings(preset, ctx)
             .into_iter()
             .map(|(id, keys)| {
                 (
@@ -312,7 +354,7 @@ impl Keymap {
                 )
             })
             .collect();
-        Self::build(bindings).0
+        Self::build(&bindings).0
     }
 
     /// Replace the bindings of every action in `overrides` (an empty list unbinds
@@ -327,7 +369,7 @@ impl Keymap {
         for (id, specs) in sorted {
             bindings.insert(id.clone(), specs.clone());
         }
-        Self::build(bindings)
+        Self::build(&bindings)
     }
 
     /// Convenience: parse string overrides, returning parse errors as strings.
@@ -343,11 +385,11 @@ impl Keymap {
         Ok(self.with_overrides(&parsed))
     }
 
-    fn build(bindings: BTreeMap<String, Vec<KeySpec>>) -> (Self, Vec<Conflict>) {
+    fn build(bindings: &BTreeMap<String, Vec<KeySpec>>) -> (Self, Vec<Conflict>) {
         let mut root = Node::default();
         let mut conflicts = Vec::new();
         let mut kept: BTreeMap<String, Vec<KeySpec>> = BTreeMap::new();
-        for (id, specs) in &bindings {
+        for (id, specs) in bindings {
             kept.entry(id.clone()).or_default();
             for spec in specs {
                 match insert(&mut root, spec.keys(), id) {
@@ -396,19 +438,15 @@ fn insert(root: &mut Node, keys: &[Key], id: &str) -> Result<(), String> {
     let mut node = &*root;
     let mut diverged = false;
     for k in keys {
-        match node.children.get(k) {
-            Some(n) => {
-                if let Some(a) = &n.action {
-                    // An existing binding is a prefix of (or equal to) the new one.
-                    return Err(a.clone());
-                }
-                node = n;
-            }
-            None => {
-                diverged = true;
-                break;
-            }
+        let Some(n) = node.children.get(k) else {
+            diverged = true;
+            break;
+        };
+        if let Some(a) = &n.action {
+            // An existing binding is a prefix of (or equal to) the new one.
+            return Err(a.clone());
         }
+        node = n;
     }
     if !diverged && let Some(a) = node.any_action() {
         // The new sequence is a prefix of an existing one.
@@ -508,7 +546,11 @@ mod tests {
         // crossterm reports Shift+n as Char('N') with the shift flag.
         let mut press = Key::new(KeyCode::Char('N'));
         press.shift = true;
-        assert_eq!(map.lookup(&[press]), Lookup::Action(ids::SEARCH_PREV.into()));
+        assert_eq!(map.lookup(&[press]), Lookup::Action(ids::SORT_NAME.into()));
+        assert_eq!(
+            Keymap::detail().lookup(&[press]),
+            Lookup::Action(ids::SEARCH_PREV.into())
+        );
         let mut a = Key::new(KeyCode::Char('A'));
         a.shift = true;
         assert_eq!(map.lookup(&[a]), Lookup::Action(ids::SORT_AGE.into()));
@@ -517,12 +559,14 @@ mod tests {
     #[test]
     fn presets_are_conflict_free() {
         for p in [Preset::K9s, Preset::Vim] {
-            let bindings: BTreeMap<_, _> = preset_bindings(p)
-                .into_iter()
-                .map(|(id, ks)| (id.to_owned(), ks.iter().map(|s| k(s)).collect()))
-                .collect();
-            let (_, conflicts) = Keymap::build(bindings);
-            assert!(conflicts.is_empty(), "{p:?}: {conflicts:?}");
+            for ctx in [Context::Table, Context::Detail] {
+                let bindings: BTreeMap<_, _> = preset_bindings(p, ctx)
+                    .into_iter()
+                    .map(|(id, ks)| (id.to_owned(), ks.iter().map(|s| k(s)).collect()))
+                    .collect();
+                let (_, conflicts) = Keymap::build(&bindings);
+                assert!(conflicts.is_empty(), "{p:?}/{ctx:?}: {conflicts:?}");
+            }
         }
     }
 
@@ -557,9 +601,15 @@ mod tests {
         o.insert(ids::HALF_DOWN.to_owned(), vec![k("ctrl-j"), k("j")]); // `j` is DOWN
         o.insert(ids::TOP.to_owned(), vec![k("g g")]);
         let (map, conflicts) = base.with_overrides(&o);
-        assert_eq!(map.lookup(&[key("ctrl-j")]), Lookup::Action(ids::HALF_DOWN.into()));
+        assert_eq!(
+            map.lookup(&[key("ctrl-j")]),
+            Lookup::Action(ids::HALF_DOWN.into())
+        );
         assert_eq!(map.lookup(&[key("g")]), Lookup::Pending);
-        assert_eq!(map.lookup(&[key("g"), key("g")]), Lookup::Action(ids::TOP.into()));
+        assert_eq!(
+            map.lookup(&[key("g"), key("g")]),
+            Lookup::Action(ids::TOP.into())
+        );
         // the original ctrl-d binding was replaced
         assert_eq!(map.lookup(&[key("ctrl-d")]), Lookup::None);
         // `j` stays DOWN; the conflicting override was reported
@@ -574,9 +624,12 @@ mod tests {
         let mut b = BTreeMap::new();
         b.insert("a".to_owned(), vec![k("g g")]);
         b.insert("b".to_owned(), vec![k("g")]);
-        let (map, conflicts) = Keymap::build(b);
+        let (map, conflicts) = Keymap::build(&b);
         assert_eq!(conflicts.len(), 1);
-        assert_eq!(map.lookup(&[key("g"), key("g")]), Lookup::Action("a".into()));
+        assert_eq!(
+            map.lookup(&[key("g"), key("g")]),
+            Lookup::Action("a".into())
+        );
         assert_eq!(map.lookup(&[key("g")]), Lookup::Pending);
     }
 

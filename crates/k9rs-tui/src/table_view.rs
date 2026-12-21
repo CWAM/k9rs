@@ -1,0 +1,676 @@
+//! [`TableView`]: a resource list with sorting, filtering, marks and a cursor.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use k9rs_core::{Action, ColumnSpec, ConnState, Gvr, Key, ObjectKey, Row, RowStore, Timestamp};
+use k9rs_filter::FilterSpec;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+
+use crate::component::{Component, KeyHint};
+use crate::input::MouseInput;
+use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
+use crate::search::find_all;
+use crate::theme::Theme;
+use crate::widgets::{
+    CellHighlight, ResourceTable, RowRef, RowSource, SortDir, SortIndicator, TableState,
+};
+
+/// Prefix of the [`Action::Command`] a [`TableView`] emits on Enter:
+/// `drill <namespace/name>`. Use [`parse_drill`] to read it.
+// TODO(merge): replace with a dedicated `Action::Select(ObjectKey)` once core has one.
+pub const DRILL_COMMAND: &str = "drill";
+
+/// Parse a command produced by Enter on a row: returns the `ns/name` argument.
+pub fn parse_drill(command: &str) -> Option<&str> {
+    command
+        .strip_prefix(DRILL_COMMAND)
+        .and_then(|r| r.strip_prefix(' '))
+}
+
+/// Rows per wheel notch.
+const WHEEL_STEP: isize = 3;
+
+struct View<'a> {
+    store: &'a RowStore,
+    order: &'a [ObjectKey],
+    marks: &'a HashSet<ObjectKey>,
+    highlights: &'a HashMap<usize, Vec<CellHighlight>>,
+}
+
+impl RowSource for View<'_> {
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+    fn get(&self, i: usize) -> Option<RowRef<'_>> {
+        let key = self.order.get(i)?;
+        Some(RowRef {
+            row: self.store.get(key)?,
+            marked: self.marks.contains(key),
+            highlights: self.highlights.get(&i).map_or(&[], Vec::as_slice),
+        })
+    }
+}
+
+/// A table of one resource type. Feed it [`Action::SetColumns`] and
+/// [`Action::TableDelta`] for its [`Gvr`].
+pub struct TableView {
+    gvr: Gvr,
+    title: String,
+    columns: Vec<ColumnSpec>,
+    store: RowStore,
+    /// Display order: filtered and sorted. TODO(phase-1): latest-wins background job.
+    order: Vec<ObjectKey>,
+    filter_text: String,
+    filter: FilterSpec,
+    sort: Option<SortIndicator>,
+    wide: bool,
+    marks: HashSet<ObjectKey>,
+    mark_anchor: Option<usize>,
+    state: TableState,
+    dim: bool,
+    now: Timestamp,
+    theme: Theme,
+    keymap: Arc<Keymap>,
+    matcher: KeyMatcher,
+    body: Rect,
+    mouse_enabled: bool,
+}
+
+impl TableView {
+    /// A new, empty view for `gvr`.
+    pub fn new(gvr: Gvr, keymap: Arc<Keymap>) -> Self {
+        Self {
+            title: gvr.resource.clone(),
+            gvr,
+            columns: Vec::new(),
+            store: RowStore::new(),
+            order: Vec::new(),
+            filter_text: String::new(),
+            filter: FilterSpec::compile(""),
+            sort: None,
+            wide: false,
+            marks: HashSet::new(),
+            mark_anchor: None,
+            state: TableState::default(),
+            dim: false,
+            now: Timestamp::now(),
+            theme: Theme::default(),
+            keymap,
+            matcher: KeyMatcher::new(),
+            body: Rect::default(),
+            mouse_enabled: false,
+        }
+    }
+
+    /// Replace the theme.
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Override the clock used to render ages (tests).
+    pub fn with_now(mut self, now: Timestamp) -> Self {
+        self.now = now;
+        self
+    }
+
+    /// Honour mouse clicks and wheel (the app also has to enable capture).
+    pub fn with_mouse(mut self, on: bool) -> Self {
+        self.mouse_enabled = on;
+        self
+    }
+
+    /// The resource this view shows.
+    pub fn gvr(&self) -> &Gvr {
+        &self.gvr
+    }
+
+    /// Number of rows after filtering.
+    pub fn visible_len(&self) -> usize {
+        self.order.len()
+    }
+
+    /// Index of the cursor in the visible rows.
+    pub fn cursor(&self) -> usize {
+        self.state.selected()
+    }
+
+    /// The row under the cursor.
+    pub fn selected(&self) -> Option<&Row> {
+        self.order
+            .get(self.state.selected())
+            .and_then(|k| self.store.get(k))
+    }
+
+    /// Marked rows (keys).
+    pub fn marked(&self) -> &HashSet<ObjectKey> {
+        &self.marks
+    }
+
+    /// Current sort column and direction.
+    pub fn sort(&self) -> Option<(usize, SortDir)> {
+        self.sort.map(|s| (s.column, s.dir))
+    }
+
+    /// Current filter text.
+    pub fn filter_text(&self) -> &str {
+        &self.filter_text
+    }
+
+    /// Whether wide columns are shown.
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Names of the visible rows in display order (handy for tests and status).
+    pub fn visible_names(&self) -> Vec<&str> {
+        self.order.iter().map(|k| k.name.as_str()).collect()
+    }
+
+    fn name_column(&self) -> usize {
+        self.column_named("NAME").unwrap_or(0)
+    }
+
+    fn column_named(&self, name: &str) -> Option<usize> {
+        self.columns
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
+    fn row_text(&self, row: &Row) -> String {
+        let mut out = String::new();
+        for c in &row.cells {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&c.display(self.now));
+        }
+        out
+    }
+
+    /// Recompute filtered+sorted order, keeping the cursor on the same object if
+    /// it survived, else at the same index clamped into range.
+    fn rebuild(&mut self, relayout: bool) {
+        let prev_key = self.order.get(self.state.selected()).cloned();
+        let prev_idx = self.state.selected();
+        let (col, dir) = self
+            .sort
+            .map_or((self.name_column(), SortDir::Asc), |s| (s.column, s.dir));
+        let filtering = !self.filter_text.is_empty();
+        self.order = self
+            .store
+            .sorted(col, dir == SortDir::Desc)
+            .into_iter()
+            .filter(|r| !filtering || self.filter.matches(&self.row_text(r)))
+            .map(|r| r.key.clone())
+            .collect();
+        self.marks.retain(|k| self.store.get(k).is_some());
+        let pos = prev_key.and_then(|k| self.order.iter().position(|o| *o == k));
+        self.state.select(pos.unwrap_or(prev_idx), self.order.len());
+        self.mark_anchor = None;
+        if relayout {
+            let empty = HashMap::new();
+            let view = View {
+                store: &self.store,
+                order: &self.order,
+                marks: &self.marks,
+                highlights: &empty,
+            };
+            self.state.relayout(&self.columns, &view, self.now);
+        }
+    }
+
+    fn set_sort_column(&mut self, name: &str) -> Vec<Action> {
+        let Some(col) = self.column_named(name) else {
+            return vec![Action::Status(format!("no {name} column"))];
+        };
+        let dir = match self.sort {
+            Some(s) if s.column == col => s.dir.flip(),
+            _ => SortDir::Asc,
+        };
+        self.sort = Some(SortIndicator { column: col, dir });
+        self.rebuild(false);
+        Vec::new()
+    }
+
+    fn toggle_mark(&mut self) {
+        let idx = self.state.selected();
+        if let Some(k) = self.order.get(idx).cloned() {
+            if !self.marks.remove(&k) {
+                self.marks.insert(k);
+            }
+            self.mark_anchor = Some(idx);
+        }
+    }
+
+    fn mark_range(&mut self) {
+        let cur = self.state.selected();
+        let anchor = self.mark_anchor.unwrap_or(cur);
+        let (a, b) = (anchor.min(cur), anchor.max(cur));
+        for k in self.order.iter().skip(a).take(b + 1 - a) {
+            self.marks.insert(k.clone());
+        }
+        self.mark_anchor = Some(cur);
+    }
+
+    fn do_action(&mut self, id: &str) -> Vec<Action> {
+        let len = self.order.len();
+        let page = isize::try_from(self.state.page_size()).unwrap_or(isize::MAX);
+        match id {
+            ids::UP => self.state.move_by(-1, len),
+            ids::DOWN => self.state.move_by(1, len),
+            ids::TOP => self.state.select(0, len),
+            ids::BOTTOM => self.state.select(len.saturating_sub(1), len),
+            ids::PAGE_UP => self.state.move_by(-page, len),
+            ids::PAGE_DOWN => self.state.move_by(page, len),
+            ids::HALF_UP => self.state.move_by(-(page / 2).max(1), len),
+            ids::HALF_DOWN => self.state.move_by((page / 2).max(1), len),
+            ids::MARK => self.toggle_mark(),
+            ids::MARK_RANGE => self.mark_range(),
+            ids::MARK_CLEAR => {
+                self.marks.clear();
+                self.mark_anchor = None;
+            }
+            ids::TOGGLE_WIDE => self.wide = !self.wide,
+            ids::SORT_NAME => return self.set_sort_column("NAME"),
+            ids::SORT_AGE => return self.set_sort_column("AGE"),
+            ids::SORT_STATUS => return self.set_sort_column("STATUS"),
+            ids::ENTER => {
+                return self.selected().map_or_else(Vec::new, |r| {
+                    vec![Action::Command(format!("{DRILL_COMMAND} {}", r.key))]
+                });
+            }
+            _ => return Vec::new(),
+        }
+        vec![Action::Render]
+    }
+
+    fn on_key(&mut self, key: Key) -> Vec<Action> {
+        match self.matcher.feed(&self.keymap, key) {
+            Lookup::Action(id) => self.do_action(&id),
+            Lookup::Pending | Lookup::None => Vec::new(),
+        }
+    }
+
+    /// Visible-window highlights for the active filter (plain-text filters only).
+    fn window_highlights(&self) -> HashMap<usize, Vec<CellHighlight>> {
+        let mut out = HashMap::new();
+        let needle = self.filter_text.as_str();
+        if needle.is_empty() || needle.starts_with(['!', '~']) {
+            return out;
+        }
+        let end = (self.state.offset() + self.state.page_size()).min(self.order.len());
+        for i in self.state.offset()..end {
+            let Some(row) = self.order.get(i).and_then(|k| self.store.get(k)) else {
+                continue;
+            };
+            let mut hl = Vec::new();
+            for (column, cell) in row.cells.iter().enumerate() {
+                for range in find_all(&cell.display(self.now), needle) {
+                    hl.push(CellHighlight { column, range });
+                }
+            }
+            if !hl.is_empty() {
+                out.insert(i, hl);
+            }
+        }
+        out
+    }
+}
+
+impl Component for TableView {
+    fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        match action {
+            Action::SetColumns(gvr, cols) if *gvr == self.gvr => {
+                self.columns.clone_from(cols);
+                if self.sort.is_some_and(|s| s.column >= cols.len()) {
+                    self.sort = None;
+                }
+                if self.sort.is_none() {
+                    self.sort = Some(SortIndicator {
+                        column: self.name_column(),
+                        dir: SortDir::Asc,
+                    });
+                }
+                self.rebuild(true);
+                vec![Action::Render]
+            }
+            Action::TableDelta(gvr, delta) if *gvr == self.gvr => {
+                self.store.apply(delta.clone());
+                self.rebuild(true);
+                vec![Action::Render]
+            }
+            Action::SetFilter(text) => {
+                self.filter_text.clone_from(text);
+                self.filter = FilterSpec::compile(text);
+                self.rebuild(false);
+                vec![Action::Render]
+            }
+            Action::ConnState(c) => {
+                self.dim = matches!(c, ConnState::Reconnecting { .. } | ConnState::Stale { .. });
+                vec![Action::Render]
+            }
+            Action::Tick => {
+                self.now = Timestamp::now();
+                vec![Action::Render]
+            }
+            Action::Key(k) => self.on_key(*k),
+            _ => Vec::new(),
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.body = area;
+        // Settle the viewport first so we only highlight rows that are drawn.
+        self.state
+            .fit_viewport(usize::from(area.height.saturating_sub(1)), self.order.len());
+        let highlights = self.window_highlights();
+        let view = View {
+            store: &self.store,
+            order: &self.order,
+            marks: &self.marks,
+            highlights: &highlights,
+        };
+        let widget = ResourceTable::new(&self.columns, &view, &self.theme, self.now)
+            .wide(self.wide)
+            .sorted_by(self.sort)
+            .dim(self.dim);
+        frame.render_stateful_widget(widget, area, &mut self.state);
+    }
+
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        if !self.mouse_enabled {
+            return Vec::new();
+        }
+        let len = self.order.len();
+        match *event {
+            MouseInput::ScrollUp => self.state.scroll_by(-WHEEL_STEP, len),
+            MouseInput::ScrollDown => self.state.scroll_by(WHEEL_STEP, len),
+            MouseInput::Click { col, row } => {
+                let b = self.body;
+                if col < b.x || col >= b.right() || row <= b.y || row >= b.bottom() {
+                    return Vec::new();
+                }
+                let idx = self.state.offset() + usize::from(row - b.y - 1);
+                if idx < len {
+                    self.state.select(idx, len);
+                }
+            }
+        }
+        vec![Action::Render]
+    }
+
+    fn title(&self) -> String {
+        if self.filter_text.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{} /{}", self.title, self.filter_text)
+        }
+    }
+
+    fn hints(&self) -> Vec<KeyHint> {
+        let key = |id: &str| {
+            self.keymap
+                .keys_for(id)
+                .first()
+                .map_or_else(String::new, ToString::to_string)
+        };
+        vec![
+            KeyHint::new(key(ids::ENTER), "view"),
+            KeyHint::new(key(ids::MARK), "mark"),
+            KeyHint::new(key(ids::TOGGLE_WIDE), "wide"),
+            KeyHint::new(key(ids::SORT_NAME), "sort name"),
+            KeyHint::new(key(ids::SORT_AGE), "sort age"),
+        ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k9rs_core::{Align, CellValue, ColumnKind, Delta, Health, Key, KeyCode};
+    use k9rs_testkit::render_to_string;
+
+    fn gvr() -> Gvr {
+        Gvr::core("v1", "pods")
+    }
+
+    fn cols() -> Vec<ColumnSpec> {
+        vec![
+            ColumnSpec::text("NAMESPACE"),
+            ColumnSpec::text("NAME"),
+            ColumnSpec::text("STATUS"),
+            ColumnSpec {
+                name: "RESTARTS".into(),
+                wide: false,
+                align: Align::Right,
+                kind: ColumnKind::Int,
+            },
+            ColumnSpec {
+                name: "NODE".into(),
+                wide: true,
+                align: Align::Left,
+                kind: ColumnKind::Text,
+            },
+        ]
+    }
+
+    fn row(name: &str, status: &str, restarts: i64, health: Health) -> Row {
+        Row {
+            key: ObjectKey::new(gvr(), Some("default".into()), name),
+            cells: vec![
+                CellValue::Text("default".into()),
+                CellValue::Text(name.into()),
+                CellValue::Text(status.into()),
+                CellValue::Int(restarts),
+                CellValue::Text("node-1".into()),
+            ],
+            health,
+            labels: std::collections::BTreeMap::default(),
+        }
+    }
+
+    fn view() -> TableView {
+        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()))
+            .with_now("2026-01-01T00:00:00Z".parse().unwrap())
+            .with_mouse(true);
+        v.handle_action(&Action::SetColumns(gvr(), cols()));
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Reset(vec![
+                row("web-2", "Running", 0, Health::Ok),
+                row("api-1", "CrashLoopBackOff", 12, Health::Error),
+                row("db-0", "Pending", 1, Health::Warn),
+                row("job-x", "Completed", 0, Health::Completed),
+            ]),
+        ));
+        v
+    }
+
+    fn press(v: &mut TableView, c: char) -> Vec<Action> {
+        v.handle_action(&Action::Key(Key::new(KeyCode::Char(c))))
+    }
+
+    fn snapshot(v: &mut TableView, w: u16, h: u16) -> String {
+        render_to_string(w, h, |f| v.draw(f, f.area()))
+    }
+
+    #[test]
+    fn default_sort_by_name_with_indicator() {
+        let mut v = view();
+        assert_eq!(v.visible_names(), ["api-1", "db-0", "job-x", "web-2"]);
+        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 6));
+    }
+
+    #[test]
+    fn shift_keys_sort_and_toggle_direction() {
+        let mut v = view();
+        // Shift-S sorts by STATUS ascending (case-insensitive).
+        press(&mut v, 'S');
+        assert_eq!(v.visible_names(), ["job-x", "api-1", "db-0", "web-2"]);
+        press(&mut v, 'S');
+        assert_eq!(v.visible_names(), ["web-2", "db-0", "api-1", "job-x"]);
+        press(&mut v, 'N');
+        assert_eq!(v.sort(), Some((1, SortDir::Asc)));
+        // No AGE column in this table.
+        let out = press(&mut v, 'A');
+        assert!(matches!(out.as_slice(), [Action::Status(_)]));
+        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 6));
+    }
+
+    #[test]
+    fn typed_sort_is_numeric() {
+        let mut v = view();
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Upsert(vec![row("big", "Running", 100, Health::Ok)]),
+        ));
+        v.sort = Some(SortIndicator {
+            column: 3,
+            dir: SortDir::Desc,
+        });
+        v.rebuild(false);
+        assert_eq!(v.visible_names()[0], "big");
+    }
+
+    #[test]
+    fn wide_toggle() {
+        let mut v = view();
+        assert!(!snapshot(&mut v, 70, 6).contains("NODE"));
+        press(&mut v, 'w');
+        assert!(v.is_wide());
+        let out = snapshot(&mut v, 70, 6);
+        assert!(out.contains("NODE"));
+        k9rs_testkit::insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn filter_applies_and_highlights() {
+        let mut v = view();
+        v.handle_action(&Action::SetFilter("web".into()));
+        assert_eq!(v.visible_names(), ["web-2"]);
+        v.handle_action(&Action::SetFilter("crash".into()));
+        assert_eq!(v.visible_names(), ["api-1"]);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 4)).unwrap();
+        term.draw(|f| v.draw(f, f.area())).unwrap();
+        // Highlighted cells use the theme's match style (black on yellow).
+        let buf = term.backend().buffer();
+        let hit = (0..60).any(|x| buf[(x, 1)].bg == ratatui::style::Color::Yellow);
+        assert!(hit, "expected highlighted match");
+        assert_eq!(v.title(), "pods /crash");
+        v.handle_action(&Action::SetFilter("!crash".into()));
+        assert_eq!(v.visible_len(), 3);
+    }
+
+    #[test]
+    fn filter_highlight_snapshot() {
+        let mut v = view();
+        v.handle_action(&Action::SetFilter("run".into()));
+        // Snapshot text only shows content; the highlight itself is asserted above.
+        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 5));
+    }
+
+    #[test]
+    fn cursor_navigation_and_clamp() {
+        let mut v = view();
+        press(&mut v, 'j');
+        press(&mut v, 'j');
+        assert_eq!(v.cursor(), 2);
+        press(&mut v, 'G');
+        assert_eq!(v.cursor(), 3);
+        press(&mut v, 'g');
+        assert_eq!(v.cursor(), 0);
+        press(&mut v, 'k');
+        assert_eq!(v.cursor(), 0);
+        v.handle_action(&Action::Key(Key::ctrl('d')));
+        assert!(v.cursor() >= 1);
+    }
+
+    #[test]
+    fn cursor_follows_object_and_clamps_when_rows_disappear() {
+        let mut v = view();
+        press(&mut v, 'G'); // web-2, index 3
+        let first = v.store.iter().next().unwrap().key.clone();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(vec![first])));
+        // removing some other row keeps the cursor on web-2 if it survived
+        let sel = v.selected().map(|r| r.key.name.clone());
+        assert!(sel.is_some());
+        // Delete everything but one: cursor clamps.
+        let keep = v.selected().unwrap().key.clone();
+        let others: Vec<_> = v
+            .store
+            .iter()
+            .map(|r| r.key.clone())
+            .filter(|k| *k != keep)
+            .collect();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(others)));
+        assert_eq!(v.visible_len(), 1);
+        assert_eq!(v.cursor(), 0);
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(vec![])));
+        assert_eq!(v.cursor(), 0);
+        assert!(v.selected().is_none());
+        // Enter on empty table emits nothing
+        assert!(
+            v.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn deleted_selection_keeps_index() {
+        let mut v = view();
+        press(&mut v, 'j'); // db-0 at index 1
+        let key = v.selected().unwrap().key.clone();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(vec![key])));
+        assert_eq!(v.cursor(), 1);
+        assert_eq!(v.selected().unwrap().key.name, "job-x");
+    }
+
+    #[test]
+    fn marks_and_enter() {
+        let mut v = view();
+        press(&mut v, ' ');
+        press(&mut v, 'j');
+        press(&mut v, 'j');
+        v.handle_action(&Action::Key(Key::ctrl(' ')));
+        assert_eq!(v.marked().len(), 3);
+        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 6));
+        v.handle_action(&Action::Key(Key {
+            code: KeyCode::Char('\\'),
+            ctrl: true,
+            alt: false,
+            shift: false,
+        }));
+        assert!(v.marked().is_empty());
+        let out = v.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        assert_eq!(out, vec![Action::Command("drill default/job-x".into())]);
+        assert_eq!(parse_drill("drill default/job-x"), Some("default/job-x"));
+    }
+
+    #[test]
+    fn other_gvr_ignored_and_dim_on_reconnect() {
+        let mut v = view();
+        let other = Gvr::core("v1", "services");
+        assert!(
+            v.handle_action(&Action::TableDelta(other, Delta::Reset(vec![])))
+                .is_empty()
+        );
+        assert_eq!(v.visible_len(), 4);
+        v.handle_action(&Action::ConnState(ConnState::Reconnecting { attempt: 1 }));
+        assert!(v.dim);
+    }
+
+    #[test]
+    fn mouse_click_and_wheel() {
+        let mut v = view();
+        snapshot(&mut v, 60, 6);
+        v.handle_mouse(&MouseInput::Click { col: 3, row: 3 });
+        assert_eq!(v.cursor(), 2);
+        v.handle_mouse(&MouseInput::Click { col: 3, row: 0 }); // header: ignored
+        assert_eq!(v.cursor(), 2);
+        let mut off = TableView::new(gvr(), Arc::new(Keymap::k9s()));
+        assert!(off.handle_mouse(&MouseInput::ScrollDown).is_empty());
+    }
+}

@@ -142,9 +142,23 @@ impl TableState {
     pub fn scroll_by(&mut self, delta: isize, len: usize) {
         let max = len.saturating_sub(self.page_size());
         self.offset = self.offset.saturating_add_signed(delta).min(max);
-        self.selected = self
-            .selected
-            .clamp(self.offset, (self.offset + self.page_size() - 1).min(len.saturating_sub(1)));
+        self.selected = self.selected.clamp(
+            self.offset,
+            (self.offset + self.page_size() - 1).min(len.saturating_sub(1)),
+        );
+    }
+
+    /// Record the viewport height and keep the selection inside it.
+    pub fn fit_viewport(&mut self, body_h: usize, len: usize) {
+        self.page = body_h;
+        self.clamp(len);
+        if body_h > 0 {
+            if self.selected < self.offset {
+                self.offset = self.selected;
+            } else if self.selected >= self.offset + body_h {
+                self.offset = self.selected + 1 - body_h;
+            }
+        }
     }
 
     /// Recompute natural column widths from the header and a sample of rows.
@@ -173,7 +187,12 @@ impl TableState {
 
     /// Final widths for the visible columns given the available width. Pure and
     /// cheap (a handful of integer ops per column).
-    pub fn column_widths(&self, columns: &[ColumnSpec], wide: bool, avail: u16) -> Vec<(usize, u16)> {
+    pub fn column_widths(
+        &self,
+        columns: &[ColumnSpec],
+        wide: bool,
+        avail: u16,
+    ) -> Vec<(usize, u16)> {
         let mut cols: Vec<(usize, u16)> = columns
             .iter()
             .enumerate()
@@ -182,7 +201,7 @@ impl TableState {
             .collect();
         let total = |cols: &[(usize, u16)]| -> u32 {
             cols.iter().map(|(_, w)| u32::from(*w)).sum::<u32>()
-                + u32::from(GAP) * cols.len().saturating_sub(1) as u32
+                + u32::from(GAP) * u32::try_from(cols.len().saturating_sub(1)).unwrap_or(u32::MAX)
         };
         let mut over = total(&cols).saturating_sub(u32::from(avail));
         if over > 0
@@ -336,17 +355,8 @@ impl StatefulWidget for ResourceTable<'_> {
         }
         let widths = state.column_widths(self.columns, self.wide, area.width);
         let body_h = usize::from(area.height.saturating_sub(1));
-        state.page = body_h;
         let len = self.source.len();
-        state.clamp(len);
-        // Keep the selection inside the viewport.
-        if body_h > 0 {
-            if state.selected < state.offset {
-                state.offset = state.selected;
-            } else if state.selected >= state.offset + body_h {
-                state.offset = state.selected + 1 - body_h;
-            }
-        }
+        state.fit_viewport(body_h, len);
 
         let base = if self.dim {
             Style::new().add_modifier(Modifier::DIM)
@@ -414,26 +424,6 @@ impl StatefulWidget for ResourceTable<'_> {
     }
 }
 
-/// Stable sort of display indices by a column, with a key tiebreak.
-// TODO(merge): use core helper (`sort_rows` / `RowStore`) once it lands.
-pub(crate) fn sort_indices(rows: &[Row], indices: &mut [usize], column: usize, dir: SortDir) {
-    let missing = CellValue::Missing;
-    indices.sort_by(|&a, &b| {
-        let (ra, rb) = (&rows[a], &rows[b]);
-        let ca = ra.cells.get(column).unwrap_or(&missing);
-        let cb = rb.cells.get(column).unwrap_or(&missing);
-        // Missing always sorts last regardless of direction.
-        let ord = match (ca, cb) {
-            (CellValue::Missing, CellValue::Missing) => std::cmp::Ordering::Equal,
-            (CellValue::Missing, _) => return std::cmp::Ordering::Greater,
-            (_, CellValue::Missing) => return std::cmp::Ordering::Less,
-            _ => ca.sort_cmp(cb),
-        };
-        let ord = if dir == SortDir::Desc { ord.reverse() } else { ord };
-        ord.then_with(|| ra.key.cmp(&rb.key))
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,7 +460,7 @@ mod tests {
                 CellValue::Text(node.into()),
             ],
             health,
-            labels: Default::default(),
+            labels: std::collections::BTreeMap::default(),
         }
     }
 
@@ -491,7 +481,13 @@ mod tests {
     #[test]
     fn widths_flex_shrinks_name_first() {
         let cols = cols();
-        let rows = Src(vec![row("default", &"x".repeat(40), 0, "node-1", Health::Ok)]);
+        let rows = Src(vec![row(
+            "default",
+            &"x".repeat(40),
+            0,
+            "node-1",
+            Health::Ok,
+        )]);
         let mut st = TableState::default();
         st.relayout(&cols, &rows, Timestamp::UNIX_EPOCH);
         let wide = st.column_widths(&cols, false, 200);
@@ -504,21 +500,6 @@ mod tests {
         assert!(st.column_widths(&cols, false, 20).len() < 3);
         // wide mode adds the NODE column
         assert_eq!(st.column_widths(&cols, true, 200).len(), 4);
-    }
-
-    #[test]
-    fn sort_indices_missing_last_and_dir() {
-        let mut rows = vec![
-            row("a", "x", 3, "", Health::Ok),
-            row("a", "y", 1, "", Health::Ok),
-            row("a", "z", 2, "", Health::Ok),
-        ];
-        rows[1].cells[2] = CellValue::Missing;
-        let mut idx = vec![0, 1, 2];
-        sort_indices(&rows, &mut idx, 2, SortDir::Asc);
-        assert_eq!(idx, vec![2, 0, 1]);
-        sort_indices(&rows, &mut idx, 2, SortDir::Desc);
-        assert_eq!(idx, vec![0, 2, 1]);
     }
 
     #[test]
