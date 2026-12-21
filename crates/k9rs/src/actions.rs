@@ -574,9 +574,9 @@ impl ActionService {
         self.rt = rt;
     }
 
-    /// Dialog channel and runtime for a flow that lives elsewhere (helm).
-    /// Keys are held back until the flow opens its first dialog.
-    pub fn flow(&self) -> (Io, Runtime) {
+    /// Dialog channel and runtime for a flow that lives elsewhere (helm) and
+    /// always opens a dialog: keys are held back until that first dialog.
+    pub fn flow_holding_keys(&self) -> (Io, Runtime) {
         let io = self.io.for_flow();
         io.hold_keys();
         (io, self.rt.clone())

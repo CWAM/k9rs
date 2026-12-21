@@ -266,8 +266,12 @@ impl AppController {
             context: live.context.clone(),
             kubeconfig: sources.join(if cfg!(windows) { ";" } else { ":" }),
         };
-        let (io, rt) = self.svc.flow();
-        tokio::spawn(helm_view::mutate(io, rt, mutation));
+        let (io, rt) = self.svc.flow_holding_keys();
+        tokio::spawn(async move {
+            helm_view::mutate(io.clone(), rt, mutation).await;
+            // Release held keys even if the flow ended before any dialog.
+            io.idle();
+        });
     }
 
     /// Keys of helm tables and `shift-x`. `true` when consumed.
