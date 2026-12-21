@@ -18,7 +18,11 @@ pub struct ObjectKey {
 impl ObjectKey {
     /// Build a key.
     pub fn new(gvr: Gvr, namespace: Option<String>, name: impl Into<String>) -> Self {
-        Self { gvr, namespace, name: name.into() }
+        Self {
+            gvr,
+            namespace,
+            name: name.into(),
+        }
     }
 
     /// Extract the key of a raw object (`metadata.namespace` / `metadata.name`).
@@ -26,8 +30,15 @@ impl ObjectKey {
     pub fn from_value(gvr: &Gvr, obj: &serde_json::Value) -> Option<Self> {
         let meta = obj.get("metadata")?;
         let name = meta.get("name")?.as_str()?.to_owned();
-        let namespace = meta.get("namespace").and_then(|n| n.as_str()).map(str::to_owned);
-        Some(Self { gvr: gvr.clone(), namespace, name })
+        let namespace = meta
+            .get("namespace")
+            .and_then(|n| n.as_str())
+            .map(str::to_owned);
+        Some(Self {
+            gvr: gvr.clone(),
+            namespace,
+            name,
+        })
     }
 }
 
@@ -49,7 +60,8 @@ mod tests {
     #[test]
     fn from_value_and_display() {
         let gvr = Gvr::core("v1", "pods");
-        let k = ObjectKey::from_value(&gvr, &json!({"metadata":{"name":"a","namespace":"b"}})).unwrap();
+        let k =
+            ObjectKey::from_value(&gvr, &json!({"metadata":{"name":"a","namespace":"b"}})).unwrap();
         assert_eq!(k.to_string(), "b/a");
         let n = ObjectKey::from_value(&gvr, &json!({"metadata":{"name":"node1"}})).unwrap();
         assert_eq!(n.to_string(), "node1");

@@ -47,9 +47,10 @@ impl CellValue {
     /// percentages use [`f64::total_cmp`].
     pub fn sort_cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
-            (Self::Text(a), Self::Text(b)) => {
-                a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b))
-            }
+            (Self::Text(a), Self::Text(b)) => a
+                .to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b)),
             (Self::Int(a), Self::Int(b)) => a.cmp(b),
             (Self::Quantity(a), Self::Quantity(b)) => a.cmp(b),
             (Self::Timestamp(a), Self::Timestamp(b)) => a.cmp(b),
@@ -101,18 +102,31 @@ mod tests {
 
     #[test]
     fn missing_sorts_last() {
-        let mut v = [CellValue::Missing, CellValue::Int(3), CellValue::Int(1), CellValue::Missing];
+        let mut v = [
+            CellValue::Missing,
+            CellValue::Int(3),
+            CellValue::Int(1),
+            CellValue::Missing,
+        ];
         v.sort_by(CellValue::sort_cmp);
         assert_eq!(
             v,
-            [CellValue::Int(1), CellValue::Int(3), CellValue::Missing, CellValue::Missing]
+            [
+                CellValue::Int(1),
+                CellValue::Int(3),
+                CellValue::Missing,
+                CellValue::Missing
+            ]
         );
     }
 
     #[test]
     fn typed_not_lexical() {
         assert_eq!(q(9).sort_cmp(&q(100)), Ordering::Less); // "9m" < "100m" numerically
-        assert_eq!(CellValue::Int(10).sort_cmp(&CellValue::Int(9)), Ordering::Greater);
+        assert_eq!(
+            CellValue::Int(10).sort_cmp(&CellValue::Int(9)),
+            Ordering::Greater
+        );
         assert_eq!(
             CellValue::Text("Apple".into()).sort_cmp(&CellValue::Text("banana".into())),
             Ordering::Less
@@ -123,7 +137,10 @@ mod tests {
     fn percent_total_order() {
         let nan = CellValue::Percent(f64::NAN);
         assert_ne!(nan.sort_cmp(&CellValue::Percent(1.0)), Ordering::Equal);
-        assert_eq!(CellValue::Percent(1.0).sort_cmp(&CellValue::Percent(2.0)), Ordering::Less);
+        assert_eq!(
+            CellValue::Percent(1.0).sort_cmp(&CellValue::Percent(2.0)),
+            Ordering::Less
+        );
     }
 
     #[test]

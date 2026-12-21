@@ -53,7 +53,12 @@ pub struct ColumnSpec {
 impl ColumnSpec {
     /// A visible text column, left aligned.
     pub fn text(name: impl Into<String>) -> Self {
-        Self { name: name.into(), wide: false, align: Align::Left, kind: ColumnKind::Text }
+        Self {
+            name: name.into(),
+            wide: false,
+            align: Align::Left,
+            kind: ColumnKind::Text,
+        }
     }
 }
 

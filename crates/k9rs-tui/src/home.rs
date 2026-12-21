@@ -78,7 +78,10 @@ mod tests {
             home.handle_action(&Action::Key(Key::new(KeyCode::Char('q')))),
             vec![Action::Quit]
         );
-        assert!(home.handle_action(&Action::Key(Key::new(KeyCode::Char('x')))).is_empty());
+        assert!(
+            home.handle_action(&Action::Key(Key::new(KeyCode::Char('x'))))
+                .is_empty()
+        );
     }
 
     #[test]

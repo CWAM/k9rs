@@ -3,9 +3,9 @@
 use std::io;
 use std::time::Duration;
 
+use crossterm::event::EventStream;
 use futures::StreamExt;
 use k9rs_core::Action;
-use crossterm::event::EventStream;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -32,7 +32,13 @@ impl App {
     /// Create an app around a root component. The first frame is always drawn.
     pub fn new(root: Box<dyn Component>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        Self { root, tx, rx, should_quit: false, dirty: true }
+        Self {
+            root,
+            tx,
+            rx,
+            should_quit: false,
+            dirty: true,
+        }
     }
 
     /// A sender for injecting actions from other tasks (e.g. kube deltas).
@@ -52,13 +58,13 @@ impl App {
 
     /// Apply one action (and queue any follow-ups). Pure state transition:
     /// no I/O, so it is directly unit-testable.
-    pub fn update(&mut self, action: Action) {
-        match &action {
+    pub fn update(&mut self, action: &Action) {
+        match action {
             Action::Quit => self.should_quit = true,
             Action::Tick => {}
             _ => self.dirty = true,
         }
-        for follow_up in self.root.handle_action(&action) {
+        for follow_up in self.root.handle_action(action) {
             if follow_up == Action::Render {
                 self.dirty = true;
             } else {
@@ -92,12 +98,12 @@ impl App {
         while !self.should_quit {
             tokio::select! {
                 ev = events.next() => match ev {
-                    Some(Ok(ev)) => if let Some(a) = map_event(ev) { self.update(a); },
+                    Some(Ok(ev)) => if let Some(a) = map_event(&ev) { self.update(&a); },
                     Some(Err(e)) => return Err(e),
                     None => break,
                 },
-                Some(a) = self.rx.recv() => self.update(a),
-                _ = tick.tick() => self.update(Action::Tick),
+                Some(a) = self.rx.recv() => self.update(&a),
+                _ = tick.tick() => self.update(&Action::Tick),
                 _ = render.tick() => self.render(terminal)?,
             }
         }
@@ -115,10 +121,10 @@ mod tests {
     #[test]
     fn quit_key_sets_flag_via_follow_up() {
         let mut app = App::new(Box::new(Home::new()));
-        app.update(Action::Key(Key::new(KeyCode::Char('q'))));
+        app.update(&Action::Key(Key::new(KeyCode::Char('q'))));
         assert!(!app.should_quit());
         let queued = app.rx.try_recv().unwrap();
-        app.update(queued);
+        app.update(&queued);
         assert!(app.should_quit());
     }
 
@@ -129,9 +135,9 @@ mod tests {
         assert!(app.is_dirty());
         app.render(&mut term).unwrap();
         assert!(!app.is_dirty());
-        app.update(Action::Tick);
+        app.update(&Action::Tick);
         assert!(!app.is_dirty());
-        app.update(Action::Resize(20, 4));
+        app.update(&Action::Resize(20, 4));
         assert!(app.is_dirty());
     }
 }

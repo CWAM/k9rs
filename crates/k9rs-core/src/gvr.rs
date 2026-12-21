@@ -25,7 +25,11 @@ impl Gvr {
         version: impl Into<String>,
         resource: impl Into<String>,
     ) -> Self {
-        Self { group: group.into(), version: version.into(), resource: resource.into() }
+        Self {
+            group: group.into(),
+            version: version.into(),
+            resource: resource.into(),
+        }
     }
 
     /// Shorthand for a core-group resource such as `v1/pods`.
@@ -88,19 +92,29 @@ mod tests {
     #[test]
     fn display_core_and_grouped() {
         assert_eq!(Gvr::core("v1", "pods").to_string(), "v1/pods");
-        assert_eq!(Gvr::new("apps", "v1", "deployments").to_string(), "apps/v1/deployments");
+        assert_eq!(
+            Gvr::new("apps", "v1", "deployments").to_string(),
+            "apps/v1/deployments"
+        );
     }
 
     #[test]
     fn parse_roundtrip() {
-        for s in ["v1/pods", "apps/v1/deployments", "metrics.k8s.io/v1beta1/nodes"] {
+        for s in [
+            "v1/pods",
+            "apps/v1/deployments",
+            "metrics.k8s.io/v1beta1/nodes",
+        ] {
             let g: Gvr = s.parse().unwrap();
             assert_eq!(g.to_string(), s);
         }
         let g: Gvr = "v1/pods".parse().unwrap();
         assert_eq!(g.group, "");
         assert_eq!(g.api_version(), "v1");
-        assert_eq!("apps/v1/deployments".parse::<Gvr>().unwrap().api_version(), "apps/v1");
+        assert_eq!(
+            "apps/v1/deployments".parse::<Gvr>().unwrap().api_version(),
+            "apps/v1"
+        );
     }
 
     #[test]

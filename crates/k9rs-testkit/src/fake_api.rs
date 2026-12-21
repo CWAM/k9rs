@@ -37,7 +37,9 @@ mod tests {
             let body = json!({"kind":"PodList","apiVersion":"v1","metadata":{},"items":[]});
             send.send_response(Response::new(Body::from(body.to_string().into_bytes())));
         });
-        let req = Request::get("/api/v1/namespaces/default/pods").body(Vec::new()).unwrap();
+        let req = Request::get("/api/v1/namespaces/default/pods")
+            .body(Vec::new())
+            .unwrap();
         let text = client.request_text(req).await.unwrap();
         assert!(text.contains("PodList"));
         server.await.unwrap();

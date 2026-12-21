@@ -9,19 +9,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Top-level `config.yaml`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// UI settings.
     pub ui: UiConfig,
     /// Refuse every mutating action.
     pub read_only: bool,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self { ui: UiConfig::default(), read_only: false }
-    }
 }
 
 /// UI section of the config.
@@ -36,7 +30,10 @@ pub struct UiConfig {
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { skin: "default".to_owned(), no_header: false }
+        Self {
+            skin: "default".to_owned(),
+            no_header: false,
+        }
     }
 }
 

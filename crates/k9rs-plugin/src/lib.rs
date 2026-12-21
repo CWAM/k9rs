@@ -41,7 +41,10 @@ mod tests {
     #[test]
     fn expands() {
         let vars = BTreeMap::from([("NAME".to_owned(), "web".to_owned())]);
-        assert_eq!(expand_vars("kubectl logs $NAME -n $NS", &vars), "kubectl logs web -n $NS");
+        assert_eq!(
+            expand_vars("kubectl logs $NAME -n $NS", &vars),
+            "kubectl logs web -n $NS"
+        );
         assert_eq!(expand_vars("cost $5 $", &vars), "cost $5 $");
     }
 }

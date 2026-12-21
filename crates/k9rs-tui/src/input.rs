@@ -35,17 +35,17 @@ pub fn map_key(ev: KeyEvent) -> Option<Key> {
 
 /// Convert a crossterm event into an [`Action`]. `Ctrl-C` always becomes
 /// [`Action::Quit`]; resizes become [`Action::Resize`].
-pub fn map_event(ev: Event) -> Option<Action> {
+pub fn map_event(ev: &Event) -> Option<Action> {
     match ev {
         Event::Key(k) => {
-            let key = map_key(k)?;
+            let key = map_key(*k)?;
             if key.ctrl && key.code == KeyCode::Char('c') {
                 Some(Action::Quit)
             } else {
                 Some(Action::Key(key))
             }
         }
-        Event::Resize(w, h) => Some(Action::Resize(w, h)),
+        Event::Resize(w, h) => Some(Action::Resize(*w, *h)),
         _ => None,
     }
 }
@@ -57,13 +57,19 @@ mod tests {
     #[test]
     fn ctrl_c_quits() {
         let ev = Event::Key(KeyEvent::new(CtCode::Char('c'), KeyModifiers::CONTROL));
-        assert_eq!(map_event(ev), Some(Action::Quit));
+        assert_eq!(map_event(&ev), Some(Action::Quit));
     }
 
     #[test]
     fn plain_key_and_resize() {
         let ev = Event::Key(KeyEvent::new(CtCode::Char('q'), KeyModifiers::NONE));
-        assert_eq!(map_event(ev), Some(Action::Key(Key::new(KeyCode::Char('q')))));
-        assert_eq!(map_event(Event::Resize(80, 24)), Some(Action::Resize(80, 24)));
+        assert_eq!(
+            map_event(&ev),
+            Some(Action::Key(Key::new(KeyCode::Char('q'))))
+        );
+        assert_eq!(
+            map_event(&Event::Resize(80, 24)),
+            Some(Action::Resize(80, 24))
+        );
     }
 }

@@ -39,8 +39,12 @@ impl ClusterSession {
     /// Connect using the default kubeconfig resolution (`KUBECONFIG`, `~/.kube/config`,
     /// in-cluster).
     pub async fn connect() -> Result<Self, Error> {
-        let config = kube::Config::infer().await.map_err(kube::Error::InferConfig)?;
-        Ok(Self { client: kube::Client::try_from(config)? })
+        let config = kube::Config::infer()
+            .await
+            .map_err(kube::Error::InferConfig)?;
+        Ok(Self {
+            client: kube::Client::try_from(config)?,
+        })
     }
 
     /// Wrap an existing client (tests use `k9rs-testkit`'s mock client).
@@ -145,7 +149,10 @@ mod tests {
         let (client, mut handle) = k9rs_testkit::fake_api::mock_client();
         let session = ClusterSession::from_client(client);
         let mut sub = session.subscribe(&Gvr::core("v1", "pods"), &Scope::AllNamespaces);
-        assert_eq!(sub.rx.recv().await, Some(WatchEvent::Status(ConnState::Connecting)));
+        assert_eq!(
+            sub.rx.recv().await,
+            Some(WatchEvent::Status(ConnState::Connecting))
+        );
 
         let status = json!({"kind":"Status","apiVersion":"v1","status":"Failure",
             "message":"boom","reason":"InternalError","code":500});

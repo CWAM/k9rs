@@ -26,12 +26,20 @@ impl Descriptor {
         let mut cells = Vec::with_capacity(self.columns.len());
         for col in &self.columns {
             cells.push(match col.name.as_str() {
-                "NAMESPACE" => key.namespace.clone().map_or(CellValue::Missing, CellValue::Text),
+                "NAMESPACE" => key
+                    .namespace
+                    .clone()
+                    .map_or(CellValue::Missing, CellValue::Text),
                 "NAME" => CellValue::Text(key.name.clone()),
                 _ => CellValue::Missing,
             });
         }
-        Some(Row { key, cells, health: Health::Unknown, labels: labels(obj) })
+        Some(Row {
+            key,
+            cells,
+            health: Health::Unknown,
+            labels: labels(obj),
+        })
     }
 }
 
@@ -39,7 +47,9 @@ fn labels(obj: &Value) -> BTreeMap<String, String> {
     obj.pointer("/metadata/labels")
         .and_then(Value::as_object)
         .map(|m| {
-            m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned()))).collect()
+            m.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -85,7 +95,10 @@ mod tests {
         let row = d
             .render(&json!({"metadata":{"name":"a","namespace":"ns","labels":{"app":"x"}}}))
             .unwrap();
-        assert_eq!(row.cells, vec![CellValue::Text("ns".into()), CellValue::Text("a".into())]);
+        assert_eq!(
+            row.cells,
+            vec![CellValue::Text("ns".into()), CellValue::Text("a".into())]
+        );
         assert_eq!(row.labels["app"], "x");
         assert!(d.render(&json!({})).is_none());
     }

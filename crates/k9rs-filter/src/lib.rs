@@ -30,19 +30,34 @@ enum Kind {
 impl FilterSpec {
     /// Compile the filter text. Never fails: invalid regexes degrade to literals.
     pub fn compile(input: &str) -> Self {
-        let (inverse, rest) = input.strip_prefix('!').map_or((false, input), |r| (true, r));
+        let (inverse, rest) = input
+            .strip_prefix('!')
+            .map_or((false, input), |r| (true, r));
         if rest.is_empty() {
-            return Self { inverse: false, kind: Kind::All };
+            return Self {
+                inverse: false,
+                kind: Kind::All,
+            };
         }
         if let Some(fz) = rest.strip_prefix('~') {
-            return Self { inverse, kind: Kind::Fuzzy(fz.to_owned()) };
+            return Self {
+                inverse,
+                kind: Kind::Fuzzy(fz.to_owned()),
+            };
         }
         let smart_insensitive = !rest.chars().any(char::is_uppercase);
-        let build = |pat: &str| RegexBuilder::new(pat).case_insensitive(smart_insensitive).build();
+        let build = |pat: &str| {
+            RegexBuilder::new(pat)
+                .case_insensitive(smart_insensitive)
+                .build()
+        };
         let re = build(rest).or_else(|_| build(&regex::escape(rest)));
         // `escape`d patterns are always valid.
         let re = re.unwrap_or_else(|_| Regex::new("$^").expect("static regex"));
-        Self { inverse, kind: Kind::Regex(re) }
+        Self {
+            inverse,
+            kind: Kind::Regex(re),
+        }
     }
 
     /// Does `text` pass the filter?
