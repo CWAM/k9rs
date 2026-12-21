@@ -20,13 +20,14 @@ behaviour, but do not paste its code.
 
 ## Testing locally
 
-You never need GitHub Actions to know whether a change works. There are three tiers:
+You never need GitHub Actions to know whether a change works. There are four tiers:
 
 | Tier | Command | Needs | Time |
 |------|---------|-------|------|
 | 1. Unit + lint | `cargo xtask ci` | Rust only (offline) | ~1 min |
-| 2. End-to-end | `cargo xtask e2e` | `kind`, `kubectl`, a container runtime | a few min |
-| 3. Scale bench | `cargo xtask bench` | `kwokctl`, `kubectl`, a container runtime | several min |
+| 2. Fake API server + PTY tests | `cargo test -p k9rs-fakeapi -p k9rs-e2e` | Rust only (no Docker) | ~1 min after build |
+| 3. End-to-end | `cargo xtask e2e` | `kind`, `kubectl`, a container runtime | a few min |
+| 4. Scale bench | `cargo xtask bench` | `kwokctl`, `kubectl`, a container runtime | several min |
 
 CI additionally runs on Linux, macOS and Windows: `cargo doc`, an MSRV (1.95) build,
 `cargo deny check`, `cargo machete` and the duplication gate below. The CI `e2e` job runs
@@ -37,7 +38,43 @@ exactly `cargo xtask e2e --with-metrics`.
 `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`. Fully offline: the
 e2e tests in `crates/k9rs-e2e` print `SKIP` and return unless `K9RS_E2E_KUBECONFIG` is set.
 
-### Tier 2: `cargo xtask e2e`
+### Tier 2: fake API server and PTY tests (no Docker needed)
+
+`crates/k9rs-fakeapi` is an in-memory Kubernetes API server (discovery, list/watch, create,
+patch, delete, scale, logs, metrics, access reviews) seeded from
+`crates/k9rs-fakeapi/fixtures/*.yaml`. The `crates/k9rs-e2e/tests/pty_*.rs` tests run the
+real `k9rs` binary against it in a pseudo-terminal, send keys and check the screen text.
+They are part of `cargo test --workspace` (and so of tier 1), run on Unix only, and dump the
+screen on failure.
+
+```sh
+cargo test -p k9rs-fakeapi                                   # the server itself
+cargo test -p k9rs-e2e --test pty_basic --test pty_live      # the UI
+cargo test -p k9rs-e2e --test pty_basic -- --ignored         # known app bugs (these fail)
+```
+
+The tests run `cargo build -p k9rs` themselves. Set `K9RS_BIN=/path/to/k9rs` to test a
+specific binary instead.
+
+To try the UI by hand:
+
+```sh
+cargo xtask demo                        # fixtures only
+cargo xtask demo --churn --pods 5000    # changing cluster, many pods (add `-- -A` for all namespaces)
+```
+
+Config, state and cache go to `target/demo/xdg/`; your own configuration and kubeconfig are
+not touched. To run the server on its own (for `kubectl get`, say):
+
+```sh
+cargo run -p k9rs-fakeapi -- --write-kubeconfig /tmp/fake-kubeconfig --churn
+```
+
+The fake is not a cluster: it speaks plain HTTP, runs no controllers (a deleted pod is not
+recreated), has no exec or port-forward, and treats strategic-merge patches as merge
+patches. Use tier 3 for anything that depends on real API server behaviour.
+
+### Tier 3: `cargo xtask e2e`
 
 Creates a throwaway [kind](https://kind.sigs.k8s.io) cluster from `tests/e2e/kind.yaml`,
 applies `tests/e2e/fixtures/*.yaml` (namespace `k9rs-e2e`: a 2-replica Deployment, a
@@ -71,7 +108,7 @@ cargo xtask e2e -- rbac -- --nocapture  # extra args go to `cargo test -p k9rs-e
 With `--keep`, use the cluster yourself:
 `KUBECONFIG=target/e2e/kubeconfig kubectl get pods -A` (or run k9rs against it).
 
-### Tier 3: `cargo xtask bench`
+### Tier 4: `cargo xtask bench`
 
 Uses [KWOK](https://kwok.sigs.k8s.io) (`brew install kwok`) to create a cluster with fake
 nodes and 50 000 fake pods, subscribes to all pods through `k9rs-kube`, and appends time to

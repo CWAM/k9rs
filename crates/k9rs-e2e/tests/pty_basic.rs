@@ -126,3 +126,16 @@ fn q_leaves_and_restores_the_terminal() {
     assert!(!s.term.in_alt_screen(), "alternate screen not left");
     assert!(!s.term.cursor_hidden(), "cursor left hidden");
 }
+
+/// Known app bug: the screen under the first table (reached with `q` / Esc) has a static
+/// "Connecting…" body although the header reports a live connection.
+#[test]
+#[ignore = "known app bug: home screen says Connecting… when already connected"]
+fn home_screen_does_not_claim_to_be_connecting() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send("q");
+    let screen = s.term.expect("q quits");
+    assert!(!screen.contains("Connecting"), "{screen}");
+}
