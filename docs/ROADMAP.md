@@ -1,6 +1,6 @@
 # k9rs Roadmap
 
-_Last updated: 2026-12-20 · Status: proposal, open for review_
+_Last updated: 2026-12-21 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
 
 k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
 The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
@@ -48,7 +48,7 @@ A line-by-line port would carry all of this over. The plan instead keeps
 3. **Data over code.** Columns, actions, aliases, jumps and themes are declarative. Rust code is only for truly computed values such as pod status or CPU %.
 4. **Safe by default.** Destructive actions are RBAC-aware, read-only mode is enforced everywhere, and high-blast-radius deletes need the resource name typed to confirm (#319, #2819, #4478, #4292).
 5. **Honest errors.** A status bar and error pane replace "check the log file". k9rs starts in a degraded mode with limited RBAC instead of panicking (#2465, #724).
-6. **Drop-in for k9s users.** k9rs reads existing k9s `config.yaml`, skins, aliases, hotkeys, `views.yaml`, `plugins.yaml` and `jumps.yaml` ([ADR-0005](adr/0005-k9s-config-compatibility.md)).
+6. **Drop-in for k9s users.** On first run, k9rs finds your k9s config and kubeconfigs, shows what it found, and imports k9s settings, skins, aliases, hotkeys, views, plugins and jumps into its own config. Kubeconfigs are referenced in place, never copied ([ADR-0005](adr/0005-k9s-config-compatibility.md)).
 7. **No redundant code, enforced by tooling.** See §6.
 8. **Single static binary with no runtime dependencies.** `kubectl` is only an optional fallback.
 
@@ -102,7 +102,7 @@ qualify. Highlighting stays inside `tui` until something else needs it.
 | Testing | `insta` + `TestBackend`, `cargo-nextest` |
 | Release | `cargo-dist` |
 
-MSRV follows kube (currently 1.95). Edition 2024.
+MSRV follows kube (currently 1.95). Edition 2024. Supported Kubernetes follows kube-rs: the latest minor and the 5 below it, currently **1.32–1.37** ([ADR-0010](adr/0010-kubernetes-version-support.md)). Licence: **Unlicense OR MIT**, as ripgrep ([ADR-0009](adr/0009-license.md)).
 
 ---
 
@@ -115,6 +115,7 @@ can be measured. Issue numbers refer to `derailed/k9s`.
 
 Goal: a workspace where it is easier to do the right thing than to cut corners.
 
+- [x] Licence files (`UNLICENSE`, `LICENSE-MIT`, `COPYING`).
 - [ ] Cargo workspace with the crates above, shared `[workspace.dependencies]`, workspace `[lints]` (`clippy::pedantic` warn, `unsafe_code = "forbid"`), `rust-toolchain.toml`, edition 2024.
 - [ ] CI (GitHub Actions) on Linux, macOS and Windows:
   - fmt, clippy `-D warnings`, nextest, doc tests
@@ -135,6 +136,8 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - kubeconfig with multiple `KUBECONFIG` files (#829), contexts and namespaces
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
+  - kubeconfig files watched and reloaded live
+- [ ] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
 - [ ] **Discovery:**
   - aggregated discovery at startup, cached on disk
   - CRDs added after startup are picked up live (#4274)
@@ -142,7 +145,8 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - [ ] **Data plane ([ADR-0001](adr/0001-watch-driven-data-plane.md)):**
   - `ReflectorManager` with one shared watch per (GVK, scope)
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
-  - incremental row deltas
+  - incremental row deltas, batched per frame
+  - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
@@ -189,7 +193,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-- [ ] **k9s compatibility ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
+- [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
@@ -297,10 +301,13 @@ process, not a one-time cleanup:
 | k9s config compatibility drifting as k9s evolves | Compatibility tests against k9s's own JSON Schemas and `testdata/`. Pin to a k9s version per k9rs release |
 | Scope creep from Lens-style features | The Phase 3 and 4 exits need the Phase 1 performance budgets to still hold |
 
-**Open questions for the maintainer:**
-1. Licence: Apache-2.0 to match k9s, or MIT OR Apache-2.0 (the Rust convention)?
-2. Config home: share `~/.config/k9s` read-only, or use `~/.config/k9rs` with import? ADR-0005 proposes reading k9s files and writing k9rs files.
-3. Supported Kubernetes window: the last 4 minors (`k8s-openapi` `v1_34`–`v1_37`)?
+**Decided 2026-12-21:**
+1. Licence: the most free option, **Unlicense OR MIT** (ripgrep's choice), in [ADR-0009](adr/0009-license.md).
+2. Config: on first run, **discover and import** k9s config into k9rs's own config. Kubeconfigs are referenced by path rather than copied, so credentials never go stale or get duplicated ([ADR-0005](adr/0005-k9s-config-compatibility.md)).
+3. Kubernetes versions: **follow kube-rs**, the latest and 5 below, currently 1.32–1.37 ([ADR-0010](adr/0010-kubernetes-version-support.md)).
+
+**Still open:**
+1. The project name. "k9rs" is a working title.
 
 ---
 
@@ -309,7 +316,7 @@ process, not a one-time cleanup:
 | Checkpoint | What it means |
 |---|---|
 | `docs/research/*` committed | Research frozen as of 2026-12-20 |
-| `docs/ROADMAP.md` + `docs/adr/0001-0008` | Plan proposed; ADRs move to *Accepted* after review |
+| `docs/ROADMAP.md` + `docs/adr/0001-0010` | Plan proposed; ADRs 0005, 0009 and 0010 accepted, the rest move to *Accepted* after review |
 | Tag `v0.0.1` | End of Phase 0 |
 | Tag `v0.1.0` | Read-only core plus the scale benchmark results |
 | Tag `v0.5.0` | Parity beta |
