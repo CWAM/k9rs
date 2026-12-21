@@ -1,0 +1,7 @@
+apiVersion: e2e.k9rs.dev/v1
+kind: Widget
+metadata:
+  name: sprocket
+  namespace: k9rs-e2e
+spec:
+  size: 3

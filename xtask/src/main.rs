@@ -1,17 +1,22 @@
-//! Developer tasks: `cargo xtask <ci|schema>`.
+//! Developer tasks: `cargo xtask <ci|e2e|bench|schema>`.
+
+mod bench;
+mod e2e;
 
 use std::process::{Command, ExitCode};
 
 fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ci") => ci(),
+        Some("e2e") => e2e::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("bench") => bench::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("schema") => {
             println!("TODO: schema generation arrives once config types stabilise (Phase 1)");
             ExitCode::SUCCESS
         }
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|schema>\n\n  ci      fmt --check, clippy -D warnings, test\n  schema  write JSON schemas to schema/ (TODO)"
+                "usage: cargo xtask <ci|e2e|bench|schema>\n\n  ci      fmt --check, clippy -D warnings, test\n  e2e     end-to-end tests on a throwaway kind cluster (see --help)\n  bench   scale benchmark on a KWOK cluster (see --help)\n  schema  write JSON schemas to schema/ (TODO)"
             );
             ExitCode::from(2)
         }
