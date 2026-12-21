@@ -1804,6 +1804,7 @@ dependencies = [
  "jiff 1.1.1",
  "k8s-openapi",
  "k9rs-core",
+ "k9rs-fakeapi",
  "k9rs-testkit",
  "kube",
  "serde",
@@ -1857,6 +1858,7 @@ version = "0.0.1"
 dependencies = [
  "crossterm",
  "futures",
+ "insta",
  "jiff 1.1.1",
  "k9rs-config",
  "k9rs-core",
@@ -1864,6 +1866,7 @@ dependencies = [
  "k9rs-resources",
  "k9rs-testkit",
  "ratatui",
+ "serde_json",
  "syntect",
  "thiserror 2.0.21",
  "tokio",

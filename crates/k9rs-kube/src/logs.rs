@@ -8,17 +8,23 @@
 //! backoff using `sinceTime = last seen timestamp` and de-duplicates the lines
 //! at the boundary. A stream ends cleanly when the pod is gone (404) or the
 //! container has terminated. Tasks are aborted when the [`LogStream`] is dropped.
+//!
+//! [`LogStreamer::spawn_selector`] follows a label selector instead of a fixed
+//! pod list: a pod watch starts a stream for every pod that appears, so a
+//! workload that scales up or is rolled out keeps its logs.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::time::Duration;
 
 use futures::{AsyncBufReadExt, StreamExt};
 use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
+use kube::ResourceExt;
 use kube::api::{Api, LogParams};
+use kube::runtime::{WatchStreamExt, watcher};
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 /// What to read logs from: one pod, optionally one container or all of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -194,6 +200,80 @@ impl LogStreamer {
             })
             .collect();
         LogStream { rx, tasks }
+    }
+
+    /// Stream every container of every pod in `namespace` that matches
+    /// `label_selector` (e.g. `app=web`), including pods that appear later.
+    ///
+    /// A pod watch with the selector runs as one task. Each pod it reports
+    /// (initially or later) gets a stream of all its containers, as with
+    /// [`LogTarget::all_containers`]. A deleted pod is forgotten, so a pod with
+    /// the same name created later gets a new stream; the old stream ends on its
+    /// own when the API reports the pod gone. A watch error is sent as
+    /// [`LogEvent::Error`] and the watch retries with backoff. Dropping the
+    /// returned [`LogStream`] aborts the watch and every pod stream.
+    pub fn spawn_selector(
+        client: &kube::Client,
+        namespace: &str,
+        label_selector: &str,
+        opts: &LogOptions,
+    ) -> LogStream {
+        let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let task = tokio::spawn(run_selector(
+            client.clone(),
+            namespace.to_owned(),
+            label_selector.to_owned(),
+            opts.clone(),
+            tx,
+        ));
+        LogStream {
+            rx,
+            tasks: vec![task],
+        }
+    }
+}
+
+/// The watch loop behind [`LogStreamer::spawn_selector`]. Owns the per-pod
+/// tasks in a [`JoinSet`], so aborting this task aborts them too.
+async fn run_selector(
+    client: kube::Client,
+    namespace: String,
+    selector: String,
+    opts: LogOptions,
+    tx: mpsc::Sender<LogEvent>,
+) {
+    let pods: Api<Pod> = Api::namespaced(client.clone(), &namespace);
+    let wc = watcher::Config::default().labels(&selector);
+    let mut events = Box::pin(watcher(pods, wc).default_backoff());
+    let mut streams: JoinSet<()> = JoinSet::new();
+    let mut started: HashSet<String> = HashSet::new();
+    while let Some(event) = events.next().await {
+        match event {
+            Ok(watcher::Event::InitApply(pod) | watcher::Event::Apply(pod)) => {
+                let name = pod.name_any();
+                if started.insert(name.clone()) {
+                    let target = LogTarget {
+                        namespace: namespace.clone(),
+                        pod: name,
+                        container: None,
+                        all_containers: true,
+                    };
+                    streams.spawn(run_target(client.clone(), target, opts.clone(), tx.clone()));
+                }
+            }
+            Ok(watcher::Event::Delete(pod)) => {
+                started.remove(&pod.name_any());
+            }
+            Ok(watcher::Event::Init | watcher::Event::InitDone) => {}
+            Err(e) => {
+                let msg = LogEvent::Error(format!("watch pods ({selector}): {e}"));
+                if tx.send(msg).await.is_err() {
+                    return;
+                }
+            }
+        }
+        // Forget finished pod streams so the set does not grow without bound.
+        while streams.try_join_next().is_some() {}
     }
 }
 
@@ -455,25 +535,7 @@ impl ContainerStream {
     }
 
     fn params(&self, first: bool, final_pass: bool, last: Option<Timestamp>) -> LogParams {
-        let mut p = LogParams {
-            container: self.container.clone(),
-            follow: self.opts.follow && !final_pass,
-            previous: self.opts.previous,
-            limit_bytes: self.opts.limit_bytes,
-            timestamps: true,
-            ..LogParams::default()
-        };
-        match last {
-            Some(ts) if !first => p.since_time = to_api_ts(ts),
-            _ => {
-                p.tail_lines = self.opts.tail_lines;
-                p.since_seconds = self.opts.since_seconds;
-                if p.since_seconds.is_none() {
-                    p.since_time = self.opts.since_time.and_then(to_api_ts);
-                }
-            }
-        }
-        p
+        request_params(&self.opts, self.container.clone(), first, final_pass, last)
     }
 
     async fn pod_state(&self) -> PodState {
@@ -499,6 +561,37 @@ enum PodState {
     Running,
     Terminated,
     Gone,
+}
+
+/// The request for one connection. The first connection uses the initial
+/// window (`tail_lines`, `since_seconds`, else `since_time`). A reconnect resumes
+/// from the last delivered timestamp (`since_time`) with no tail.
+fn request_params(
+    opts: &LogOptions,
+    container: Option<String>,
+    first: bool,
+    final_pass: bool,
+    last: Option<Timestamp>,
+) -> LogParams {
+    let mut p = LogParams {
+        container,
+        follow: opts.follow && !final_pass,
+        previous: opts.previous,
+        limit_bytes: opts.limit_bytes,
+        timestamps: true,
+        ..LogParams::default()
+    };
+    match last {
+        Some(ts) if !first => p.since_time = to_api_ts(ts),
+        _ => {
+            p.tail_lines = opts.tail_lines;
+            p.since_seconds = opts.since_seconds;
+            if p.since_seconds.is_none() {
+                p.since_time = opts.since_time.and_then(to_api_ts);
+            }
+        }
+    }
+    p
 }
 
 fn container_terminated(pod: &Pod, name: &str) -> bool {
@@ -528,6 +621,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn initial_request_honours_since_time_and_windows() {
+        let at: Timestamp = "2026-01-01T00:00:05Z".parse().unwrap();
+        let base = LogOptions {
+            tail_lines: Some(7),
+            ..LogOptions::default()
+        };
+        // since_time is sent on the first connection when no relative window is set.
+        let with_time = LogOptions {
+            since_time: Some(at),
+            ..base.clone()
+        };
+        let p = request_params(&with_time, None, true, false, None);
+        assert_eq!(p.since_time, to_api_ts(at));
+        assert_eq!(p.tail_lines, Some(7));
+        assert!(p.follow && p.timestamps);
+        // A relative window wins over since_time.
+        let both = LogOptions {
+            since_seconds: Some(60),
+            ..with_time.clone()
+        };
+        let p = request_params(&both, None, true, false, None);
+        assert_eq!(p.since_seconds, Some(60));
+        assert_eq!(p.since_time, None);
+    }
+
+    #[test]
+    fn reconnect_resumes_from_last_timestamp_without_tail() {
+        let last: Timestamp = "2026-01-01T00:00:09Z".parse().unwrap();
+        let opts = LogOptions {
+            since_time: Some(Timestamp::UNIX_EPOCH),
+            ..LogOptions::default()
+        };
+        let p = request_params(&opts, Some("app".into()), false, false, Some(last));
+        assert_eq!(p.since_time, to_api_ts(last));
+        assert_eq!(p.tail_lines, None);
+        assert_eq!(p.container.as_deref(), Some("app"));
+        // The final non-follow pass reads to the end.
+        let p = request_params(&opts, None, false, true, Some(last));
+        assert!(!p.follow);
+    }
+
+    #[test]
     fn parses_timestamp_prefix() {
         let (ts, text) = parse_line("2026-12-21T10:00:00.123456789Z hello world\r");
         assert_eq!(ts, Some("2026-12-21T10:00:00.123456789Z".parse().unwrap()));
@@ -550,5 +685,84 @@ mod tests {
         assert!(!d.accept(Some(t2), "b"));
         assert!(d.accept(Some(t2), "b")); // third copy is new
         assert!(d.accept(None, "untimed"));
+    }
+}
+
+#[cfg(test)]
+mod selector_tests {
+    use std::collections::BTreeSet;
+    use std::time::Duration;
+
+    use k9rs_fakeapi::{FakeApi, Options};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn pod(name: &str, app: &str) -> Value {
+        json!({
+            "apiVersion": "v1",
+            "kind": "Pod",
+            "metadata": {"name": name, "namespace": "default", "labels": {"app": app}},
+            "spec": {"containers": [{"name": "app", "image": "fake"}]},
+        })
+    }
+
+    /// Read events until a line from pod `want` arrives, recording every pod seen.
+    async fn until_line_from(
+        rx: &mut mpsc::Receiver<LogEvent>,
+        seen: &mut BTreeSet<String>,
+        want: &str,
+    ) {
+        let watch = async {
+            while let Some(ev) = rx.recv().await {
+                if let LogEvent::Line { source, .. } = ev {
+                    seen.insert(source.pod.clone());
+                    if source.pod == want {
+                        return;
+                    }
+                }
+            }
+            panic!("log stream closed before {want} logged");
+        };
+        tokio::time::timeout(Duration::from_secs(15), watch)
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for lines from {want}"));
+    }
+
+    #[tokio::test]
+    async fn selector_stream_adds_pods_that_appear_later() {
+        let (addr, api) = FakeApi::start(Options {
+            builtin_fixtures: false,
+            log_interval: Duration::from_millis(20),
+            ..Options::default()
+        })
+        .await
+        .expect("start fake API");
+        let config = kube::Config::new(format!("http://{addr}").parse().expect("uri"));
+        let client = kube::Client::try_from(config).expect("client");
+        // One matching pod exists before the stream starts; one non-matching pod.
+        api.store().seed(pod("web-a", "web")).expect("seed web-a");
+        api.store().seed(pod("db-a", "db")).expect("seed db-a");
+
+        let opts = LogOptions {
+            tail_lines: Some(2),
+            ..LogOptions::default()
+        };
+        let mut stream = LogStreamer::spawn_selector(&client, "default", "app=web", &opts);
+        let mut seen = BTreeSet::new();
+        until_line_from(&mut stream.rx, &mut seen, "web-a").await;
+
+        // A matching pod appears after the stream started: its logs must follow.
+        let res = api.store().find("", "v1", "pods").expect("pods resource");
+        api.store()
+            .create(&res, Some("default"), pod("web-b", "web"))
+            .expect("create web-b");
+        until_line_from(&mut stream.rx, &mut seen, "web-b").await;
+
+        assert!(seen.contains("web-a") && seen.contains("web-b"), "{seen:?}");
+        assert!(
+            !seen.contains("db-a"),
+            "non-matching pod must not stream: {seen:?}"
+        );
     }
 }
