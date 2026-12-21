@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use k9rs_config::k9s::{ContextConfig, ContextConfigFile, settings::ShellPod};
+use k9rs_config::k9s::{ContextConfig, settings::ShellPod};
 use k9rs_core::{Gvr, Key};
 use k9rs_kube::exec::{
     ExecError, ExecSession, ExitStatus, HostPathMount, NodeShell, ShellCommand, ShellPodConfig,
@@ -81,7 +81,7 @@ pub struct ExecSettings {
     pub port_forward_address: String,
     /// `k9rs.restore_port_forwards`: start saved forwards on connect.
     pub restore_port_forwards: bool,
-    /// Where forwards are remembered; `None` disables.
+    /// The `state.yaml` forwards are remembered in; `None` disables.
     pub forwards_path: Option<PathBuf>,
     /// The `kubectl` fallback was announced already.
     pub announced: Arc<AtomicBool>,
@@ -113,15 +113,9 @@ pub struct ExecEnv {
 }
 
 impl ExecEnv {
-    /// The per-context config of `cluster`/`context`, if there is one: the
-    /// imported file, else one in k9s's layout.
+    /// The per-context config of `cluster`/`context`, if there is one.
     pub fn context_config(&self, cluster: &str, context: &str) -> Option<ContextConfig> {
-        let dir = self.config_dir.as_deref()?;
-        let imported = k9rs_config::import::context_config_path(dir, cluster, context);
-        k9rs_config::parse::load_file::<ContextConfigFile>(&imported)
-            .ok()
-            .map(|f| f.value.k9s)
-            .or_else(|| theme_setup::context_config(dir, cluster, context))
+        theme_setup::context_config(self.config_dir.as_deref()?, cluster, context)
     }
 }
 
@@ -846,7 +840,7 @@ mod tests {
             ..ExecEnv::default()
         };
         assert!(env.context_config("c", "x").is_none());
-        let path = k9rs_config::import::context_config_path(dir.path(), "c", "x");
+        let path = k9rs_config::paths::context_config_path(dir.path(), "c", "x");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "k9s:\n  featureGates:\n    nodeShell: true\n").unwrap();
         assert!(
