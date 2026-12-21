@@ -1561,6 +1561,7 @@ name = "k9rs-plugin"
 version = "0.0.1"
 dependencies = [
  "k9rs-config",
+ "thiserror",
 ]
 
 [[package]]
