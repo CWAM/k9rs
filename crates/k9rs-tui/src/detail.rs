@@ -205,10 +205,10 @@ impl DetailView {
 
     fn line_spans(&self, i: usize) -> Vec<Span<'static>> {
         let text = &self.lines[i];
-        let base = self
-            .highlighter
-            .as_ref()
-            .map_or_else(|| vec![Span::raw(text.clone())], |h| h.highlight_at(i, &self.lines));
+        let base = self.highlighter.as_ref().map_or_else(
+            || vec![Span::raw(text.clone())],
+            |h| h.highlight_at(i, &self.lines),
+        );
         let start = self.matches.partition_point(|(l, _)| *l < i);
         let ranges: Vec<(Range<usize>, bool)> = self.matches[start..]
             .iter()

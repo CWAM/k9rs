@@ -1,0 +1,8 @@
+---
+source: crates/k9rs-tui/src/table_view.rs
+expression: "styled(&mut v, 60, 5)"
+---
+{Some(Cyan)/None/BOLD|NAMESPACE}    {Some(Yellow)/None/BOLD|NAME↑}   {Some(Cyan)/None/BOLD|STATUS}              {Some(Cyan)/None/BOLD|RESTARTS}           
+{Some(Red)/None/REVERSED|default      }{Some(Black)/Some(Yellow)/REVERSED|ap}{Some(Red)/None/REVERSED|i-}{Some(Black)/Some(Yellow)/REVERSED|1}{Some(Red)/None/REVERSED|   CrashLoopBackOff          12           }
+{Some(Yellow)/None/NONE|def}{Some(Black)/Some(Yellow)/NONE|a}{Some(Yellow)/None/NONE|ult}      {Some(Yellow)/None/NONE|db-0}    {Some(Black)/Some(Yellow)/NONE|P}{Some(Yellow)/None/NONE|ending}                    {Some(Black)/Some(Yellow)/NONE|1}           
+{Some(DarkGray)/None/NONE|def}{Some(Black)/Some(Yellow)/NONE|a}{Some(DarkGray)/None/NONE|ult}      {Some(DarkGray)/None/NONE|job-x}   {Some(DarkGray)/None/NONE|Com}{Some(Black)/Some(Yellow)/NONE|p}{Some(DarkGray)/None/NONE|leted}                  {Some(DarkGray)/None/NONE|0}

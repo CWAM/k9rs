@@ -1,8 +1,8 @@
 //! Colours and styles. [`Theme::from_skin`] maps a k9s skin onto [`Theme`];
 //! [`Theme::downsampled`] fits it to the terminal's [`ColorMode`].
 
-use k9rs_core::Health;
 use k9rs_config::k9s::Skin;
+use k9rs_core::Health;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::color::{ColorMode, contrast_fg, luminance, parse_color};
@@ -318,9 +318,13 @@ impl Theme {
             &mut self.conn_error,
         ];
         v.extend(
-            [&mut self.yaml_key, &mut self.yaml_value, &mut self.yaml_colon]
-                .into_iter()
-                .flatten(),
+            [
+                &mut self.yaml_key,
+                &mut self.yaml_value,
+                &mut self.yaml_colon,
+            ]
+            .into_iter()
+            .flatten(),
         );
         v
     }

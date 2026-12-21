@@ -50,11 +50,22 @@ impl ColorMode {
         if !plain_screen && (colorterm.contains("truecolor") || colorterm.contains("24bit")) {
             return Self::TrueColor;
         }
-        if ["truecolor", "24bit", "direct"].iter().any(|t| term.contains(t)) {
+        if ["truecolor", "24bit", "direct"]
+            .iter()
+            .any(|t| term.contains(t))
+        {
             return Self::TrueColor;
         }
         let modern = [
-            "256", "xterm", "tmux", "screen", "kitty", "alacritty", "wezterm", "foot", "rxvt",
+            "256",
+            "xterm",
+            "tmux",
+            "screen",
+            "kitty",
+            "alacritty",
+            "wezterm",
+            "foot",
+            "rxvt",
         ];
         if modern.iter().any(|t| term.contains(t)) {
             Self::Ansi256
@@ -67,16 +78,14 @@ impl ColorMode {
     /// (outside 16-colour mode) palette indices are kept as they are.
     pub fn downsample(self, color: Color) -> Color {
         match (self, color) {
-            (Self::TrueColor, c) => c,
             (Self::Ansi256, Color::Rgb(r, g, b)) => Color::Indexed(nearest_256(r, g, b)),
-            (Self::Ansi256, c) => c,
             (Self::Ansi16, Color::Rgb(r, g, b)) => ansi16(nearest_16(r, g, b)),
             (Self::Ansi16, Color::Indexed(i)) if i < 16 => ansi16(i),
             (Self::Ansi16, Color::Indexed(i)) => {
                 let (r, g, b) = indexed_rgb(i);
                 ansi16(nearest_16(r, g, b))
             }
-            (Self::Ansi16, c) => c,
+            (_, c) => c,
         }
     }
 }
@@ -220,9 +229,14 @@ pub fn parse_color(s: &str) -> Option<Color> {
         return u8::try_from(i).ok().map(Color::Indexed);
     }
     if let Some((_, rgb)) = NAMED.iter().find(|(n, _)| *n == lower) {
-        return Some(Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, *rgb as u8));
+        return Some(rgb_color(*rgb));
     }
     lower.parse::<u8>().ok().map(Color::Indexed)
+}
+
+fn rgb_color(v: u32) -> Color {
+    let [_, r, g, b] = v.to_be_bytes();
+    Color::Rgb(r, g, b)
 }
 
 fn parse_hex(hex: &str) -> Option<Color> {
@@ -231,7 +245,7 @@ fn parse_hex(hex: &str) -> Option<Color> {
     }
     let v = u32::from_str_radix(hex, 16).ok()?;
     match hex.len() {
-        6 => Some(Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        6 => Some(rgb_color(v)),
         3 => {
             let x = |shift: u32| u8::try_from((v >> shift) & 0xf).unwrap_or(0) * 17;
             Some(Color::Rgb(x(8), x(4), x(0)))
@@ -242,11 +256,12 @@ fn parse_hex(hex: &str) -> Option<Color> {
 
 /// tcell's first 16 names, in palette order.
 const BASE: [&str; 16] = [
-    "black", "maroon", "green", "olive", "navy", "purple", "teal", "silver", "gray", "red",
-    "lime", "yellow", "blue", "fuchsia", "aqua", "white",
+    "black", "maroon", "green", "olive", "navy", "purple", "teal", "silver", "gray", "red", "lime",
+    "yellow", "blue", "fuchsia", "aqua", "white",
 ];
 
 /// CSS colour names (what tcell calls X11 names), lowercase.
+#[allow(clippy::unreadable_literal)] // plain `rrggbb` hex reads best here
 const NAMED: &[(&str, u32)] = &[
     ("aliceblue", 0xf0f8ff),
     ("antiquewhite", 0xfaebd7),
@@ -398,7 +413,10 @@ mod tests {
     #[test]
     fn parses_names_hex_default_and_numbers() {
         assert_eq!(parse_color("default"), Some(Color::Reset));
-        assert_eq!(parse_color("DodgerBlue"), Some(Color::Rgb(0x1e, 0x90, 0xff)));
+        assert_eq!(
+            parse_color("DodgerBlue"),
+            Some(Color::Rgb(0x1e, 0x90, 0xff))
+        );
         assert_eq!(parse_color("#f8f8f2"), Some(Color::Rgb(0xf8, 0xf8, 0xf2)));
         assert_eq!(parse_color("#fa0"), Some(Color::Rgb(0xff, 0xaa, 0)));
         assert_eq!(parse_color("aqua"), Some(Color::Indexed(14)));
@@ -413,23 +431,51 @@ mod tests {
 
     #[test]
     fn detects_truecolor() {
-        assert_eq!(ColorMode::from_env(env(&[("COLORTERM", "truecolor"), ("TERM", "xterm")])), ColorMode::TrueColor);
-        assert_eq!(ColorMode::from_env(env(&[("COLORTERM", "24bit")])), ColorMode::TrueColor);
-        assert_eq!(ColorMode::from_env(env(&[("TERM", "tmux-direct")])), ColorMode::TrueColor);
+        assert_eq!(
+            ColorMode::from_env(env(&[("COLORTERM", "truecolor"), ("TERM", "xterm")])),
+            ColorMode::TrueColor
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("COLORTERM", "24bit")])),
+            ColorMode::TrueColor
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("TERM", "tmux-direct")])),
+            ColorMode::TrueColor
+        );
         // tmux passes COLORTERM through.
         assert_eq!(
-            ColorMode::from_env(env(&[("TMUX", "/tmp/tmux-0/default,1,0"), ("TERM", "tmux-256color"), ("COLORTERM", "truecolor")])),
+            ColorMode::from_env(env(&[
+                ("TMUX", "/tmp/tmux-0/default,1,0"),
+                ("TERM", "tmux-256color"),
+                ("COLORTERM", "truecolor")
+            ])),
             ColorMode::TrueColor
         );
     }
 
     #[test]
     fn tmux_screen_and_fallbacks() {
-        assert_eq!(ColorMode::from_env(env(&[("TMUX", "x"), ("TERM", "screen-256color")])), ColorMode::Ansi256);
-        assert_eq!(ColorMode::from_env(env(&[("TERM", "screen"), ("COLORTERM", "truecolor")])), ColorMode::Ansi256);
-        assert_eq!(ColorMode::from_env(env(&[("TERM", "xterm-256color")])), ColorMode::Ansi256);
-        assert_eq!(ColorMode::from_env(env(&[("TERM", "linux")])), ColorMode::Ansi16);
-        assert_eq!(ColorMode::from_env(env(&[("TERM", "dumb"), ("COLORTERM", "truecolor")])), ColorMode::Ansi16);
+        assert_eq!(
+            ColorMode::from_env(env(&[("TMUX", "x"), ("TERM", "screen-256color")])),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("TERM", "screen"), ("COLORTERM", "truecolor")])),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("TERM", "xterm-256color")])),
+            ColorMode::Ansi256
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("TERM", "linux")])),
+            ColorMode::Ansi16
+        );
+        assert_eq!(
+            ColorMode::from_env(env(&[("TERM", "dumb"), ("COLORTERM", "truecolor")])),
+            ColorMode::Ansi16
+        );
         assert_eq!(ColorMode::from_env(env(&[])), ColorMode::Ansi16);
     }
 
@@ -439,12 +485,24 @@ mod tests {
         assert_eq!(ColorMode::TrueColor.downsample(c), c);
         assert_eq!(ColorMode::Ansi256.downsample(c), Color::Indexed(33));
         assert_eq!(ColorMode::Ansi16.downsample(c), Color::LightBlue);
-        assert_eq!(ColorMode::Ansi256.downsample(Color::Rgb(128, 128, 128)), Color::Indexed(244));
-        assert_eq!(ColorMode::Ansi16.downsample(Color::Indexed(9)), Color::LightRed);
-        assert_eq!(ColorMode::Ansi16.downsample(Color::Indexed(196)), Color::LightRed);
+        assert_eq!(
+            ColorMode::Ansi256.downsample(Color::Rgb(128, 128, 128)),
+            Color::Indexed(244)
+        );
+        assert_eq!(
+            ColorMode::Ansi16.downsample(Color::Indexed(9)),
+            Color::LightRed
+        );
+        assert_eq!(
+            ColorMode::Ansi16.downsample(Color::Indexed(196)),
+            Color::LightRed
+        );
         assert_eq!(ColorMode::Ansi16.downsample(Color::Red), Color::Red);
         assert_eq!(ColorMode::Ansi16.downsample(Color::Reset), Color::Reset);
-        assert_eq!(ColorMode::Ansi256.downsample(Color::Indexed(7)), Color::Indexed(7));
+        assert_eq!(
+            ColorMode::Ansi256.downsample(Color::Indexed(7)),
+            Color::Indexed(7)
+        );
     }
 
     #[test]

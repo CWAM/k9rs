@@ -27,9 +27,7 @@ use std::sync::OnceLock;
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use syntect::parsing::{
-    ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet,
-};
+use syntect::parsing::{ParseState, Scope, ScopeStack, ScopeStackOp, SyntaxReference, SyntaxSet};
 
 use crate::detail::Highlighter;
 use crate::theme::{Theme, Variant};
@@ -282,7 +280,10 @@ impl SyntaxHighlighter {
     }
 
     fn plain(&self, line: &str) -> Vec<Span<'static>> {
-        vec![Span::styled(line.to_owned(), self.theme.style(TokenClass::Text))]
+        vec![Span::styled(
+            line.to_owned(),
+            self.theme.style(TokenClass::Text),
+        )]
     }
 
     /// Tokenise one line with the running state; returns styled spans.
@@ -303,7 +304,9 @@ impl SyntaxHighlighter {
             }
             let style = self.theme.style(classify(stack.as_slice()));
             match spans.last_mut() {
-                Some(last) if last.style == style => last.content.to_mut().push_str(&line[from..to]),
+                Some(last) if last.style == style => {
+                    last.content.to_mut().push_str(&line[from..to]);
+                }
                 _ => spans.push(Span::styled(line[from..to].to_owned(), style)),
             }
         };
@@ -342,6 +345,7 @@ impl SyntaxHighlighter {
         let k = (index / CHECKPOINT_EVERY).min(cache.checkpoints.len() - 1);
         let mut state = cache.checkpoints[k].clone();
         let mut result = Vec::new();
+        #[allow(clippy::needless_range_loop)] // `i` is also the line number
         for i in k * CHECKPOINT_EVERY..=index {
             if i > 0 && i % CHECKPOINT_EVERY == 0 && cache.checkpoints.len() == i / CHECKPOINT_EVERY
             {
@@ -383,10 +387,10 @@ impl Highlighter for SyntaxHighlighter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::component::Component;
     use crate::detail::DetailView;
     use crate::keymap::Keymap;
     use k9rs_core::Action;
-    use crate::component::Component;
     use k9rs_testkit::render_to_string;
     use std::sync::Arc;
 
@@ -408,17 +412,18 @@ mod tests {
             (TokenClass::Anchor, '&'),
             (TokenClass::Text, '_'),
         ];
-        spans
-            .iter()
-            .map(|s| {
-                let tag = CLASSES
-                    .iter()
-                    .find(|(c, _)| th.style(*c) == s.style)
-                    .map_or('?', |(_, t)| *t);
-                format!("{tag}[{}]", s.content)
-            })
-            .collect::<Vec<_>>()
-            .join("")
+        let mut out = String::new();
+        for s in spans {
+            let tag = CLASSES
+                .iter()
+                .find(|(c, _)| th.style(*c) == s.style)
+                .map_or('?', |(_, t)| *t);
+            out.push(tag);
+            out.push('[');
+            out.push_str(&s.content);
+            out.push(']');
+        }
+        out
     }
 
     #[test]
@@ -438,7 +443,9 @@ mod tests {
         let theme = Theme::default();
         let h = SyntaxHighlighter::new(Language::Json, &theme).unwrap();
         let th = SyntaxTheme::from_theme(&theme);
-        let ls = lines("{\n  \"name\": \"nginx\",\n  \"n\": 3,\n  \"ok\": true,\n  \"l\": [1, null]\n}\n");
+        let ls = lines(
+            "{\n  \"name\": \"nginx\",\n  \"n\": 3,\n  \"ok\": true,\n  \"l\": [1, null]\n}\n",
+        );
         let out: Vec<String> = (0..ls.len())
             .map(|i| describe(&h.highlight_at(i, &ls), &th))
             .collect();
@@ -450,13 +457,21 @@ mod tests {
         let h = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
         let ls = lines(YAML);
         for (i, l) in ls.iter().enumerate() {
-            let joined: String = h.highlight_at(i, &ls).iter().map(|s| s.content.as_ref()).collect();
+            let joined: String = h
+                .highlight_at(i, &ls)
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect();
             assert_eq!(&joined, l);
         }
         // Unicode.
         h.reset();
         let u = lines("名前: \"héllo\"\n");
-        let joined: String = h.highlight_at(0, &u).iter().map(|s| s.content.as_ref()).collect();
+        let joined: String = h
+            .highlight_at(0, &u)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
         assert_eq!(joined, u[0]);
     }
 
@@ -467,7 +482,10 @@ mod tests {
         let ls = lines(YAML);
         // `multi: line` sits inside a block scalar: no key styling.
         let spans = h.highlight_at(8, &ls);
-        assert!(spans.iter().all(|s| s.style != th.style(TokenClass::Key)), "{spans:?}");
+        assert!(
+            spans.iter().all(|s| s.style != th.style(TokenClass::Key)),
+            "{spans:?}"
+        );
         // Jumping straight to a late line equals walking from the top.
         let fresh = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
         assert_eq!(fresh.highlight_at(19, &ls), h.highlight_at(19, &ls));
@@ -478,7 +496,10 @@ mod tests {
         let h = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
         let big: Vec<String> = (0..200).map(|i| format!("k{i}: v{i}")).collect();
         let a = h.highlight_at(150, &big);
-        assert_eq!(h.cache.borrow().checkpoints.len(), 150 / CHECKPOINT_EVERY + 1);
+        assert_eq!(
+            h.cache.borrow().checkpoints.len(),
+            150 / CHECKPOINT_EVERY + 1
+        );
         let n = h.cached_lines();
         assert_eq!(h.highlight_at(150, &big), a);
         assert_eq!(h.cached_lines(), n, "second call is a cache hit");
@@ -490,8 +511,10 @@ mod tests {
 
     #[test]
     fn skin_colours_override_palette() {
-        let mut t = Theme::default();
-        t.yaml_key = Some(Style::new().fg(Color::Rgb(1, 2, 3)));
+        let t = Theme {
+            yaml_key: Some(Style::new().fg(Color::Rgb(1, 2, 3))),
+            ..Theme::default()
+        };
         let st = SyntaxTheme::from_theme(&t);
         assert_eq!(st.style(TokenClass::Key).fg, Some(Color::Rgb(1, 2, 3)));
         assert_ne!(
@@ -510,7 +533,8 @@ mod tests {
     fn detail_view_renders_highlighted_yaml() {
         let theme = Theme::default();
         let h = SyntaxHighlighter::new(Language::Yaml, &theme).unwrap();
-        let mut v = DetailView::new("yaml", YAML, Arc::new(Keymap::detail())).with_highlighter(Box::new(h));
+        let mut v =
+            DetailView::new("yaml", YAML, Arc::new(Keymap::detail())).with_highlighter(Box::new(h));
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 6)).unwrap();
         term.draw(|f| v.draw(f, f.area())).unwrap();
         let b = term.backend().buffer();
@@ -530,6 +554,9 @@ mod tests {
         let h = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
         let t = std::time::Instant::now();
         let _ = h.highlight_at(0, &lines(YAML));
-        println!("syntax set load: {load:?}, first yaml line: {:?}", t.elapsed());
+        println!(
+            "syntax set load: {load:?}, first yaml line: {:?}",
+            t.elapsed()
+        );
     }
 }

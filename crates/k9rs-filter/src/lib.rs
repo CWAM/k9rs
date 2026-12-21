@@ -162,6 +162,12 @@ impl FilterSpec {
         self.labels.is_none() && !self.inverse && matches!(self.text, Text::All)
     }
 
+    /// `true` for a non-inverse fuzzy filter (`-f` / `~`): rows carry meaningful
+    /// [`Match::score`]s and callers should rank by them.
+    pub fn ranks_by_score(&self) -> bool {
+        !self.inverse && matches!(self.text, Text::Fuzzy(_))
+    }
+
     /// The label selector, if the filter has a `-l` clause. Use it to push the
     /// selector to the API server with [`Display`](fmt::Display) on [`LabelSelector`].
     pub fn label_selector(&self) -> Option<&LabelSelector> {
@@ -842,5 +848,14 @@ mod tests {
         let s = spec("-l app=web nginx");
         assert!(s.label_selector().is_some());
         assert!(s.matches_row("nginx-1", &lbl(&[("app", "web")])).is_some());
+    }
+
+    #[test]
+    fn ranks_by_score_only_for_plain_fuzzy() {
+        assert!(spec("~ngx").ranks_by_score());
+        assert!(spec("-l a=b ~ngx").ranks_by_score());
+        assert!(!spec("!~ngx").ranks_by_score());
+        assert!(!spec("ngx").ranks_by_score());
+        assert!(!spec("").ranks_by_score());
     }
 }

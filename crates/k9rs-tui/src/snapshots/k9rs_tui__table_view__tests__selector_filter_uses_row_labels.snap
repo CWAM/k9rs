@@ -1,0 +1,6 @@
+---
+source: crates/k9rs-tui/src/table_view.rs
+expression: "styled(&mut v, 60, 4)"
+---
+{Some(Cyan)/None/BOLD|NAMESPACE}    {Some(Yellow)/None/BOLD|NAME↑}   {Some(Cyan)/None/BOLD|STATUS}      {Some(Cyan)/None/BOLD|RESTARTS}                   
+{None/None/REVERSED|default      }{Some(Black)/Some(Yellow)/REVERSED|c}{None/None/REVERSED|       Running            0                   }
