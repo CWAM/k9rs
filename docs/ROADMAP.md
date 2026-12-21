@@ -305,9 +305,7 @@ process, not a one-time cleanup:
 1. Licence: the most free option, **Unlicense OR MIT** (ripgrep's choice), in [ADR-0009](adr/0009-license.md).
 2. Config: on first run, **discover and import** k9s config into k9rs's own config. Kubeconfigs are referenced by path rather than copied, so credentials never go stale or get duplicated ([ADR-0005](adr/0005-k9s-config-compatibility.md)).
 3. Kubernetes versions: **follow kube-rs**, the latest and 5 below, currently 1.32–1.37 ([ADR-0010](adr/0010-kubernetes-version-support.md)).
-
-**Still open:**
-1. The project name. "k9rs" is a working title.
+4. Name: **k9rs** stays. Alternatives considered were whippet, sheltie and ferrok; `k9rs` is free on crates.io.
 
 ---
 
