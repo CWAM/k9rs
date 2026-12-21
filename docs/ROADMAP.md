@@ -137,7 +137,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
-- [ ] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
+- [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
 - [ ] **Discovery:**
   - aggregated discovery at startup, cached on disk
   - CRDs added after startup are picked up live (#4274)

@@ -6,6 +6,7 @@
 
 use crate::event::ConnState;
 use crate::gvr::{Gvr, Scope};
+use crate::object::ObjectKey;
 use crate::table::{ColumnSpec, Delta};
 
 /// A key code, independent of any terminal library.
@@ -76,6 +77,22 @@ impl Key {
     }
 }
 
+/// A mouse event reduced to what the UI uses, independent of any terminal library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    /// Left click at (column, row).
+    Click {
+        /// Column.
+        col: u16,
+        /// Row.
+        row: u16,
+    },
+    /// Wheel up.
+    ScrollUp,
+    /// Wheel down.
+    ScrollDown,
+}
+
 /// Everything that can change application state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -95,6 +112,13 @@ pub enum Action {
     SetFilter(String),
     /// A `:command` entered in the command prompt.
     Command(String),
+    /// Bracketed-paste text. Only a focused text input may consume it; it must
+    /// never be interpreted as key presses.
+    Paste(String),
+    /// A mouse event (only produced when mouse support is on).
+    Mouse(MouseAction),
+    /// The user chose an object (Enter on a row): drill down into it.
+    Select(ObjectKey),
     /// Show an error in the status bar / error pane.
     Error(String),
     /// Show an informational status message.

@@ -11,16 +11,39 @@ authors.workspace = true
 [lints]
 workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "k9rs"
 path = "src/main.rs"
 
 [dependencies]
+k9rs-core.workspace = true
 k9rs-config.workspace = true
+k9rs-filter.workspace = true
+k9rs-kube.workspace = true
+k9rs-resources.workspace = true
 k9rs-tui.workspace = true
 clap.workspace = true
 color-eyre.workspace = true
+futures.workspace = true
+http.workspace = true
+jiff.workspace = true
+kube.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
+
+[dev-dependencies]
+k9rs-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[package.metadata.cargo-machete]
+ignored = ["k8s-openapi"]

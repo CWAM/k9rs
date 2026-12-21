@@ -24,6 +24,12 @@ pub enum CellValue {
     Percent(f64),
     /// Boolean.
     Bool(bool),
+    /// CPU quantity; displays like k9s (`format_cpu_k9s`: millicores, no suffix).
+    /// Sorts by value together with the other quantity variants.
+    Cpu(Quantity),
+    /// Memory quantity; displays like k9s (`format_mem_k9s`: MiB, no suffix).
+    /// Sorts by value together with the other quantity variants.
+    Memory(Quantity),
     /// No value. Sorts after everything else.
     #[default]
     Missing,
@@ -34,7 +40,7 @@ impl CellValue {
         match self {
             Self::Text(_) => 0,
             Self::Int(_) => 1,
-            Self::Quantity(_) => 2,
+            Self::Quantity(_) | Self::Cpu(_) | Self::Memory(_) => 2,
             Self::Timestamp(_) => 3,
             Self::Duration(_) => 4,
             Self::Percent(_) => 5,
@@ -53,7 +59,10 @@ impl CellValue {
                 .cmp(&b.to_lowercase())
                 .then_with(|| a.cmp(b)),
             (Self::Int(a), Self::Int(b)) => a.cmp(b),
-            (Self::Quantity(a), Self::Quantity(b)) => a.cmp(b),
+            (
+                Self::Quantity(a) | Self::Cpu(a) | Self::Memory(a),
+                Self::Quantity(b) | Self::Cpu(b) | Self::Memory(b),
+            ) => a.cmp(b),
             (Self::Timestamp(a), Self::Timestamp(b)) => a.cmp(b),
             (Self::Duration(a), Self::Duration(b)) => a.cmp(b),
             (Self::Percent(a), Self::Percent(b)) => a.total_cmp(b),
@@ -76,6 +85,8 @@ impl CellValue {
             ColumnKind::Text => None,
             ColumnKind::Int => t.parse().ok().map(Self::Int),
             ColumnKind::Quantity => Quantity::parse(t).ok().map(Self::Quantity),
+            ColumnKind::Cpu => Quantity::parse(t).ok().map(Self::Cpu),
+            ColumnKind::Memory => Quantity::parse(t).ok().map(Self::Memory),
             ColumnKind::Timestamp => t.parse().ok().map(Self::Timestamp),
             ColumnKind::Duration => t.parse().ok().map(Self::Duration),
             ColumnKind::Percent => t
@@ -99,6 +110,8 @@ impl CellValue {
             Self::Text(s) => s.clone(),
             Self::Int(i) => i.to_string(),
             Self::Quantity(q) => q.to_string(),
+            Self::Cpu(q) => q.format_cpu_k9s(),
+            Self::Memory(q) => q.format_mem_k9s(),
             Self::Timestamp(t) if t.as_second() == 0 => UNKNOWN.to_owned(),
             Self::Timestamp(t) => format_age(now.duration_since(*t)),
             Self::Duration(d) => format_age(*d),
@@ -293,12 +306,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cpu_and_memory_display_like_k9s() {
+        let now: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
+        let cpu = CellValue::parse_typed(ColumnKind::Cpu, "250m");
+        assert_eq!(cpu, CellValue::Cpu(Quantity::from_milli(250)));
+        assert_eq!(cpu.display(now), "250");
+        let mem = CellValue::parse_typed(ColumnKind::Memory, "128Mi");
+        assert_eq!(mem.display(now), "128");
+        // They still sort by value among all quantity variants.
+        assert_eq!(
+            CellValue::Cpu(Quantity::from_milli(9)).sort_cmp(&q(100)),
+            Ordering::Less
+        );
+    }
+
     fn arb() -> impl proptest::strategy::Strategy<Value = CellValue> {
         use proptest::prelude::*;
         prop_oneof![
             "[a-cA-C]{0,3}".prop_map(CellValue::Text),
             any::<i8>().prop_map(|i| CellValue::Int(i.into())),
             any::<i8>().prop_map(|i| q(i.into())),
+            any::<i8>().prop_map(|i| CellValue::Cpu(Quantity::from_milli(i.into()))),
+            any::<i8>().prop_map(|i| CellValue::Memory(Quantity::from_milli(i.into()))),
             any::<i8>()
                 .prop_map(|i| CellValue::Timestamp(Timestamp::from_second(i.into()).unwrap())),
             any::<i8>().prop_map(|i| CellValue::Duration(SignedDuration::from_secs(i.into()))),
