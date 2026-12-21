@@ -1,44 +1,80 @@
 # Architecture
 
-This is the Phase 0 architecture as built. The rationale lives in the
-[ADRs](adr/) and the [roadmap](ROADMAP.md#3-architecture-at-a-glance).
+The code as built. The rationale lives in the [ADRs](adr/) and the
+[roadmap](ROADMAP.md#3-architecture-at-a-glance).
 
 ## Crate graph
 
-Arrows point from a crate to what it depends on. There are no back-edges.
+Workspace dependencies (normal dependencies only). There are no back-edges.
 
 ```
-                         k9rs (bin)
-        ┌──────────┬────────┴───────┬───────────┐
-        ▼          ▼                ▼           ▼
-    k9rs-tui   k9rs-config     (Phase 1: k9rs-kube, k9rs-resources, k9rs-plugin)
-        │          │
-        ▼          ▼
-    k9rs-core ◄── k9rs-kube ── kube, k8s-openapi, tokio
-        ▲   ▲
-        │   └── k9rs-resources  (serde_json only — no kube)
-        │       k9rs-filter     (regex, nucleo-matcher)
-        │       k9rs-plugin ──► k9rs-config
-        └─────── k9rs-testkit   (dev only: ratatui TestBackend, insta, fake API)
+  k9rs (bin) ─► tui, kube, resources, helm, plugin, config, filter, core
+  k9rs-mcp   ─► kube, resources, core            (second binary)
+
+  k9rs-tui       ─► resources, filter, config, core
+  k9rs-kube      ─► core                         (+ kube, k8s-openapi, tokio)
+  k9rs-resources ─► core
+  k9rs-helm      ─► core
+  k9rs-plugin    ─► config
+  k9rs-core, k9rs-config, k9rs-filter ─► nothing in the workspace
+
+  test and tooling: k9rs-testkit, k9rs-fakeapi, k9rs-e2e (k9rs, kube, core, fakeapi), xtask (config)
 ```
 
-| Crate | Depends on (workspace) | Rule |
+| Crate | What it owns | Rule |
 |---|---|---|
-| `k9rs-core` | — | No I/O, no UI. Defines every cross-crate contract. |
-| `k9rs-filter` | — | Pure text matching. |
-| `k9rs-config` | — | serde types, JSON Schema, platform paths. |
-| `k9rs-resources` | core | **No kube dependency.** Objects arrive as `serde_json::Value`. |
-| `k9rs-kube` | core | **No UI dependency.** Can power headless subcommands. |
-| `k9rs-plugin` | config | Plugin model and `$VAR` expansion. |
-| `k9rs-tui` | core | **No kube dependency.** Speaks `Action`, never crossterm, to the rest of the app. |
-| `k9rs-testkit` | — | Dev-dependency only. |
-| `k9rs` (bin) | config, tui (+ kube, resources, plugin in Phase 1) | The **only** crate that sees both the data plane and the UI. |
-| `xtask` | — | Not published. `cargo xtask ci`, `cargo xtask schema`. |
+| `k9rs-core` | Cross-crate contracts | No I/O, no UI. |
+| `k9rs-filter` | Text matching | Pure. |
+| `k9rs-config` | Config and state formats, paths, k9s import, migrations | No kube. |
+| `k9rs-resources` | Descriptors, rendering, action table, tree, diff | **No kube.** Objects arrive as `serde_json::Value`. |
+| `k9rs-helm` | Helm release index and decoding, `helm` argv | **No kube.** |
+| `k9rs-kube` | Cluster access | **No UI.** |
+| `k9rs-plugin` | k9s shell plugins and `$VAR` expansion | |
+| `k9rs-tui` | Widgets and the TEA loop | **No kube.** Speaks `Action`. The `tui → resources` edge is for the view data models (tree, diff and the like). |
+| `k9rs` (bin) | Wiring and user flows | The only crate that joins data plane and UI for the TUI. |
+| `k9rs-mcp` | MCP server over stdio | Headless; a second consumer of `kube` and `resources`. |
+| `k9rs-testkit` | Snapshot and mock-client helpers | Dev-dependency only. |
+| `k9rs-fakeapi` | In-memory API server | Tests and `cargo xtask demo`. |
+| `k9rs-e2e` | End-to-end and PTY tests | Not published. |
+| `xtask` | `ci`, `e2e`, `bench`, `demo`, `schema` | Not published. |
 
-Edges are added when code uses them (`cargo-machete` fails the build on unused
-dependencies). `k9rs-tui` will gain `k9rs-filter` when the filter prompt lands;
-`k9rs-jobs` and `k9rs-highlight` from the roadmap are not created yet (rule of
-thumb: split a crate only with a clean API and a second consumer).
+## Where each feature lives
+
+| Feature | Data / logic | UI and wiring |
+|---|---|---|
+| Resource tables, custom columns | `resources` (`descriptors/builtin.yaml`, `registry`) | `tui::table_view`, `bin::live` |
+| Commands, drill-down | — | `bin::command`, `bin::drill` |
+| Filtering | `filter` | `tui::prompt`, `tui::table_view` |
+| YAML, describe, highlighting | — | `tui::detail`, `tui::syntax`, `bin::controller` |
+| Secret decode | — | `bin::secret` |
+| Actions (delete, scale, drain, …) | `resources::actions`, `kube::ops` | `bin::actions`, `tui::dialog` |
+| Edit | `kube::ops` | `bin::editor` |
+| Logs | `kube::logs` | `bin::logs`, `tui::log_view`, `tui::log_json` |
+| Shell, attach, node shell | `kube::exec` | `bin::shell` |
+| Port-forward | `kube::portforward`, `config::state` | `bin::pf` |
+| Plugins | `plugin` | `bin::plugin_exec` |
+| Skins | `config::k9s` | `tui::theme`, `bin::theme_setup` |
+| Favourite namespaces | `config::state` | `bin::favorites` |
+| Helm | `helm` | `bin::helm_view` |
+| Xray | `resources::tree` | `tui::tree_view`, `bin::xray` |
+| Diff | `resources::diff` | `bin::diff_view` |
+| k9s import, migrations | `config::import`, `config::migrate` | `bin::import_ui`, `bin::startup` |
+| MCP | `kube`, `resources` | `mcp` |
+
+Built but not wired into the TUI: the chart widgets (`tui::charts`) and capacity
+report (`resources::capacity`).
+
+## Files on disk
+
+Paths come from `k9rs_config::paths` only ([ADR-0011](adr/0011-state-and-per-context-config-layout.md)).
+
+| File | Contents |
+|---|---|
+| `<config>/config.yaml` | `k9s:` (imported settings) and `k9rs:` (k9rs-only keys) |
+| `<config>/clusters/<cluster>/<context>/config.yaml` | Per-context config, k9s format |
+| `<config>/{aliases,views,plugins,hotkeys,jumps}.yaml`, `skins/`, `plugins/` | k9s formats |
+| `<config>/import.lock` | What was imported from where |
+| `<state>/state.yaml` | Per context: namespace, view, favourites, saved port-forwards |
 
 ## Core contracts (`k9rs-core`)
 
@@ -114,10 +150,11 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
 * **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by
   selector, node → pods on the node, cronjob → owned jobs, namespace → switch
   namespace, CRD → its resources. `y`/`d` open YAML / describe (object + events).
-* The tui table does not expose its cursor, so `Root` implements `y`/`d` by
-  forwarding Enter and rewriting the table's `drill <ns/name>` command.
-* **Read-only by construction**: `AppState.read_only` (`--readonly`,
-  `k9s.readOnly`) exists for future mutating actions to check; none exist yet.
+* Keys a view does not bind come back to `Root`, which handles view keys
+  (`y d l p x c q`) and sends the rest to the controller, where the action
+  table (`resources::actions`) and plugins decide.
+* **Read-only** (`--readonly`, `k9s.readOnly`) removes mutating actions in one
+  place, `available_actions`.
 * **Errors** never panic: they go to the flash line; a failed connect shows the
   contexts table plus the error and `q` still quits.
 
@@ -135,25 +172,31 @@ actions, which are queued rather than handled recursively.
 | Concept | Owner |
 |---|---|
 | Resource registry (GVR → descriptor) | `k9rs_resources::Registry` |
-| Computed status functions (pod status, ready, cpu %) | `k9rs-resources` (one `pod_status()`; added in Phase 1) |
-| Action table (what each kind can do, and the keys) | `k9rs-resources` descriptors + `k9rs-tui` keymap (Phase 1) |
-| File-watch service (kubeconfig, config, skins) | `k9rs-kube`/`k9rs-config` single `notify` service (Phase 1) |
+| Computed status functions (pod status, ready, …) | `k9rs_resources::funcs` |
+| Action table (what each kind can do, and the keys) | `k9rs_resources::actions::ACTIONS` |
+| Navigation key bindings | `k9rs_tui::keymap` (table overrides: `bin::actions::table_keymap`) |
+| `:` command grammar | `k9rs::command` |
 | Filter engine | `k9rs_filter::FilterSpec` |
-| Job runner (latest-wins async work) | `k9rs-jobs` (Phase 1) |
-| `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value::format_age` |
-| File locations (config, state, logs) | `k9rs_config::paths` |
+| Latest-wins background jobs | `k9rs_tui::jobs` |
+| `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value` |
+| File locations, per-context config path | `k9rs_config::paths` |
+| `state.yaml` reading and writing | `k9rs_config::state::StateFile` |
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |
 | Crossterm → `Action` mapping | `k9rs_tui::input` |
 
-If you are about to write a second one of these, extend the owner instead.
+If you are about to write a second one of these, extend the owner instead. Not
+yet single-owner: there is no file-watch service at all, and the metrics-sample
+conversion is written in both `bin::live` and `k9rs-mcp`.
 
 ## Testing
 
 * Unit tests live next to the code.
 * Screens: render a `Component` with `k9rs_testkit::render_to_string` and
-  `insta::assert_snapshot!` (snapshots in `src/snapshots/`, committed; review with `cargo insta review`).
-* Kube without a cluster: `k9rs_testkit::fake_api::mock_client()` returns a
-  `kube::Client` backed by `tower_test::mock`; the test scripts request/response
-  pairs on the returned handle. For streaming and WebSocket tests a `wiremock`
-  variant is planned. Real-cluster tests (kind, KWOK at 50k pods) are Phase 0
-  items not done yet.
+  `insta::assert_snapshot!` (snapshots in `src/snapshots/`, committed).
+* Kube without a cluster: `k9rs_testkit::fake_api::mock_client()` for scripted
+  request/response pairs; `k9rs-fakeapi` for a stateful server with watch, logs,
+  exec, attach and port-forward.
+* The real binary: PTY tests in `crates/k9rs-e2e/tests/pty_*.rs`.
+* Real clusters: `cargo xtask e2e` (kind) and `cargo xtask bench` (KWOK).
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md#testing-locally).
