@@ -1864,6 +1864,7 @@ dependencies = [
  "k9rs-resources",
  "k9rs-testkit",
  "ratatui",
+ "serde_json",
  "syntect",
  "thiserror 2.0.21",
  "tokio",
