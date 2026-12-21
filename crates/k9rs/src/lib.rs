@@ -21,8 +21,10 @@ pub mod clipboard;
 pub mod cluster;
 pub mod command;
 pub mod controller;
+pub mod diff_view;
 pub mod drill;
 pub mod editor;
+pub mod helm_view;
 pub mod import_ui;
 pub mod live;
 pub mod logs;
@@ -33,6 +35,7 @@ pub mod secret;
 pub mod startup;
 pub mod terminal_title;
 pub mod theme_setup;
+pub mod xray;
 
 #[cfg(test)]
 mod testutil;

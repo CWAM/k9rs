@@ -26,6 +26,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::actions;
 use crate::clipboard::{Clipboard, Method};
+use crate::diff_view::Gutter;
 use crate::logs::{SharedLogView, Window};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::terminal_title::TerminalTitle;
@@ -35,6 +36,7 @@ enum Kind {
     Table,
     Detail,
     Log,
+    Tree,
 }
 
 /// Per-view bookkeeping parallel to the shell's view stack.
@@ -176,6 +178,26 @@ impl Root {
         v
     }
 
+    /// The shell owns the view; replace it in place (keeps depth).
+    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>) {
+        let title = self
+            .views
+            .last()
+            .map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
+        if !self.shell.pop() {
+            // `pop` keeps the last view; drop it so depth holds.
+            self.shell.reset_views();
+        }
+        let mut v = self.detail_view(&title, &text);
+        if let Some(g) = gutter {
+            v = v.with_gutter(g);
+        }
+        self.shell.push(Box::new(v));
+        if let Some(m) = self.views.last_mut() {
+            m.text = Some(text);
+        }
+    }
+
     fn drain_ui(&mut self) {
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
@@ -202,21 +224,23 @@ impl Root {
                 UiCmd::PushLog(log) => {
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
-                UiCmd::SetDetailText(text) => {
-                    // The shell owns the view; replace it in place (keeps depth).
-                    let title = self
-                        .views
-                        .last()
-                        .map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
-                    if !self.shell.pop() {
-                        // `pop` keeps the last view; drop it so depth holds.
-                        self.shell.reset_views();
-                    }
-                    let v = self.detail_view(&title, &text);
-                    self.shell.push(Box::new(v));
-                    if let Some(m) = self.views.last_mut() {
-                        m.text = Some(text);
-                    }
+                UiCmd::SetDetailText(text) => self.replace_detail(text, None),
+                UiCmd::SetDiff { text, gutter } => self.replace_detail(text, Some(gutter)),
+                UiCmd::PushDiff {
+                    title,
+                    text,
+                    gutter,
+                } => {
+                    let v = self.detail_view(&title, &text).with_gutter(gutter);
+                    let meta = ViewMeta {
+                        title,
+                        text: Some(text),
+                        ..ViewMeta::new(Kind::Detail)
+                    };
+                    self.push(meta, Box::new(v));
+                }
+                UiCmd::PushTree(tree) => {
+                    self.push(ViewMeta::new(Kind::Tree), Box::new(tree));
                 }
                 UiCmd::ResetAll => self.fresh = true,
                 UiCmd::Header(h) => {
@@ -273,6 +297,9 @@ impl Root {
             match a {
                 Action::Command(c) => {
                     let _ = self.ctl.send(CtlMsg::Command(c));
+                }
+                Action::Select(key) if self.views.last().is_some_and(|v| v.kind == Kind::Tree) => {
+                    let _ = self.ctl.send(CtlMsg::Node(key));
                 }
                 Action::Select(key) => {
                     let _ = self.ctl.send(CtlMsg::Select {
@@ -363,6 +390,14 @@ impl Root {
                         .handle_action(&Action::Key(Key::new(KeyCode::Esc)));
                     self.process(out)
                 }
+            }
+            (Kind::Detail, KeyCode::Char('D')) => {
+                let _ = self.ctl.send(CtlMsg::ToggleDiff);
+                Vec::new()
+            }
+            (Kind::Detail, KeyCode::Char('a')) => {
+                let _ = self.ctl.send(CtlMsg::ToggleValues);
+                Vec::new()
             }
             (Kind::Detail, KeyCode::Char('m')) => {
                 let _ = self.ctl.send(CtlMsg::ToggleManaged);

@@ -1,0 +1,229 @@
+//! `:xray`: an owner / relationship tree kept live from reflector watches.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use futures::stream::{self, BoxStream, StreamExt};
+use k9rs_core::{Action, Gvr, ObjectKey, Scope, WatchEvent};
+use k9rs_kube::{Discovery, ReflectorManager, SharedSubscription};
+use k9rs_resources::tree::{OwnerGraph, TreeNode};
+use k9rs_tui::input::MouseInput;
+use k9rs_tui::{Component, KeyHint, TreeView};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
+
+/// Rebuilds are spaced at least this far apart.
+const DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// `(resource, metadata is enough)` of every kind a tree is made of.
+const KINDS: &[(&str, bool)] = &[
+    ("deployments", false),
+    ("replicasets", false),
+    ("statefulsets", false),
+    ("daemonsets", false),
+    ("jobs", false),
+    ("cronjobs", false),
+    ("pods", false),
+    ("services", false),
+    ("ingresses", false),
+    ("persistentvolumeclaims", false),
+    ("persistentvolumes", false),
+    ("configmaps", true),
+    ("secrets", true),
+    ("serviceaccounts", true),
+];
+
+/// A [`TreeView`] the watch task can update while the UI shows it.
+#[derive(Clone)]
+pub struct SharedTree(Arc<Mutex<TreeView>>);
+
+impl SharedTree {
+    /// Wrap a view.
+    pub fn new(view: TreeView) -> Self {
+        Self(Arc::new(Mutex::new(view)))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TreeView> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The object under the cursor.
+    pub fn selected(&self) -> Option<ObjectKey> {
+        self.lock().selected()
+    }
+}
+
+impl std::fmt::Debug for SharedTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SharedTree")
+    }
+}
+
+impl Component for SharedTree {
+    fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        self.lock().handle_action(action)
+    }
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.lock().draw(frame, area);
+    }
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        self.lock().handle_mouse(event)
+    }
+    fn title(&self) -> String {
+        "xray".to_owned()
+    }
+    fn hints(&self) -> Vec<KeyHint> {
+        self.lock().hints()
+    }
+}
+
+struct Source {
+    gvr: Gvr,
+    kind: String,
+    objects: HashMap<(Option<String>, String), Value>,
+    synced: bool,
+}
+
+/// The watches of one tree.
+pub struct Xray {
+    sources: Vec<Source>,
+    events: BoxStream<'static, (usize, WatchEvent)>,
+    root: Gvr,
+    only: Option<(Option<String>, String)>,
+}
+
+fn events(i: usize, sub: SharedSubscription) -> BoxStream<'static, (usize, WatchEvent)> {
+    stream::unfold(sub, move |mut sub| async move {
+        let ev = sub.rx.recv().await?;
+        Some(((i, ev), sub))
+    })
+    .boxed()
+}
+
+impl Xray {
+    /// Subscribe to every kind the cluster serves. `root` objects head the
+    /// trees; `only` restricts them to one object (`namespace`, `name`).
+    pub fn subscribe(
+        reflectors: &ReflectorManager,
+        discovery: &Discovery,
+        root: Gvr,
+        scope: &Scope,
+        only: Option<(Option<String>, String)>,
+    ) -> Self {
+        let mut wanted: Vec<(Gvr, bool)> = KINDS
+            .iter()
+            .filter_map(|&(r, meta)| Some((discovery.resolve(r)?, meta)))
+            .collect();
+        match wanted
+            .iter_mut()
+            .find(|(g, _)| g.group == root.group && g.resource == root.resource)
+        {
+            // The roots need their status.
+            Some(w) => w.1 = false,
+            None => wanted.push((root.clone(), false)),
+        }
+        let mut sources = Vec::new();
+        let mut streams = Vec::new();
+        for (i, (gvr, meta)) in wanted.into_iter().enumerate() {
+            let info = discovery.get(&gvr);
+            let scope = if info.is_some_and(|i| !i.namespaced) {
+                Scope::Cluster
+            } else {
+                scope.clone()
+            };
+            let sub = if meta {
+                reflectors.subscribe_metadata(&gvr, &scope)
+            } else {
+                reflectors.subscribe(&gvr, &scope)
+            };
+            streams.push(events(i, sub));
+            sources.push(Source {
+                kind: info.map(|i| i.kind.clone()).unwrap_or_default(),
+                gvr,
+                objects: HashMap::new(),
+                synced: false,
+            });
+        }
+        Self {
+            sources,
+            events: stream::select_all(streams).boxed(),
+            root,
+            only,
+        }
+    }
+
+    fn apply(&mut self, i: usize, ev: WatchEvent) -> bool {
+        let Some(src) = self.sources.get_mut(i) else {
+            return false;
+        };
+        let key = |o: &Value| {
+            let name = o.pointer("/metadata/name")?.as_str()?.to_owned();
+            let ns = o.pointer("/metadata/namespace").and_then(Value::as_str);
+            Some((ns.map(str::to_owned), name))
+        };
+        match ev {
+            WatchEvent::Status(_) => return false,
+            WatchEvent::Init => src.objects.clear(),
+            WatchEvent::InitDone => src.synced = true,
+            WatchEvent::InitApply(mut o) | WatchEvent::Apply(mut o) => {
+                let Some(k) = key(&o) else { return false };
+                // Watched objects may lack `kind` (or say
+                // `PartialObjectMetadata`); the graph matches owners by it.
+                if let Some(m) = o.as_object_mut() {
+                    m.insert("kind".into(), src.kind.clone().into());
+                }
+                src.objects.insert(k, o);
+            }
+            WatchEvent::Delete(o) => {
+                let Some(k) = key(&o) else { return false };
+                src.objects.remove(&k);
+            }
+        }
+        true
+    }
+
+    fn roots(&self) -> Vec<TreeNode> {
+        let graph = OwnerGraph::build(
+            self.sources
+                .iter()
+                .flat_map(|s| s.objects.values().map(move |o| (s.gvr.clone(), o))),
+        );
+        graph
+            .roots_for(&self.root)
+            .iter()
+            .filter_map(|id| graph.tree_from(id))
+            .filter(|n| match &self.only {
+                Some((ns, name)) => n.key.namespace == *ns && n.name == *name,
+                None => true,
+            })
+            .collect()
+    }
+
+    /// Keep `tree` up to date until the task is aborted.
+    pub async fn run(mut self, tree: SharedTree, tx: UnboundedSender<Action>) {
+        let (mut dirty, mut built) = (false, false);
+        let mut tick = tokio::time::interval(DEBOUNCE);
+        tick.tick().await;
+        loop {
+            let due = tokio::select! {
+                ev = self.events.next() => {
+                    let Some((i, ev)) = ev else { break };
+                    dirty |= self.apply(i, ev);
+                    // Show the first tree as soon as every watch has listed.
+                    !built && self.sources.iter().all(|s| s.synced)
+                }
+                // Also covers kinds that never sync (RBAC).
+                _ = tick.tick() => dirty,
+            };
+            if due {
+                let roots = self.roots();
+                tree.lock().set_roots(roots);
+                let _ = tx.send(Action::Render);
+                (dirty, built) = (false, true);
+            }
+        }
+    }
+}

@@ -490,6 +490,11 @@ impl ActionService {
         self.rt = rt;
     }
 
+    /// Dialog channel and runtime for a flow that lives elsewhere (helm).
+    pub fn flow(&self) -> (Io, Runtime) {
+        (self.io.for_flow(), self.rt.clone())
+    }
+
     /// Deliver a dialog answer to the flow waiting for it.
     pub fn answer(&self, token: u64, value: Option<DialogValue>) {
         self.io.answer(token, value);

@@ -22,6 +22,7 @@ path = "src/main.rs"
 k9rs-core.workspace = true
 k9rs-config.workspace = true
 k9rs-filter.workspace = true
+k9rs-helm.workspace = true
 k9rs-kube.workspace = true
 k9rs-plugin.workspace = true
 k9rs-resources.workspace = true

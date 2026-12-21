@@ -1,6 +1,6 @@
 //! Messages between the UI root and the controller.
 
-use k9rs_core::{Gvr, Key};
+use k9rs_core::{Gvr, Key, ObjectKey};
 use k9rs_tui::chrome::Rbac;
 use k9rs_tui::{Dialog, DialogValue, KeyHint, Selection};
 
@@ -39,6 +39,12 @@ pub enum CtlMsg {
     Depth(usize),
     /// Toggle `managedFields` in the YAML view.
     ToggleManaged,
+    /// Enter on a tree node.
+    Node(ObjectKey),
+    /// `shift-d` in a YAML view: diff against last-applied.
+    ToggleDiff,
+    /// `a` in a helm values view: all / user values.
+    ToggleValues,
     /// Connect and open the first view.
     Start,
     /// A time-window key was pressed in the log view.
@@ -81,6 +87,24 @@ pub enum UiCmd {
     },
     /// Push a streaming log view.
     PushLog(crate::logs::SharedLog),
+    /// Push a text view with a diff gutter.
+    PushDiff {
+        /// Crumb title.
+        title: String,
+        /// Content.
+        text: String,
+        /// One marker per line.
+        gutter: crate::diff_view::Gutter,
+    },
+    /// Replace the top detail view by a diff.
+    SetDiff {
+        /// Content.
+        text: String,
+        /// One marker per line.
+        gutter: crate::diff_view::Gutter,
+    },
+    /// Push an xray tree.
+    PushTree(crate::xray::SharedTree),
     /// Replace the text of the top detail view.
     SetDetailText(String),
     /// Throw the view stack away; the next push becomes the root view.

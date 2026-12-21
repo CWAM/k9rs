@@ -52,6 +52,7 @@ const FIXTURES: &[(&str, &str)] = &[
     ("30-config.yaml", include_str!("../fixtures/30-config.yaml")),
     ("40-crd.yaml", include_str!("../fixtures/40-crd.yaml")),
     ("50-events.yaml", include_str!("../fixtures/50-events.yaml")),
+    ("60-helm.yaml", include_str!("../fixtures/60-helm.yaml")),
 ];
 
 /// Name of the context in the generated kubeconfig.
