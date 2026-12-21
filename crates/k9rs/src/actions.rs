@@ -157,10 +157,12 @@ impl Default for Runtime {
 
 // --------------------------------------------------------------------- io
 
+type Waiting = HashMap<u64, oneshot::Sender<Option<DialogValue>>>;
+
 /// Matches dialog answers (sent by the root) to the flows waiting for them.
 #[derive(Default)]
 pub struct DialogBroker {
-    inner: Mutex<(u64, HashMap<u64, oneshot::Sender<Option<DialogValue>>>)>,
+    inner: Mutex<(u64, Waiting)>,
 }
 
 impl DialogBroker {
@@ -599,7 +601,7 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
         "delete" => delete(ctx, io, ts).await,
         "kill" => simple_confirm(ctx, io, def, &ts, "grace period 0").await,
         "restart" | "trigger" | "cordon" | "uncordon" => {
-            simple_confirm(ctx, io, def, &ts, "").await
+            simple_confirm(ctx, io, def, &ts, "").await;
         }
         "scale" => scale(ctx, io, first).await,
         "set_image" => set_image(ctx, io, first).await,
