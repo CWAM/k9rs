@@ -75,7 +75,7 @@ pub fn builtin_keys() -> Vec<String> {
     keys
 }
 
-fn single_key(spec: &str) -> Option<Key> {
+pub(crate) fn single_key(spec: &str) -> Option<Key> {
     let spec: KeySpec = spec.parse().ok()?;
     match spec.keys() {
         [k] => Some(normalize(*k)),
@@ -248,7 +248,7 @@ impl Io {
         self.broker.cancel_all();
     }
 
-    fn stale(&self) -> bool {
+    pub(crate) fn stale(&self) -> bool {
         self.born != self.epoch.load(Ordering::SeqCst)
     }
 
@@ -359,6 +359,8 @@ pub struct ViewCtx {
     pub cluster: ClusterInfo,
     /// False for contexts/aliases/help tables and container lists.
     pub plain: bool,
+    /// Shell and port-forward settings.
+    pub exec: crate::shell::ExecEnv,
 }
 
 impl ViewCtx {
@@ -439,6 +441,9 @@ const IMPLEMENTED: &[&str] = &[
     "uncordon",
     "drain",
     "edit",
+    "shell",
+    "attach",
+    "port_forward",
 ];
 
 fn bindings(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<(Key, Bound)> {
@@ -501,6 +506,11 @@ impl ActionService {
         tokio::spawn(async move { dispatch(&ctx, &rt, &io, key, &sel).await });
     }
 
+    /// The channels and environment of a new flow that is not an action.
+    pub fn flow(&self) -> (Io, Runtime) {
+        (self.io.for_flow(), self.rt.clone())
+    }
+
     /// Forget flows of the previous cluster session (context switch).
     pub fn reset(&self) {
         self.io.reset();
@@ -510,11 +520,16 @@ impl ActionService {
     pub fn refresh_hints(&self, ctx: ViewCtx) {
         let (io, rt) = (self.io.clone(), self.rt.clone());
         tokio::spawn(async move {
-            let Some(desc) = ctx.descriptor.clone().filter(|_| ctx.plain) else {
+            let mut hints = Vec::new();
+            if let Some(desc) = ctx.descriptor.clone().filter(|_| ctx.plain) {
+                let acts =
+                    resolve_actions(&desc, ctx.scope_ctx_ns(), ctx.read_only, &ctx.access).await;
+                hints = hints_for(&ctx, &rt, &acts);
+            }
+            hints.extend(crate::shell::extra_hints(&ctx));
+            if hints.is_empty() {
                 return;
-            };
-            let acts = resolve_actions(&desc, ctx.scope_ctx_ns(), ctx.read_only, &ctx.access).await;
-            let hints = hints_for(&ctx, &rt, &acts);
+            }
             io.ui(UiCmd::Hints {
                 view: ctx.view_gvr.clone(),
                 hints,
@@ -529,16 +544,10 @@ impl ViewCtx {
     }
 }
 
-/// Footer hints: enabled, implemented actions then plugins.
+/// Footer hints: plugins, then enabled implemented actions. The footer is one
+/// line, so what the user configured must not be the part that is cut off.
 fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
-    let mut hints: Vec<KeyHint> = acts
-        .iter()
-        .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
-        .filter_map(|(a, _)| {
-            let key = a.default_keys.first()?;
-            Some(KeyHint::new(key, a.label.to_lowercase()))
-        })
-        .collect();
+    let mut hints = Vec::new();
     let gvr = ctx.gvr.to_string();
     let mut sc = ctx.scope_ctx();
     sc.gvr_string = &gvr;
@@ -550,10 +559,21 @@ fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> 
         };
         hints.push(KeyHint::new(e.shortcut.as_str().to_lowercase(), desc));
     }
+    hints.extend(
+        acts.iter()
+            .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
+            .filter_map(|(a, _)| {
+                let key = a.default_keys.first()?;
+                Some(KeyHint::new(key, a.label.to_lowercase()))
+            }),
+    );
     hints
 }
 
 async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selection) {
+    if crate::shell::on_key(ctx, rt, io, key, sel).await {
+        return;
+    }
     let (Some(desc), true, Some(row)) = (&ctx.descriptor, ctx.plain, &sel.key) else {
         return;
     };
@@ -655,6 +675,19 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
         "rollback" => rollback(ctx, io, first).await,
         "suspend" => suspend(ctx, io, first).await,
         "drain" => drain(ctx, io, first).await,
+        "shell" | "attach" => {
+            let mode = if def.id == "shell" {
+                crate::shell::Mode::Shell
+            } else {
+                crate::shell::Mode::Attach
+            };
+            let ns = first.ns.as_deref().unwrap_or_default();
+            crate::shell::open(ctx, rt, io, mode, ns, &first.name, None).await;
+        }
+        "port_forward" => {
+            let ns = first.ns.as_deref().unwrap_or_default();
+            crate::pf::forward_object(ctx, io, &ctx.gvr, ns, &first.name, None).await;
+        }
         "edit" => {
             let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {
                 return io.error(format!("{} is gone", first.label()));

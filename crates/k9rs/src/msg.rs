@@ -85,6 +85,8 @@ pub enum UiCmd {
     SetDetailText(String),
     /// Throw the view stack away; the next push becomes the root view.
     ResetAll,
+    /// Set the terminal title again (a child process may have changed it).
+    ReapplyTitle,
     /// Update the header.
     Header(k9rs_tui::chrome::HeaderInfo),
     /// Update only the RBAC badge.

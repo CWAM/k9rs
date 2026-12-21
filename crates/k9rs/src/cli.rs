@@ -44,6 +44,9 @@ pub struct Cli {
     /// Do not offer the first-run import of k9s configuration.
     #[arg(long)]
     pub no_import: bool,
+    /// Shell and attach through `kubectl` instead of the built-in client.
+    #[arg(long)]
+    pub legacy_exec: bool,
     /// Subcommand.
     #[command(subcommand)]
     pub cmd: Option<Cmd>,

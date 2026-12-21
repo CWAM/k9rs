@@ -219,6 +219,11 @@ impl Root {
                     }
                 }
                 UiCmd::ResetAll => self.fresh = true,
+                UiCmd::ReapplyTitle => {
+                    if let Some(t) = &mut self.title {
+                        t.reapply();
+                    }
+                }
                 UiCmd::Header(h) => {
                     if let Some(t) = &mut self.title {
                         t.set(&h.context, &h.namespace);

@@ -64,6 +64,13 @@ impl TerminalTitle {
         self.last = Some(now);
     }
 
+    /// Write the current title again.
+    pub fn reapply(&mut self) {
+        if let Some((context, namespace)) = self.last.clone() {
+            self.emit(&set_sequence(&context, &namespace));
+        }
+    }
+
     /// Restore the title that was there before [`TerminalTitle::set`].
     pub fn restore(&mut self) {
         if std::mem::take(&mut self.pushed) {

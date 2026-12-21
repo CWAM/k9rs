@@ -85,7 +85,22 @@ impl Term {
     /// # Panics
     /// Panics if the PTY cannot be created or the binary cannot be started.
     pub fn spawn(bin: &Path, kubeconfig: &Path, args: &[&str]) -> Self {
+        Self::spawn_with(bin, kubeconfig, args, |_| Vec::new())
+    }
+
+    /// [`Self::spawn`], with `setup` run on the temporary home directory first
+    /// (to seed config files); the variables it returns override the defaults.
+    ///
+    /// # Panics
+    /// Panics if the PTY cannot be created or the binary cannot be started.
+    pub fn spawn_with(
+        bin: &Path,
+        kubeconfig: &Path,
+        args: &[&str],
+        setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+    ) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
+        let extra = setup(home.path());
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -114,6 +129,9 @@ impl Term {
         cmd.env("NO_PROXY", "127.0.0.1,localhost,::1");
         cmd.env("NO_COLOR", "");
         cmd.env_remove("NO_COLOR");
+        for (k, v) in extra {
+            cmd.env(k, v);
+        }
         let child = pair.slave.spawn_command(cmd).expect("spawn k9rs");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("pty reader");
@@ -293,12 +311,24 @@ impl Session {
     /// # Panics
     /// Panics when the fake server cannot start.
     pub fn start(opts: Options, args: &[&str]) -> Option<Self> {
+        Self::start_with(opts, args, |_| Vec::new())
+    }
+
+    /// [`Self::start`] with [`Term::spawn_with`]'s `setup`.
+    ///
+    /// # Panics
+    /// Panics when the fake server cannot start.
+    pub fn start_with(
+        opts: Options,
+        args: &[&str],
+        setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+    ) -> Option<Self> {
         let bin = k9rs_binary()?;
         let api = FakeApi::start_blocking(opts).expect("start fake API");
         let dir = tempfile::tempdir().expect("tempdir");
         let kc = dir.path().join("kubeconfig");
         api.write_kubeconfig(&kc).expect("write kubeconfig");
-        let term = Term::spawn(&bin, &kc, args);
+        let term = Term::spawn_with(&bin, &kc, args, setup);
         Some(Self {
             api,
             term,
