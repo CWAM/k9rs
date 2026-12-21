@@ -23,6 +23,7 @@
     clippy::single_match_else
 )]
 
+pub mod actions;
 pub mod descriptor;
 pub mod funcs;
 pub mod jsonpath;
@@ -30,6 +31,7 @@ pub mod metrics;
 pub mod registry;
 pub mod table;
 
+pub use actions::{ActionDef, ActionState, Confirm, DisabledReason, available_actions};
 pub use descriptor::{
     AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, Descriptor, DescriptorError, Enter,
     RenderCtx, When, cell_matches_kind,
