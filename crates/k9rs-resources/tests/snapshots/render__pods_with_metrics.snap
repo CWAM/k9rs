@@ -9,11 +9,11 @@ expression: out
  STATUS                 Running
  RESTARTS               2
 *LAST RESTART           25h
- CPU                    75m
+ CPU                    75
 *CPU/RL                 150:200
  %CPU/R                 50%
  %CPU/L                 37%
- MEM                    100663296
+ MEM                    96
 *MEM/RL                 192:256
  %MEM/R                 50%
  %MEM/L                 37%
@@ -84,11 +84,11 @@ expression: out
  STATUS                 CrashLoopBackOff
  RESTARTS               14
 *LAST RESTART           3h
- CPU                    300m
+ CPU                    300
 *CPU/RL                 250:250
  %CPU/R                 120%
  %CPU/L                 120%
- MEM                    629145600
+ MEM                    600
 *MEM/RL                 512:512
  %MEM/R                 117%
  %MEM/L                 117%

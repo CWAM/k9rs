@@ -58,6 +58,9 @@ pub struct LogOptions {
     pub since_seconds: Option<i64>,
     /// Initial start time (ignored when `since_seconds` is set).
     pub since_time: Option<Timestamp>,
+    /// Stop after this many bytes from the start (k9s "head"); usually with
+    /// `follow = false` and no tail.
+    pub limit_bytes: Option<i64>,
     /// First reconnect delay; doubles per consecutive failure.
     pub initial_backoff: Duration,
     /// Upper bound of the reconnect delay.
@@ -72,6 +75,7 @@ impl Default for LogOptions {
             tail_lines: Some(100),
             since_seconds: None,
             since_time: None,
+            limit_bytes: None,
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
         }
@@ -455,6 +459,7 @@ impl ContainerStream {
             container: self.container.clone(),
             follow: self.opts.follow && !final_pass,
             previous: self.opts.previous,
+            limit_bytes: self.opts.limit_bytes,
             timestamps: true,
             ..LogParams::default()
         };

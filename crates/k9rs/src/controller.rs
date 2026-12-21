@@ -565,6 +565,10 @@ impl AppController {
             _ => kind_label(&gvr),
         };
         let fallback = desc.is_none();
+        // The nodes view fills its PODS column from a full pods watch (spec.nodeName
+        // is not in metadata); the subscription is dropped with the view.
+        let pods = (data_gvr.resource == "nodes" && desc.is_some())
+            .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         let args = LiveArgs {
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
@@ -575,6 +579,7 @@ impl AppController {
             containers_of: containers_of.clone(),
             sub,
             metrics,
+            pods,
             store: store.clone(),
             tx: self.actions.clone(),
             client: live.session.client().clone(),

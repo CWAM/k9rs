@@ -5,10 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{
-    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, ObjectKey, Quantity, Row, Scope,
-    WatchEvent,
-};
+use k9rs_core::{Action, Delta, Gvr, ObjectKey, Quantity, Row, Scope, WatchEvent};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription};
 use k9rs_resources::{Descriptor, MetricsSample, MetricsSet, Registry, RenderCtx};
 use kube::Client;
@@ -58,6 +55,10 @@ pub struct LiveArgs {
     pub sub: SharedSubscription,
     /// Metrics subscription (only when the descriptor uses metrics).
     pub metrics: Option<MetricsSubscription>,
+    /// Nodes view only: a full pods watch used to fill the `PODS` column.
+    /// A full watch (not metadata-only) is needed because `spec.nodeName` is
+    /// not part of object metadata. It lives and dies with the nodes view.
+    pub pods: Option<SharedSubscription>,
     /// Shared object store.
     pub store: Arc<Mutex<Store>>,
     /// Where actions go.
@@ -75,47 +76,8 @@ fn store_key(obj: &Value) -> Option<StoreKey> {
     Some((ns, name))
 }
 
-/// Presentation tweak: quantity columns named `CPU…`/`MEM…` become
-/// [`ColumnKind::Cpu`]/[`ColumnKind::Memory`] (k9s shows millicores and MiB).
-/// Returns the new column specs and the per-column conversion.
-pub fn present_columns(cols: Vec<ColumnSpec>) -> (Vec<ColumnSpec>, Vec<Option<ColumnKind>>) {
-    let mut conv = Vec::with_capacity(cols.len());
-    let cols = cols
-        .into_iter()
-        .map(|mut c| {
-            let to = (c.kind == ColumnKind::Quantity)
-                .then(|| {
-                    let n = c.name.to_ascii_uppercase();
-                    if n.starts_with("CPU") {
-                        Some(ColumnKind::Cpu)
-                    } else if n.starts_with("MEM") {
-                        Some(ColumnKind::Memory)
-                    } else {
-                        None
-                    }
-                })
-                .flatten();
-            if let Some(k) = to {
-                c.kind = k;
-            }
-            conv.push(to);
-            c
-        })
-        .collect();
-    (cols, conv)
-}
-
-fn present_row(mut row: Row, view_gvr: &Gvr, conv: &[Option<ColumnKind>]) -> Row {
+fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
     row.key.gvr = view_gvr.clone();
-    for (cell, to) in row.cells.iter_mut().zip(conv) {
-        if let (CellValue::Quantity(q), Some(k)) = (&*cell, to) {
-            *cell = if *k == ColumnKind::Cpu {
-                CellValue::Cpu(*q)
-            } else {
-                CellValue::Memory(*q)
-            };
-        }
-    }
     row
 }
 
@@ -150,11 +112,85 @@ pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
     Some(set)
 }
 
+/// Counts pods per node from a pods watch.
+#[derive(Default)]
+struct PodCounts {
+    node_of: HashMap<StoreKey, String>,
+    counts: HashMap<String, usize>,
+}
+
+impl PodCounts {
+    fn set(&mut self, pod: &Value, present: bool) -> bool {
+        let Some(key) = store_key(pod) else {
+            return false;
+        };
+        let node = pod
+            .pointer("/spec/nodeName")
+            .and_then(Value::as_str)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        let old = self.node_of.get(&key).cloned();
+        let new = if present { node } else { None };
+        if old == new {
+            return false;
+        }
+        if let Some(o) = &old {
+            // Keep a zero entry so a drained node shows 0, not "unknown".
+            if let Some(c) = self.counts.get_mut(o) {
+                *c = c.saturating_sub(1);
+            }
+        }
+        match new {
+            Some(n) => {
+                *self.counts.entry(n.clone()).or_insert(0) += 1;
+                self.node_of.insert(key, n);
+            }
+            None => {
+                self.node_of.remove(&key);
+            }
+        }
+        true
+    }
+
+    fn apply(&mut self, ev: &WatchEvent) -> bool {
+        match ev {
+            WatchEvent::Init => {
+                let had = !self.node_of.is_empty();
+                self.node_of.clear();
+                self.counts.values_mut().for_each(|c| *c = 0);
+                had
+            }
+            WatchEvent::InitApply(o) | WatchEvent::Apply(o) => self.set(o, true),
+            WatchEvent::Delete(o) => self.set(o, false),
+            WatchEvent::InitDone => true,
+            WatchEvent::Status(_) => false,
+        }
+    }
+
+    fn fill(&self, set: &mut MetricsSet) {
+        for (n, c) in &self.counts {
+            set.set_node_pod_count(n.clone(), *c);
+        }
+    }
+}
+
+async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<WatchEvent> {
+    match p {
+        Some(sub) => match sub.rx.recv().await {
+            Some(e) => Some(e),
+            None => {
+                *p = None;
+                None
+            }
+        },
+        None => std::future::pending().await,
+    }
+}
+
 struct Renderer {
     desc: Arc<Descriptor>,
     view_gvr: Gvr,
     all_ns: bool,
-    conv: Vec<Option<ColumnKind>>,
     containers: bool,
 }
 
@@ -179,7 +215,7 @@ impl Renderer {
             }
         }
         out.into_iter()
-            .map(|r| present_row(r, &self.view_gvr, &self.conv))
+            .map(|r| present_row(r, &self.view_gvr))
             .collect()
     }
 }
@@ -208,13 +244,12 @@ pub async fn run(mut a: LiveArgs) {
         return;
     };
     let all_ns = matches!(a.scope, Scope::AllNamespaces) && a.namespaced;
-    let (cols, conv) = present_columns(desc.column_specs(all_ns));
+    let cols = desc.column_specs(all_ns);
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let r = Renderer {
         desc: desc.clone(),
         view_gvr: a.view_gvr.clone(),
         all_ns,
-        conv,
         containers: a.containers_of.is_some(),
     };
 
@@ -226,6 +261,7 @@ pub async fn run(mut a: LiveArgs) {
         .checked_sub(TABLE_REFETCH)
         .unwrap_or_else(Instant::now);
     let mut metrics_now: Option<MetricsSet> = None;
+    let mut pod_counts = PodCounts::default();
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -274,7 +310,16 @@ pub async fn run(mut a: LiveArgs) {
                    }
                    changed = metrics_changed(&mut a.metrics) => {
                        metrics_now = changed;
+                       if a.pods.is_some() {
+                           pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                       }
                        dirty_all = true;
+                   }
+                   Some(ev) = pod_event(&mut a.pods) => {
+                       if pod_counts.apply(&ev) {
+                           pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                           dirty_all = true;
+                       }
                    }
                    _ = tick.tick() => {
                        if table_mode {
@@ -286,7 +331,7 @@ pub async fn run(mut a: LiveArgs) {
                                        let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
                                        let rows: Vec<Row> = t.rows.iter()
                                            .filter_map(|row| desc.render_table_row(row, &rc))
-                                           .map(|row| present_row(row, &a.view_gvr, &r.conv))
+                                           .map(|row| present_row(row, &a.view_gvr))
                                            .collect();
                                        let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
                                    }
@@ -345,28 +390,49 @@ async fn metrics_changed(m: &mut Option<MetricsSubscription>) -> Option<MetricsS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k9rs_core::Align;
+    use serde_json::json;
+
+    fn pod(name: &str, node: Option<&str>) -> Value {
+        json!({"metadata": {"name": name, "namespace": "ns"}, "spec": {"nodeName": node}})
+    }
 
     #[test]
-    fn cpu_mem_columns_become_typed() {
-        let spec = |n: &str, k| ColumnSpec {
-            name: n.into(),
-            wide: false,
-            align: Align::Right,
-            kind: k,
-        };
-        let (cols, conv) = present_columns(vec![
-            spec("CPU", ColumnKind::Quantity),
-            spec("MEM", ColumnKind::Quantity),
-            spec("CAPACITY", ColumnKind::Quantity),
-            spec("CPU/RL", ColumnKind::Text),
-        ]);
-        assert_eq!(cols[0].kind, ColumnKind::Cpu);
-        assert_eq!(cols[1].kind, ColumnKind::Memory);
-        assert_eq!(cols[2].kind, ColumnKind::Quantity);
-        assert_eq!(
-            conv,
-            [Some(ColumnKind::Cpu), Some(ColumnKind::Memory), None, None]
+    fn pod_counts_follow_the_watch() {
+        let mut c = PodCounts::default();
+        assert!(c.apply(&WatchEvent::InitApply(pod("a", Some("n1")))));
+        assert!(c.apply(&WatchEvent::InitApply(pod("b", Some("n1")))));
+        assert!(c.apply(&WatchEvent::InitApply(pod("c", Some("n2")))));
+        assert!(
+            !c.apply(&WatchEvent::InitApply(pod("p", None))),
+            "pending pod"
         );
+        let mut set = MetricsSet::new();
+        c.fill(&mut set);
+        assert_eq!(set.node_pod_count("n1"), Some(2));
+        assert_eq!(set.node_pod_count("n2"), Some(1));
+        // Rescheduled / updated twice: no double count.
+        assert!(!c.apply(&WatchEvent::Apply(pod("a", Some("n1")))));
+        assert!(c.apply(&WatchEvent::Apply(pod("c", Some("n1")))));
+        assert!(c.apply(&WatchEvent::Delete(pod("b", Some("n1")))));
+        c.fill(&mut set);
+        assert_eq!(set.node_pod_count("n1"), Some(2));
+        assert_eq!(set.node_pod_count("n2"), Some(0), "drained node shows 0");
+    }
+
+    #[test]
+    fn nodes_view_renders_pod_counts() {
+        let reg = Registry::builtin();
+        let d = reg.get(&Gvr::nodes()).expect("nodes descriptor");
+        let node = json!({"metadata": {"name": "n1"}, "status": {}});
+        let mut set = MetricsSet::new();
+        set.set_node_pod_count("n1", 7);
+        let rc = RenderCtx {
+            all_namespaces: true,
+            metrics: Some(&set),
+        };
+        let row = d.render(&node, &rc).expect("row");
+        let cols = d.column_specs(true);
+        let i = cols.iter().position(|c| c.name == "PODS").expect("PODS");
+        assert_eq!(row.cells[i], k9rs_core::CellValue::Int(7));
     }
 }
