@@ -75,6 +75,17 @@ impl LabelSelector {
         self.reqs.len()
     }
 
+    /// `true` if at least one requirement compares a value (`=`, `==`, `!=` with a
+    /// non-empty value, `in`, `notin`). A bare key (`nginx`) or `!key` is a valid selector too,
+    /// but does not count: that is how k9s tells `app=web` from a plain word.
+    pub fn has_value_requirement(&self) -> bool {
+        self.reqs.iter().any(|r| match r {
+            Requirement::Equals { value, .. } => !value.is_empty(),
+            Requirement::In { .. } => true,
+            Requirement::Exists { .. } => false,
+        })
+    }
+
     /// `true` if the selector has no requirements (it matches everything).
     pub fn is_empty(&self) -> bool {
         self.reqs.is_empty()
