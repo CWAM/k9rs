@@ -21,6 +21,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -175,6 +176,15 @@ impl DialogBroker {
         (token, rx)
     }
 
+    fn cancel_all(&self) {
+        // Dropping the senders wakes the waiting flows with "cancelled".
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .clear();
+    }
+
     /// Deliver the answer of dialog `token`. Unknown tokens are ignored.
     pub fn resolve(&self, token: u64, value: Option<DialogValue>) {
         let tx = self
@@ -195,6 +205,10 @@ pub struct Io {
     ui: UnboundedSender<UiCmd>,
     actions: UnboundedSender<Action>,
     broker: Arc<DialogBroker>,
+    /// Session counter, bumped by [`Io::reset`].
+    epoch: Arc<AtomicU64>,
+    /// The session this `Io` belongs to.
+    born: u64,
 }
 
 /// First line of `s`, with a count of the rest: the flash line is one line.
@@ -214,18 +228,42 @@ impl Io {
             ui,
             actions,
             broker: Arc::default(),
+            epoch: Arc::default(),
+            born: 0,
         }
+    }
+
+    /// A handle for a new flow, tied to the current cluster session.
+    fn for_flow(&self) -> Self {
+        Self {
+            born: self.epoch.load(Ordering::SeqCst),
+            ..self.clone()
+        }
+    }
+
+    /// The cluster session changed: cancel open dialogs, and make flows started
+    /// before now unable to get a confirmation (their client is the old one).
+    pub fn reset(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.broker.cancel_all();
+    }
+
+    fn stale(&self) -> bool {
+        self.born != self.epoch.load(Ordering::SeqCst)
     }
 
     /// Show `dialog` and wait for the answer; `None` when cancelled.
     pub async fn ask(&self, dialog: impl Dialog + 'static) -> Option<DialogValue> {
+        if self.stale() {
+            return None;
+        }
         let (token, rx) = self.broker.register();
         let _ = self.ui.send(UiCmd::Dialog {
             token,
             dialog: Box::new(dialog),
         });
         let _ = self.actions.send(Action::Render);
-        rx.await.ok().flatten()
+        rx.await.ok().flatten().filter(|_| !self.stale())
     }
 
     /// Answer a dialog (called by the controller).
@@ -455,8 +493,13 @@ impl ActionService {
 
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
     pub fn on_key(&self, ctx: ViewCtx, key: Key, sel: Selection) {
-        let (io, rt) = (self.io.clone(), self.rt.clone());
+        let (io, rt) = (self.io.for_flow(), self.rt.clone());
         tokio::spawn(async move { dispatch(&ctx, &rt, &io, key, &sel).await });
+    }
+
+    /// Forget flows of the previous cluster session (context switch).
+    pub fn reset(&self) {
+        self.io.reset();
     }
 
     /// Recompute the footer hints of `ctx`'s view.
@@ -988,6 +1031,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_reset_cancels_dialogs_of_older_flows() {
+        let (ui, mut ui_rx) = unbounded_channel();
+        let (act, _act_rx) = unbounded_channel();
+        let io = Io::new(ui, act);
+        let flow = io.for_flow();
+        let waiting = tokio::spawn({
+            let flow = flow.clone();
+            async move { flow.ask(ConfirmDialog::new("t", vec![])).await }
+        });
+        assert!(matches!(ui_rx.recv().await, Some(UiCmd::Dialog { .. })));
+        io.reset();
+        assert_eq!(waiting.await.ok(), Some(None));
+        // A late question from the old flow is not even shown.
+        assert_eq!(flow.ask(ConfirmDialog::new("t", vec![])).await, None);
+        assert!(ui_rx.try_recv().is_err());
     }
 
     #[test]

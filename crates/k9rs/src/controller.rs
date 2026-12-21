@@ -806,6 +806,7 @@ impl AppController {
             return;
         }
         // Drop the old session cleanly: views (and their watches) first.
+        self.svc.reset();
         self.views.clear();
         self.live = None;
         self.cfg.namespace = None;

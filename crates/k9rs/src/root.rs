@@ -75,7 +75,9 @@ impl Root {
                 gvr: None,
                 hints: Vec::new(),
             }],
-            fresh: false,
+            // The first real view replaces the placeholder, so the root's depth
+            // matches the controller's view list.
+            fresh: true,
             ctl,
             ui_rx,
             table_map,
@@ -98,7 +100,7 @@ impl Root {
 
     fn push(&mut self, kind: Kind, gvr: Option<Gvr>, view: Box<dyn Component>) {
         if self.fresh {
-            self.shell = Shell::new(self.table_map.clone(), self.theme.clone());
+            self.shell.reset_views();
             self.views.clear();
             self.fresh = false;
         }

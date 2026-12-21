@@ -154,6 +154,24 @@ impl App {
         Ok(())
     }
 
+    /// Forget what is on screen after someone else wrote to it, adapting to a
+    /// resize that happened meanwhile.
+    ///
+    /// Deliberately not `Terminal::clear`: that asks the terminal for the cursor
+    /// position, and a lost reply would end the application.
+    fn redraw_from_scratch<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+    ) -> Result<(), B::Error> {
+        // Best effort: resizing also queries the cursor; `draw` retries it.
+        let _ = terminal.autoresize();
+        terminal.backend_mut().clear()?;
+        // Blank the "previous frame" so the next draw writes every cell.
+        terminal.swap_buffers();
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Run until quit.
     pub async fn run<B>(&mut self, terminal: &mut Terminal<B>) -> io::Result<()>
     where
@@ -183,11 +201,10 @@ impl App {
                     // A panic in the job must not take the loop down.
                     let _ = tokio::task::spawn_blocking(job).await;
                     crate::terminal::enter(self.mouse)?;
+                    self.redraw_from_scratch(terminal)?;
+                    // Only now: anything above that queries the terminal must
+                    // not compete with a reader for the reply.
                     events = EventStream::new();
-                    terminal.clear().map_err(io::Error::from)?;
-                    if let Ok((w, h)) = crossterm::terminal::size() {
-                        self.update(&Action::Resize(w, h));
-                    }
                     self.dirty = true;
                 }
                 _ = tick.tick() => self.update(&Action::Tick),
@@ -213,6 +230,20 @@ mod tests {
         let queued = app.rx.try_recv().unwrap();
         app.update(&queued);
         assert!(app.should_quit());
+    }
+
+    #[test]
+    fn redraw_from_scratch_repaints_every_cell() {
+        use ratatui::backend::Backend as _;
+        let mut app = App::new(Box::new(Home::new()));
+        let mut term = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        app.render(&mut term).unwrap();
+        let before = term.backend().buffer().clone();
+        // A child process wrote over the screen.
+        term.backend_mut().clear().unwrap();
+        app.redraw_from_scratch(&mut term).unwrap();
+        app.render(&mut term).unwrap();
+        assert_eq!(term.backend().buffer(), &before);
     }
 
     #[test]

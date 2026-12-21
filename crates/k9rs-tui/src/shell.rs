@@ -53,6 +53,14 @@ impl Shell {
         self.extra_hints = hints;
     }
 
+    /// Drop every view, keeping the header, prompt completions and flash line.
+    /// Push a view before the next draw.
+    pub fn reset_views(&mut self) {
+        self.filter_active = false;
+        self.extra_hints.clear();
+        self.stack = ViewStack::new();
+    }
+
     /// Push a view on top of the stack (a fresh view clears the filter state).
     pub fn push(&mut self, view: Box<dyn Component>) {
         self.filter_active = false;
