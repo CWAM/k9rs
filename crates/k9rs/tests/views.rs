@@ -11,7 +11,7 @@ use k9rs::root::Root;
 use k9rs_core::{Action, Delta};
 use k9rs_kube::{ClusterSession, Kubeconfigs};
 use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
-use k9rs_tui::{Component, Theme};
+use k9rs_tui::{Component, DialogValue, Theme};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -144,6 +144,24 @@ impl App {
             .expect("log view pushed")
     }
 
+    /// Answer the container picker with item `i` (0 = all containers).
+    async fn pick(&mut self, i: usize) {
+        let token = self
+            .ui_cmds()
+            .into_iter()
+            .find_map(|c| match c {
+                UiCmd::Dialog { token, .. } => Some(token),
+                _ => None,
+            })
+            .expect("container picker");
+        self.ctl
+            .handle(CtlMsg::Dialog {
+                token,
+                value: Some(DialogValue::Picked(i)),
+            })
+            .await;
+    }
+
     fn log_requests(&self) -> Vec<RecordedRequest> {
         self.server
             .requests()
@@ -201,6 +219,7 @@ async fn l_streams_the_pod_log_and_window_keys_restart_it() {
 async fn p_asks_for_the_previous_instance_of_every_container() {
     let mut a = app("pods").await;
     a.select("default/duo", Intent::PreviousLogs).await;
+    a.pick(0).await;
     let log = a.pushed_log();
     eventually("both containers", || a.log_requests().len() == 2).await;
     let mut containers = Vec::new();
@@ -213,6 +232,17 @@ async fn p_asks_for_the_previous_instance_of_every_container() {
     containers.sort();
     assert_eq!(containers, ["app", "side"]);
     eventually("lines", || has_line(&log)).await;
+}
+
+#[tokio::test]
+async fn the_container_picker_reads_the_chosen_container() {
+    let mut a = app("pods").await;
+    a.select("default/duo", Intent::Logs).await;
+    assert!(a.log_requests().is_empty(), "asked before reading");
+    a.pick(2).await;
+    let _log = a.pushed_log();
+    eventually("the request", || !a.log_requests().is_empty()).await;
+    assert_eq!(a.log_requests()[0].query_param("container"), Some("side"));
 }
 
 #[tokio::test]
