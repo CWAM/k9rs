@@ -15,6 +15,7 @@
 #![allow(clippy::return_self_not_must_use, clippy::many_single_char_names)]
 
 pub mod app;
+pub mod charts;
 pub mod chrome;
 pub mod color;
 pub mod component;
