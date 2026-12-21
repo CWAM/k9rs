@@ -1,0 +1,31 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: "render_kind(&Gvr::deployments(), &deps, true)"
+---
+--- default/steady [Ok]
+ NAMESPACE              default
+ NAME                   steady
+ READY                  3/3
+ UP-TO-DATE             3
+ AVAILABLE              3
+*LABELS                 app=steady
+*VALID                  
+ AGE                    26h
+--- default/rolling [Error]
+ NAMESPACE              default
+ NAME                   rolling
+ READY                  3/4
+ UP-TO-DATE             2
+ AVAILABLE              3
+*LABELS                 app=rolling
+*VALID                  desiring 5 replicas got 3 available
+ AGE                    26h
+--- default/scaled-zero [Ok]
+ NAMESPACE              default
+ NAME                   scaled-zero
+ READY                  0/0
+ UP-TO-DATE             0
+ AVAILABLE              0
+*LABELS                 app=scaled-zero
+*VALID                  
+ AGE                    26h

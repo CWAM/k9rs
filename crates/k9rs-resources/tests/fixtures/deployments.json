@@ -1,0 +1,108 @@
+[
+ {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "steady",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "steady"
+   }
+  },
+  "spec": {
+   "replicas": 3,
+   "selector": {
+    "matchLabels": {
+     "app": "steady"
+    }
+   },
+   "template": {
+    "spec": {
+     "containers": [
+      {
+       "name": "steady",
+       "image": "img/steady:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "replicas": 3,
+   "updatedReplicas": 3,
+   "availableReplicas": 3,
+   "readyReplicas": 3
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "rolling",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "rolling"
+   }
+  },
+  "spec": {
+   "replicas": 4,
+   "selector": {
+    "matchLabels": {
+     "app": "rolling"
+    }
+   },
+   "template": {
+    "spec": {
+     "containers": [
+      {
+       "name": "rolling",
+       "image": "img/rolling:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "replicas": 5,
+   "updatedReplicas": 2,
+   "availableReplicas": 3,
+   "readyReplicas": 3
+  }
+ },
+ {
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+   "name": "scaled-zero",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "scaled-zero"
+   }
+  },
+  "spec": {
+   "replicas": 0,
+   "selector": {
+    "matchLabels": {
+     "app": "scaled-zero"
+    }
+   },
+   "template": {
+    "spec": {
+     "containers": [
+      {
+       "name": "scaled-zero",
+       "image": "img/scaled-zero:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "replicas": 0,
+   "readyReplicas": 0
+  }
+ }
+]

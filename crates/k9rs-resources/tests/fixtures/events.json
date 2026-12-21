@@ -1,0 +1,56 @@
+[
+ {
+  "apiVersion": "v1",
+  "kind": "Event",
+  "metadata": {
+   "name": "web.1",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "web.1"
+   }
+  },
+  "type": "Normal",
+  "reason": "Scheduled",
+  "message": "Successfully assigned default/web to node-1",
+  "involvedObject": {
+   "kind": "Pod",
+   "name": "web",
+   "namespace": "default"
+  },
+  "source": {
+   "component": "default-scheduler"
+  },
+  "firstTimestamp": "2026-12-20T10:00:00Z",
+  "lastTimestamp": "2026-12-20T10:00:05Z",
+  "count": 1
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Event",
+  "metadata": {
+   "name": "api.2",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "api.2"
+   }
+  },
+  "type": "Warning",
+  "reason": "BackOff",
+  "message": "Back-off restarting failed container",
+  "involvedObject": {
+   "kind": "Pod",
+   "name": "api",
+   "namespace": "default",
+   "fieldPath": "spec.containers{api}"
+  },
+  "source": {
+   "component": "kubelet",
+   "host": "node-1"
+  },
+  "firstTimestamp": "2026-12-20T10:00:00Z",
+  "lastTimestamp": "2026-12-21T09:00:00Z",
+  "count": 42
+ }
+]

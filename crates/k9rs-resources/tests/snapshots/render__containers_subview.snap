@@ -1,0 +1,46 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: "table(d, &objs, &RenderCtx { all_namespaces: false, metrics: Some(&m) })"
+---
+--- default/web [Ok]
+ IDX                    1
+ NAME                   web
+ PF                     
+ IMAGE                  img/web:1
+ READY                  true
+ STATE                  Running
+ RESTARTS               2
+ PROBES(L:R:S)          off:off:off
+ CPU                    150m
+ CPU/RL                 100:200
+ %CPU/R                 150%
+ %CPU/L                 75%
+ MEM                    209715200
+ MEM/RL                 128:256
+ %MEM/R                 156%
+ %MEM/L                 78%
+ GPU/RL                 0:0
+ PORTS                  
+*VALID                  
+ AGE                    26h
+--- default/sidecar [Ok]
+ IDX                    2
+ NAME                   sidecar
+ PF                     
+ IMAGE                  img/sidecar:1
+ READY                  true
+ STATE                  Running
+ RESTARTS               0
+ PROBES(L:R:S)          off:off:off
+ CPU                    
+ CPU/RL                 50:0
+ %CPU/R                 
+ %CPU/L                 
+ MEM                    
+ MEM/RL                 64:0
+ %MEM/R                 
+ %MEM/L                 
+ GPU/RL                 0:0
+ PORTS                  
+*VALID                  
+ AGE                    26h

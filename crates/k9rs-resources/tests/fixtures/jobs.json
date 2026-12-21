@@ -1,0 +1,103 @@
+[
+ {
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+   "name": "done",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "done"
+   }
+  },
+  "spec": {
+   "completions": 1,
+   "template": {
+    "spec": {
+     "containers": [
+      {
+       "name": "c",
+       "image": "img/c:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "succeeded": 1,
+   "startTime": "2026-12-20T10:00:00Z",
+   "completionTime": "2026-12-20T10:02:30Z"
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+   "name": "failing",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "failing"
+   }
+  },
+  "spec": {
+   "completions": 3,
+   "parallelism": 2,
+   "template": {
+    "spec": {
+     "initContainers": [
+      {
+       "name": "i",
+       "image": "img/i:1"
+      }
+     ],
+     "containers": [
+      {
+       "name": "a",
+       "image": "img/a:1"
+      },
+      {
+       "name": "b",
+       "image": "img/b:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "succeeded": 1,
+   "failed": 2,
+   "active": 1,
+   "startTime": "2026-12-20T10:00:00Z"
+  }
+ },
+ {
+  "apiVersion": "batch/v1",
+  "kind": "Job",
+  "metadata": {
+   "name": "parallel",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "parallel"
+   }
+  },
+  "spec": {
+   "parallelism": 4,
+   "template": {
+    "spec": {
+     "containers": [
+      {
+       "name": "c",
+       "image": "img/c:1"
+      }
+     ]
+    }
+   }
+  },
+  "status": {
+   "active": 4,
+   "startTime": "2026-12-20T10:00:00Z"
+  }
+ }
+]

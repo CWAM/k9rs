@@ -1438,8 +1438,12 @@ dependencies = [
 name = "k9rs-resources"
 version = "0.0.1"
 dependencies = [
+ "insta",
  "k9rs-core",
+ "serde",
+ "serde-saphyr 3.1.0",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]

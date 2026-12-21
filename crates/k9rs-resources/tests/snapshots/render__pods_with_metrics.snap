@@ -1,0 +1,104 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: out
+---
+--- default/web-running [Ok]
+ NAME                   web-running
+ PF                     
+ READY                  2/2
+ STATUS                 Running
+ RESTARTS               2
+*LAST RESTART           25h
+ CPU                    75m
+*CPU/RL                 150:200
+ %CPU/R                 50%
+ %CPU/L                 37%
+ MEM                    100663296
+*MEM/RL                 192:256
+ %MEM/R                 50%
+ %MEM/L                 37%
+*GPU/RL                 0:0
+ IP                     10.0.0.5
+ NODE                   node-1
+*SERVICE-ACCOUNT        web
+*NOMINATED NODE         n/a
+*READINESS GATES        <none>
+*QOS                    BU
+*LABELS                 app=web-running
+*VALID                  
+ AGE                    26h
+--- default/web-pending [Warn]
+ NAME                   web-pending
+ PF                     
+ READY                  0/1
+ STATUS                 Pending
+ RESTARTS               0
+*LAST RESTART           
+ CPU                    
+*CPU/RL                 0:0
+ %CPU/R                 
+ %CPU/L                 
+ MEM                    
+*MEM/RL                 0:0
+ %MEM/R                 
+ %MEM/L                 
+*GPU/RL                 0:0
+ IP                     n/a
+ NODE                   n/a
+*SERVICE-ACCOUNT        n/a
+*NOMINATED NODE         n/a
+*READINESS GATES        <none>
+*QOS                    BE
+*LABELS                 app=web-pending
+*VALID                  container ready check failed: 0 of 0
+ AGE                    26h
+--- default/web-creating [Warn]
+ NAME                   web-creating
+ PF                     
+ READY                  0/1
+ STATUS                 ContainerCreating
+ RESTARTS               0
+*LAST RESTART           
+ CPU                    
+*CPU/RL                 0:0
+ %CPU/R                 
+ %CPU/L                 
+ MEM                    
+*MEM/RL                 0:0
+ %MEM/R                 
+ %MEM/L                 
+*GPU/RL                 0:0
+ IP                     n/a
+ NODE                   node-2
+*SERVICE-ACCOUNT        n/a
+*NOMINATED NODE         n/a
+*READINESS GATES        <none>
+*QOS                    BE
+*LABELS                 app=web-creating
+*VALID                  container ready check failed: 0 of 1
+ AGE                    26h
+--- default/api-crashloop [Error]
+ NAME                   api-crashloop
+ PF                     
+ READY                  0/1
+ STATUS                 CrashLoopBackOff
+ RESTARTS               14
+*LAST RESTART           3h
+ CPU                    300m
+*CPU/RL                 250:250
+ %CPU/R                 120%
+ %CPU/L                 120%
+ MEM                    629145600
+*MEM/RL                 512:512
+ %MEM/R                 117%
+ %MEM/L                 117%
+*GPU/RL                 0:0
+ IP                     10.0.0.6
+ NODE                   node-1
+*SERVICE-ACCOUNT        n/a
+*NOMINATED NODE         n/a
+*READINESS GATES        <none>
+*QOS                    GA
+*LABELS                 app=api-crashloop
+*VALID                  container ready check failed: 0 of 1
+ AGE                    26h

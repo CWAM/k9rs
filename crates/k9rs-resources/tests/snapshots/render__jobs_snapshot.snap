@@ -1,0 +1,31 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: "render_kind(&Gvr::jobs(), &jobs, false)"
+---
+--- default/done [Completed]
+ NAME                   done
+ COMPLETIONS            1/1
+ DURATION               2m30s
+*SELECTOR               
+*CONTAINERS             c
+*IMAGES                 img/c:1
+*VALID                  
+ AGE                    26h
+--- default/failing [Error]
+ NAME                   failing
+ COMPLETIONS            1/3
+ DURATION               
+*SELECTOR               
+*CONTAINERS             i,a,(+1)...
+*IMAGES                 img/i:1,img/a:1,(+1)...
+*VALID                  2 pods failed
+ AGE                    26h
+--- default/parallel [Ok]
+ NAME                   parallel
+ COMPLETIONS            0/1 of 4
+ DURATION               
+*SELECTOR               
+*CONTAINERS             c
+*IMAGES                 img/c:1
+*VALID                  
+ AGE                    26h
