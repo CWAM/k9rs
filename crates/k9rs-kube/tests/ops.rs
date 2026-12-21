@@ -1,0 +1,713 @@
+//! Wire-level tests of `k9rs_kube::ops` against the fake API server.
+
+#![allow(clippy::needless_pass_by_value, clippy::match_same_arms)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http::Method;
+use k9rs_core::Gvr;
+use k9rs_kube::ops::{self, ApplyOpts, DeleteOpts, DrainEvent, DrainOpts, OpError, Propagation};
+use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
+use serde_json::{Value, json};
+
+fn status_ok() -> Reply {
+    Reply::ok(json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success"}))
+}
+
+fn obj(kind: &str, extra: Value) -> Value {
+    let mut v = json!({"apiVersion":"v1","kind":kind,"metadata":{"name":"x","namespace":"ns"}});
+    v.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    v
+}
+
+#[tokio::test]
+async fn delete_sends_options_in_body() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| status_ok());
+    let opts = DeleteOpts {
+        propagation: Propagation::Foreground,
+        grace_period: Some(30),
+        force: false,
+    };
+    let out = ops::delete(&client, &Gvr::deployments(), Some("ns"), "web", opts)
+        .await
+        .unwrap();
+    assert_eq!(out.message, "Deleted deployments ns/web");
+    assert!(out.warnings.is_empty());
+    let r = &server.requests()[0];
+    assert_eq!(r.method, Method::DELETE);
+    assert_eq!(r.path, "/apis/apps/v1/namespaces/ns/deployments/web");
+    let body = r.json_body().unwrap();
+    assert_eq!(body["propagationPolicy"], "Foreground");
+    assert_eq!(body["gracePeriodSeconds"], 30);
+}
+
+#[tokio::test]
+async fn force_delete_is_grace_zero_with_warning_and_rejects_negative_grace() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| status_ok());
+    let opts = DeleteOpts {
+        force: true,
+        grace_period: Some(30),
+        ..DeleteOpts::default()
+    };
+    let out = ops::delete(&client, &Gvr::pods(), Some("ns"), "p", opts)
+        .await
+        .unwrap();
+    assert_eq!(out.warnings.len(), 1);
+    let body = server.requests()[0].json_body().unwrap();
+    assert_eq!(body["gracePeriodSeconds"], 0);
+    assert_eq!(body["propagationPolicy"], "Background");
+    let bad = DeleteOpts {
+        grace_period: Some(-1),
+        ..DeleteOpts::default()
+    };
+    assert!(matches!(
+        ops::delete(&client, &Gvr::pods(), Some("ns"), "p", bad).await,
+        Err(OpError::Invalid(_))
+    ));
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn delete_maps_errors() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| Reply::forbidden());
+    let err = ops::delete(
+        &client,
+        &Gvr::pods(),
+        Some("ns"),
+        "p",
+        DeleteOpts::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OpError::Forbidden(_)), "{err}");
+}
+
+#[tokio::test]
+async fn kill_is_grace_zero_delete() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| status_ok());
+    let out = ops::kill(&client, "ns", "p").await.unwrap();
+    assert_eq!(out.message, "Killed pod ns/p");
+    let r = &server.requests()[0];
+    assert_eq!(r.path, "/api/v1/namespaces/ns/pods/p");
+    assert_eq!(r.json_body().unwrap()["gracePeriodSeconds"], 0);
+}
+
+#[tokio::test]
+async fn scale_patches_scale_subresource() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| {
+        Reply::ok(json!({"apiVersion":"autoscaling/v1","kind":"Scale",
+            "metadata":{"name":"web"},"spec":{"replicas":3}}))
+    });
+    let out = ops::scale(&client, &Gvr::statefulsets(), Some("ns"), "web", 3)
+        .await
+        .unwrap();
+    assert_eq!(out.message, "Scaled statefulsets ns/web to 3");
+    let r = &server.requests()[0];
+    assert_eq!(r.method, Method::PATCH);
+    assert_eq!(r.path, "/apis/apps/v1/namespaces/ns/statefulsets/web/scale");
+    assert_eq!(
+        r.content_type.as_deref(),
+        Some("application/merge-patch+json")
+    );
+    assert_eq!(r.json_body().unwrap(), json!({"spec":{"replicas":3}}));
+    assert!(matches!(
+        ops::scale(&client, &Gvr::statefulsets(), Some("ns"), "web", -1).await,
+        Err(OpError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn restart_stamps_template_annotation() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("Deployment", json!({}))));
+    ops::restart(&client, &Gvr::deployments(), Some("ns"), "web")
+        .await
+        .unwrap();
+    let r = &server.requests()[0];
+    assert_eq!(r.method, Method::PATCH);
+    assert_eq!(
+        r.content_type.as_deref(),
+        Some("application/merge-patch+json")
+    );
+    let ts = r.json_body().unwrap()["spec"]["template"]["metadata"]["annotations"]
+        ["kubectl.kubernetes.io/restartedAt"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(ts.parse::<jiff::Timestamp>().is_ok(), "{ts}");
+    assert!(matches!(
+        ops::restart(&client, &Gvr::pods(), Some("ns"), "p").await,
+        Err(OpError::Unsupported(_))
+    ));
+}
+
+#[tokio::test]
+async fn set_image_strategic_patch_and_unknown_container() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| {
+        if req.method == Method::GET {
+            Reply::ok(obj(
+                "Deployment",
+                json!({"spec":{"template":{"spec":{
+                "containers":[{"name":"app","image":"a:1"}],
+                "initContainers":[{"name":"init","image":"i:1"}]}}}}),
+            ))
+        } else {
+            Reply::ok(obj("Deployment", json!({})))
+        }
+    });
+    let gvr = Gvr::deployments();
+    ops::set_image(&client, &gvr, Some("ns"), "web", "init", "i:2")
+        .await
+        .unwrap();
+    let patch = &server.matching(
+        &Method::PATCH,
+        "/apis/apps/v1/namespaces/ns/deployments/web",
+    )[0];
+    assert_eq!(
+        patch.content_type.as_deref(),
+        Some("application/strategic-merge-patch+json")
+    );
+    assert_eq!(
+        patch.json_body().unwrap(),
+        json!({"spec":{"template":{"spec":{"initContainers":[{"name":"init","image":"i:2"}]}}}})
+    );
+    let err = ops::set_image(&client, &gvr, Some("ns"), "web", "nope", "x")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OpError::NotFound(_)));
+    assert_eq!(
+        server
+            .matching(
+                &Method::PATCH,
+                "/apis/apps/v1/namespaces/ns/deployments/web"
+            )
+            .len(),
+        1
+    );
+}
+
+fn deployment_with_rev(rev: &str, image: &str) -> Value {
+    json!({"apiVersion":"apps/v1","kind":"Deployment",
+        "metadata":{"name":"web","namespace":"ns","uid":"dep-uid",
+            "annotations":{"deployment.kubernetes.io/revision":rev}},
+        "spec":{"selector":{"matchLabels":{"app":"web"}},
+            "template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"c","image":image}]}}}})
+}
+
+fn rs(rev: &str, image: &str, uid: &str, replicas: i64) -> Value {
+    json!({"apiVersion":"apps/v1","kind":"ReplicaSet",
+        "metadata":{"name":format!("web-{rev}"),"namespace":"ns",
+            "annotations":{"deployment.kubernetes.io/revision":rev},
+            "ownerReferences":[{"kind":"Deployment","name":"web","uid":uid,"controller":true}]},
+        "spec":{"template":{"metadata":{"labels":{"app":"web","pod-template-hash":format!("h{rev}")}},
+            "spec":{"containers":[{"name":"c","image":image}]}}},
+        "status":{"replicas":replicas}})
+}
+
+#[tokio::test]
+async fn undo_deployment_json_patches_previous_template() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/apis/apps/v1/namespaces/ns/deployments/web") => {
+                Reply::ok(deployment_with_rev("3", "v3"))
+            }
+            ("GET", "/apis/apps/v1/namespaces/ns/replicasets") => Reply::list(
+                vec![
+                    rs("1", "v1", "dep-uid", 0),
+                    rs("3", "v3", "dep-uid", 2),
+                    rs("2", "v2", "dep-uid", 0),
+                    rs("9", "other", "someone-else", 0),
+                ],
+                "1",
+            ),
+            ("PATCH", _) => Reply::ok(deployment_with_rev("4", "v2")),
+            _ => Reply::not_found(),
+        }
+    });
+    let out = ops::undo_deployment(&client, "ns", "web", 0).await.unwrap();
+    assert_eq!(out.message, "Rolled back deployment ns/web to revision 2");
+    let list = &server.matching(&Method::GET, "/apis/apps/v1/namespaces/ns/replicasets")[0];
+    assert_eq!(list.query_param("labelSelector"), Some("app%3Dweb"));
+    let p = &server.matching(
+        &Method::PATCH,
+        "/apis/apps/v1/namespaces/ns/deployments/web",
+    )[0];
+    assert_eq!(
+        p.content_type.as_deref(),
+        Some("application/json-patch+json")
+    );
+    assert_eq!(
+        p.json_body().unwrap(),
+        json!([{"op":"replace","path":"/spec/template","value":{
+            "metadata":{"labels":{"app":"web"}},
+            "spec":{"containers":[{"name":"c","image":"v2"}]}}}])
+    );
+    // explicit revision
+    ops::undo_deployment(&client, "ns", "web", 1).await.unwrap();
+    // unknown revision
+    assert!(matches!(
+        ops::undo_deployment(&client, "ns", "web", 7).await,
+        Err(OpError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn rollback_replicaset_resolves_owner_and_refuses_active() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/apis/apps/v1/namespaces/ns/replicasets/web-1") => {
+                Reply::ok(rs("1", "v1", "dep-uid", 0))
+            }
+            ("GET", "/apis/apps/v1/namespaces/ns/replicasets/web-3") => {
+                Reply::ok(rs("3", "v3", "dep-uid", 2))
+            }
+            ("GET", "/apis/apps/v1/namespaces/ns/deployments/web") => {
+                Reply::ok(deployment_with_rev("3", "v3"))
+            }
+            ("GET", "/apis/apps/v1/namespaces/ns/replicasets") => Reply::list(
+                vec![rs("1", "v1", "dep-uid", 0), rs("3", "v3", "dep-uid", 2)],
+                "1",
+            ),
+            ("PATCH", _) => Reply::ok(deployment_with_rev("4", "v1")),
+            _ => Reply::not_found(),
+        }
+    });
+    ops::rollback_replicaset(&client, "ns", "web-1")
+        .await
+        .unwrap();
+    assert_eq!(
+        server
+            .matching(
+                &Method::PATCH,
+                "/apis/apps/v1/namespaces/ns/deployments/web"
+            )
+            .len(),
+        1
+    );
+    assert!(matches!(
+        ops::rollback_replicaset(&client, "ns", "web-3").await,
+        Err(OpError::Precondition(_))
+    ));
+}
+
+#[tokio::test]
+async fn cronjob_trigger_creates_owned_job() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| {
+        if req.method == Method::GET {
+            Reply::ok(json!({"apiVersion":"batch/v1","kind":"CronJob",
+                "metadata":{"name":"nightly","namespace":"ns","uid":"cj-uid"},
+                "spec":{"schedule":"* * * * *","jobTemplate":{
+                    "metadata":{"labels":{"l":"1"},"annotations":{"a":"b"}},
+                    "spec":{"template":{"spec":{"containers":[{"name":"c","image":"i"}],"restartPolicy":"Never"}}}}}}))
+        } else {
+            Reply::ok(json!({"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"j"}}))
+        }
+    });
+    let out = ops::cronjob_trigger(&client, "ns", "nightly")
+        .await
+        .unwrap();
+    let post = &server.matching(&Method::POST, "/apis/batch/v1/namespaces/ns/jobs")[0];
+    let b = post.json_body().unwrap();
+    let name = b["metadata"]["name"].as_str().unwrap();
+    assert!(
+        name.starts_with("nightly-manual-") && name.len() == "nightly-manual-".len() + 5,
+        "{name}"
+    );
+    assert!(out.message.contains(name));
+    assert_eq!(
+        b["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"],
+        "manual"
+    );
+    assert_eq!(b["metadata"]["annotations"]["a"], "b");
+    assert_eq!(b["metadata"]["labels"]["l"], "1");
+    let owner = &b["metadata"]["ownerReferences"][0];
+    assert_eq!(owner["kind"], "CronJob");
+    assert_eq!(owner["name"], "nightly");
+    assert_eq!(owner["uid"], "cj-uid");
+    assert_eq!(owner["apiVersion"], "batch/v1");
+    assert_eq!(owner["controller"], true);
+    assert_eq!(b["spec"]["template"]["spec"]["restartPolicy"], "Never");
+}
+
+#[tokio::test]
+async fn cronjob_suspend_and_node_cordon_patches() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("CronJob", json!({}))));
+    ops::cronjob_suspend(&client, "ns", "cj", true)
+        .await
+        .unwrap();
+    ops::cordon(&client, "n1").await.unwrap();
+    let out = ops::uncordon(&client, "n1").await.unwrap();
+    assert_eq!(out.message, "Uncordoned node n1");
+    let reqs = server.requests();
+    assert_eq!(reqs[0].path, "/apis/batch/v1/namespaces/ns/cronjobs/cj");
+    assert_eq!(
+        reqs[0].json_body().unwrap(),
+        json!({"spec":{"suspend":true}})
+    );
+    assert_eq!(reqs[1].path, "/api/v1/nodes/n1");
+    assert_eq!(
+        reqs[1].json_body().unwrap(),
+        json!({"spec":{"unschedulable":true}})
+    );
+    assert_eq!(
+        reqs[2].json_body().unwrap(),
+        json!({"spec":{"unschedulable":false}})
+    );
+    assert_eq!(
+        reqs[2].content_type.as_deref(),
+        Some("application/merge-patch+json")
+    );
+}
+
+fn pod(name: &str, extra: Value) -> Value {
+    let mut p = json!({"apiVersion":"v1","kind":"Pod",
+        "metadata":{"name":name,"namespace":"ns","uid":format!("uid-{name}"),
+            "ownerReferences":[{"kind":"ReplicaSet","name":"rs","controller":true}]},
+        "spec":{"nodeName":"n1"},"status":{"phase":"Running"}});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    p
+}
+
+fn drain_opts() -> DrainOpts {
+    DrainOpts {
+        ignore_daemonsets: true,
+        retry_interval: Duration::from_millis(5),
+        timeout: Some(Duration::from_secs(5)),
+        ..DrainOpts::default()
+    }
+}
+
+#[tokio::test]
+async fn drain_retries_429_skips_ds_and_mirror_and_reports_progress() {
+    let (client, handle) = mock_client();
+    let attempts = Arc::new(Mutex::new(0));
+    let a2 = Arc::clone(&attempts);
+    let server = FakeServer::spawn(handle, move |req: &RecordedRequest| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/pods") => Reply::list(
+                vec![
+                    pod("app", json!({})),
+                    pod(
+                        "ds",
+                        json!({"metadata":{"name":"ds","namespace":"ns",
+                        "ownerReferences":[{"kind":"DaemonSet","name":"d","controller":true}]}}),
+                    ),
+                    pod(
+                        "mirror",
+                        json!({"metadata":{"name":"mirror","namespace":"ns",
+                        "annotations":{"kubernetes.io/config.mirror":"abc"}}}),
+                    ),
+                ],
+                "1",
+            ),
+            ("PATCH", "/api/v1/nodes/n1") => {
+                Reply::ok(json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"n1"}}))
+            }
+            ("POST", "/api/v1/namespaces/ns/pods/app/eviction") => {
+                let mut n = a2.lock().unwrap();
+                *n += 1;
+                if *n == 1 {
+                    Reply::status(
+                        429,
+                        "TooManyRequests",
+                        "Cannot evict pod as it would violate the pod's disruption budget.",
+                    )
+                } else {
+                    status_ok()
+                }
+            }
+            ("GET", "/api/v1/namespaces/ns/pods/app") => Reply::not_found(),
+            _ => Reply::not_found(),
+        }
+    });
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let out = ops::drain(&client, "n1", &drain_opts(), Some(&tx))
+        .await
+        .unwrap();
+    assert_eq!(out.message, "Drained node n1: 1 pod(s) evicted, 2 skipped");
+    assert_eq!(*attempts.lock().unwrap(), 2);
+
+    let list = &server.matching(&Method::GET, "/api/v1/pods")[0];
+    assert_eq!(
+        list.query_param("fieldSelector"),
+        Some("spec.nodeName%3Dn1")
+    );
+    // only `app` is ever evicted
+    let evictions: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/eviction"))
+        .collect();
+    assert_eq!(evictions.len(), 2);
+    assert!(
+        evictions
+            .iter()
+            .all(|r| r.path == "/api/v1/namespaces/ns/pods/app/eviction")
+    );
+    assert_eq!(evictions[0].json_body().unwrap()["metadata"]["name"], "app");
+
+    drop(tx);
+    let mut evs = Vec::new();
+    while let Some(e) = rx.recv().await {
+        evs.push(e);
+    }
+    assert_eq!(evs.first(), Some(&DrainEvent::Cordoned));
+    assert!(evs.contains(&DrainEvent::Planned {
+        evict: 1,
+        skipped: 2
+    }));
+    assert!(evs.contains(&DrainEvent::Retrying("ns/app".into())));
+    assert!(evs.contains(&DrainEvent::Evicted("ns/app".into())));
+    assert!(evs.contains(&DrainEvent::Gone("ns/app".into())));
+    assert_eq!(evs.last(), Some(&DrainEvent::Done));
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(e, DrainEvent::Skipped { .. }))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn drain_blocked_changes_nothing() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| match req.path.as_str() {
+        "/api/v1/pods" => Reply::list(
+            vec![pod(
+                "bare",
+                json!({"metadata":{"name":"bare","namespace":"ns"}}),
+            )],
+            "1",
+        ),
+        _ => Reply::not_found(),
+    });
+    let err = ops::drain(&client, "n1", &drain_opts(), None)
+        .await
+        .unwrap_err();
+    match err {
+        OpError::DrainBlocked(v) => assert!(v[0].starts_with("ns/bare")),
+        e => panic!("{e}"),
+    }
+    assert_eq!(server.requests().len(), 1, "only the list call");
+}
+
+#[tokio::test]
+async fn drain_times_out_when_pdb_never_allows() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |req| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/pods") => Reply::list(vec![pod("app", json!({}))], "1"),
+            ("PATCH", _) => {
+                Reply::ok(json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"n1"}}))
+            }
+            _ => Reply::status(429, "TooManyRequests", "pdb"),
+        }
+    });
+    let opts = DrainOpts {
+        timeout: Some(Duration::from_millis(40)),
+        ..drain_opts()
+    };
+    let err = ops::drain(&client, "n1", &opts, None).await.unwrap_err();
+    match err {
+        OpError::DrainIncomplete(v) => assert!(v[0].contains("timed out"), "{v:?}"),
+        e => panic!("{e}"),
+    }
+}
+
+const CM_YAML: &str = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm\n  namespace: ns\n  managedFields: []\ndata:\n  k: v\n";
+
+#[tokio::test]
+async fn apply_yaml_is_server_side_apply() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("ConfigMap", json!({}))));
+    let out = ops::apply_yaml(
+        &client,
+        &Gvr::configmaps(),
+        None,
+        CM_YAML,
+        &ApplyOpts::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.message, "Applied configmaps ns/cm");
+    let r = &server.requests()[0];
+    assert_eq!(r.method, Method::PATCH);
+    assert_eq!(r.path, "/api/v1/namespaces/ns/configmaps/cm");
+    assert_eq!(
+        r.content_type.as_deref(),
+        Some("application/apply-patch+yaml")
+    );
+    assert_eq!(r.query_param("fieldManager"), Some("k9rs"));
+    assert_eq!(r.query_param("force"), None);
+    assert!(
+        r.json_body().unwrap()["metadata"]
+            .get("managedFields")
+            .is_none()
+    );
+
+    let opts = ApplyOpts {
+        field_manager: "me".into(),
+        force_conflicts: true,
+    };
+    let out = ops::apply_yaml(&client, &Gvr::configmaps(), None, CM_YAML, &opts)
+        .await
+        .unwrap();
+    assert_eq!(out.warnings.len(), 1);
+    let r = &server.requests()[1];
+    assert_eq!(r.query_param("fieldManager"), Some("me"));
+    assert_eq!(r.query_param("force"), Some("true"));
+}
+
+#[tokio::test]
+async fn apply_conflict_is_structured() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| {
+        Reply::Json(
+            409,
+            json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",
+            "message":"Apply failed with 2 conflicts","reason":"Conflict","code":409,
+            "details":{"causes":[
+                {"reason":"FieldManagerConflict","message":"conflict with \"kubectl\" using v1: .data.k","field":".data.k"},
+                {"reason":"FieldManagerConflict","message":"conflict with \"helm\" using v1: .data.j","field":".data.j"}]}}),
+        )
+    });
+    let err = ops::apply_yaml(
+        &client,
+        &Gvr::configmaps(),
+        None,
+        CM_YAML,
+        &ApplyOpts::default(),
+    )
+    .await
+    .unwrap_err();
+    match err {
+        OpError::FieldConflicts(c) => {
+            assert_eq!(c.len(), 2);
+            assert_eq!(
+                (c[0].field.as_str(), c[0].manager.as_str()),
+                (".data.k", "kubectl")
+            );
+            assert_eq!(c[1].manager, "helm");
+        }
+        e => panic!("{e}"),
+    }
+}
+
+#[tokio::test]
+async fn stale_resource_version_is_not_a_field_conflict() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| {
+        Reply::status(
+            409,
+            "Conflict",
+            "the object has been modified; please apply your changes to the latest version",
+        )
+    });
+    let err = ops::apply_yaml(
+        &client,
+        &Gvr::configmaps(),
+        None,
+        CM_YAML,
+        &ApplyOpts::default(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OpError::Stale(_)), "{err}");
+}
+
+#[tokio::test]
+async fn apply_rejects_bad_manifests_without_a_request() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::not_found());
+    for bad in [
+        "- a\n- b\n",
+        "kind: ConfigMap\nmetadata:\n  name: x\n",
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {}\n",
+    ] {
+        let r = ops::apply_yaml(
+            &client,
+            &Gvr::configmaps(),
+            None,
+            bad,
+            &ApplyOpts::default(),
+        )
+        .await;
+        assert!(matches!(r, Err(OpError::Invalid(_))), "{bad}");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn edit_apply_sends_only_the_diff_then_removals() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("ConfigMap", json!({}))));
+    let original = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
+        "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5","managedFields":[{}],
+            "labels":{"a":"1","b":"2"}},
+        "data":{"k":"v","keep":"me"},"status":{}}));
+    assert!(original.contains("resourceVersion"));
+    let edited = original
+        .replace("k: v", "k: changed")
+        .replace("    b: '2'\n", "")
+        .replace("    b: \"2\"\n", "")
+        .replace("    b: 2\n", "");
+    let out = ops::edit_apply(
+        &client,
+        &Gvr::configmaps(),
+        Some("ns"),
+        &original,
+        &edited,
+        &ApplyOpts::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.message, "Edited configmaps ns/cm");
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    assert_eq!(
+        reqs[0].content_type.as_deref(),
+        Some("application/apply-patch+yaml")
+    );
+    assert_eq!(
+        reqs[0].json_body().unwrap(),
+        json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5"},"data":{"k":"changed"}})
+    );
+    assert_eq!(
+        reqs[1].content_type.as_deref(),
+        Some("application/merge-patch+json")
+    );
+    assert_eq!(
+        reqs[1].json_body().unwrap(),
+        json!({"metadata":{"labels":{"b":null}}})
+    );
+
+    // no changes → no requests
+    let out = ops::edit_apply(
+        &client,
+        &Gvr::configmaps(),
+        Some("ns"),
+        &original,
+        &original,
+        &ApplyOpts::default(),
+    )
+    .await
+    .unwrap();
+    assert!(out.message.starts_with("No changes"));
+    assert_eq!(server.requests().len(), 2);
+}

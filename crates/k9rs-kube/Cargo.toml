@@ -23,6 +23,8 @@ thiserror.workspace = true
 serde.workspace = true
 glob.workspace = true
 http.workspace = true
+jiff.workspace = true
+serde-saphyr.workspace = true
 
 [dev-dependencies]
 k9rs-testkit.workspace = true

@@ -10,6 +10,7 @@
 //! | [`discovery`] | [`Discovery`]: aggregated discovery, alias resolver, JSON cache, CRD/APIService change watcher |
 //! | [`metrics`] | [`MetricsClient`]: `metrics.k8s.io` polling while subscribed |
 //! | [`rbac`] | [`AccessCache`]: cached `SelfSubjectAccessReview` |
+//! | [`ops`] | Mutating operations: delete, scale, restart, drain, server-side apply, … |
 //! | [`error`] | [`Error`] |
 //!
 //! Design: `docs/adr/0001-watch-driven-data-plane.md`. Raw objects travel as
@@ -21,6 +22,7 @@ pub mod discovery;
 pub mod error;
 pub mod kubeconfig;
 pub mod metrics;
+pub mod ops;
 pub mod rbac;
 pub mod reflector;
 pub mod session;
@@ -33,6 +35,7 @@ pub use metrics::{
     MetricsClient, MetricsConfig, MetricsState, MetricsSubscription, MetricsTarget, NodeMetrics,
     PodMetrics,
 };
+pub use ops::{OpError, OpOutcome};
 pub use rbac::AccessCache;
 pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedSubscription};
 pub use session::{ClusterSession, ConnectOptions, ServerVersion, Subscription};
