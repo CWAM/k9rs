@@ -87,10 +87,8 @@ async fn parses_and_strips_timestamps_and_always_requests_them() {
     let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &fast(false));
     let ev = collect(&mut s, 1).await;
     assert_eq!(lines(&ev), ["hello", "world", "plain"]);
-    let Some(LogEvent::Line { ts, source, .. }) = ev
-        .iter()
-        .filter(|e| matches!(e, LogEvent::Line { .. }))
-        .next()
+    let Some(LogEvent::Line { ts, source, .. }) =
+        ev.iter().find(|e| matches!(e, LogEvent::Line { .. }))
     else {
         panic!("{ev:?}")
     };
