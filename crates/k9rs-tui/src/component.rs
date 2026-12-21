@@ -1,6 +1,6 @@
 //! The [`Component`] trait.
 
-use k9rs_core::Action;
+use k9rs_core::{Action, ObjectKey};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
@@ -23,6 +23,20 @@ impl KeyHint {
             desc: desc.into(),
         }
     }
+}
+
+/// What a view has selected: the cursor row, marked rows and the row's cells.
+/// Returned by [`Component::selection`] so the application can run actions on it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Selection {
+    /// The row under the cursor.
+    pub key: Option<ObjectKey>,
+    /// Marked rows that are visible, in display order.
+    pub marked: Vec<ObjectKey>,
+    /// `(column name, displayed text)` of the cursor row, every column.
+    pub columns: Vec<(String, String)>,
+    /// The active filter text.
+    pub filter: String,
 }
 
 /// A piece of UI with its own state.
@@ -55,5 +69,10 @@ pub trait Component {
     /// Footer key hints for this component.
     fn hints(&self) -> Vec<KeyHint> {
         Vec::new()
+    }
+
+    /// The selection of a table-like view; `None` for views without rows.
+    fn selection(&self) -> Option<Selection> {
+        None
     }
 }

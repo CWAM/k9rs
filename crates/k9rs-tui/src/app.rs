@@ -19,8 +19,38 @@ pub const TICK_RATE: Duration = Duration::from_secs(1);
 /// Upper bound on redraws per second is `1 / RENDER_INTERVAL`.
 pub const RENDER_INTERVAL: Duration = Duration::from_millis(33);
 
+type SuspendJob = Box<dyn FnOnce() + Send>;
+
+/// Hands blocking work that needs the real terminal (an editor, a shell, a
+/// plugin) to the event loop. See [`App::suspender`].
+#[derive(Clone)]
+pub struct Suspender {
+    tx: UnboundedSender<SuspendJob>,
+}
+
+impl Suspender {
+    /// Run `f` with the terminal restored to cooked mode on the main screen and
+    /// terminal input paused, then re-enter the TUI and redraw everything
+    /// (also after a resize that happened meanwhile, k9s #4425). `None` if the
+    /// event loop is gone.
+    pub async fn run<R: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> Option<R> {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        let job: SuspendJob = Box::new(move || {
+            // The receiver only disappears if the caller was cancelled.
+            let _ = done.send(f());
+        });
+        self.tx.send(job).ok()?;
+        wait.await.ok()
+    }
+}
+
 /// Owns the root component and drives the loop.
 pub struct App {
+    suspend_tx: UnboundedSender<SuspendJob>,
+    suspend_rx: UnboundedReceiver<SuspendJob>,
     root: Box<dyn Component>,
     tx: UnboundedSender<Action>,
     rx: UnboundedReceiver<Action>,
@@ -33,7 +63,10 @@ impl App {
     /// Create an app around a root component. The first frame is always drawn.
     pub fn new(root: Box<dyn Component>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (suspend_tx, suspend_rx) = mpsc::unbounded_channel();
         Self {
+            suspend_tx,
+            suspend_rx,
             root,
             tx,
             rx,
@@ -75,6 +108,13 @@ impl App {
                 // The receiver lives in `self`, so this cannot fail.
                 let _ = self.tx.send(follow_up);
             }
+        }
+    }
+
+    /// A handle for running terminal-owning child processes (see [`Suspender`]).
+    pub fn suspender(&self) -> Suspender {
+        Suspender {
+            tx: self.suspend_tx.clone(),
         }
     }
 
@@ -136,6 +176,20 @@ impl App {
                     None => break,
                 },
                 Some(a) = self.rx.recv() => self.update(&a),
+                Some(job) = self.suspend_rx.recv() => {
+                    // Stop reading the terminal before the child needs it.
+                    drop(events);
+                    let _ = crate::terminal::restore();
+                    // A panic in the job must not take the loop down.
+                    let _ = tokio::task::spawn_blocking(job).await;
+                    crate::terminal::enter(self.mouse)?;
+                    events = EventStream::new();
+                    terminal.clear().map_err(io::Error::from)?;
+                    if let Ok((w, h)) = crossterm::terminal::size() {
+                        self.update(&Action::Resize(w, h));
+                    }
+                    self.dirty = true;
+                }
                 _ = tick.tick() => self.update(&Action::Tick),
                 _ = render.tick() => self.render(terminal)?,
             }

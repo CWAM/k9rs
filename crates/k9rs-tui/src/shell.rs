@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::chrome::{Flash, FlashLevel, Header, draw_crumbs, draw_footer};
-use crate::component::{Component, KeyHint};
+use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 use crate::keymap::{Keymap, Lookup, ids};
 use crate::prompt::{Prompt, PromptMode};
@@ -30,6 +30,7 @@ pub struct Shell {
     theme: Theme,
     keymap: Arc<Keymap>,
     filter_active: bool,
+    extra_hints: Vec<KeyHint>,
 }
 
 impl Shell {
@@ -43,7 +44,13 @@ impl Shell {
             theme,
             keymap,
             filter_active: false,
+            extra_hints: Vec::new(),
         }
+    }
+
+    /// Footer hints appended after the top view's own (action keys, plugin keys).
+    pub fn set_extra_hints(&mut self, hints: Vec<KeyHint>) {
+        self.extra_hints = hints;
     }
 
     /// Push a view on top of the stack (a fresh view clears the filter state).
@@ -176,6 +183,7 @@ impl Component for Shell {
             self.flash.draw(frame, status, &self.theme);
         }
         let mut hints = self.stack.hints();
+        hints.extend(self.extra_hints.iter().cloned());
         hints.extend([
             KeyHint::new(first_key(&self.keymap, ids::COMMAND), "cmd"),
             KeyHint::new(first_key(&self.keymap, ids::FILTER), "filter"),
@@ -199,6 +207,10 @@ impl Component for Shell {
 
     fn title(&self) -> String {
         self.stack.title()
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        self.stack.selection()
     }
 }
 
