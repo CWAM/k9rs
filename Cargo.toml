@@ -41,6 +41,7 @@ serde-saphyr = "3.1"
 schemars = "1.2"
 regex = "1.13"
 nucleo-matcher = "0.3"
+indexmap = "2"
 jiff = "1"
 compact_str = { version = "0.9", features = ["serde"] }
 unicode-width = "0.2"
@@ -57,6 +58,7 @@ tracing-appender = "0.2"
 
 # testing
 insta = "1"
+proptest = "1"
 tower-test = "0.4"
 http = "1"
 
