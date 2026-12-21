@@ -1,7 +1,7 @@
-# ADR-0005: Read k9s config formats, own state separately
+# ADR-0005: First-run import of k9s config and kubeconfig discovery
 
-- Status: Proposed
-- Date: 2026-12-20
+- Status: Accepted (2026-12-21)
+- Date: 2026-12-20, revised 2026-12-21
 
 ## Context
 
@@ -10,29 +10,65 @@ k9s users have invested in `config.yaml`, per-context config, `aliases.yaml`, `h
 `internal/config/json/schemas/`. k9s also writes runtime state (the active namespace and view) into the same
 config files (#1195), and it only logs validation errors.
 
+Maintainer direction (2026-12-21): on first run, k9rs should search for existing k9s config and kubeconfig
+files and copy the relevant data into its own config.
+
 ## Decision
 
-- **Read** k9s files from `$K9S_CONFIG_DIR`, or from the same platform paths k9s resolves through `adrg/xdg`
-  (`$XDG_CONFIG_HOME/k9s` when set; otherwise `~/.config/k9s` on Linux, `~/Library/Application Support/k9s` on macOS,
-  `%LOCALAPPDATA%\k9s` on Windows), as the lowest-priority layer. A unit test pins this lookup order per OS.
-- **k9rs's own config** lives in `$XDG_CONFIG_HOME/k9rs/` and overrides k9s values. It uses the same file names and
-  schemas, plus k9rs-only keys under a `k9rs:` section. `k9rs config import` copies k9s files in once.
+### First run: discover, preview, import
+
+When no k9rs config exists (or on `k9rs config import`), k9rs scans for:
+
+| Source | Where it looks |
+|---|---|
+| k9s config | `$K9S_CONFIG_DIR`, then the paths k9s resolves through `adrg/xdg`: `$XDG_CONFIG_HOME/k9s` when set, otherwise `~/.config/k9s` (Linux), `~/Library/Application Support/k9s` (macOS) or `%LOCALAPPDATA%\k9s` (Windows). Also the legacy `~/.k9s` from older k9s releases |
+| k9s state | Per-context dirs under the k9s data dir (`clusters/<cluster>/<context>/config.yaml`): favourite namespaces, last view |
+| kubeconfigs | Every path in `$KUBECONFIG`, `~/.kube/config`, and `*.yaml`, `*.yml` and `config*` files directly in `~/.kube/` that parse as `kind: Config` |
+
+The scan results are shown on a one-screen **import preview** listing what was found, with checkboxes. Nothing is
+written until the user confirms. Headless use: `k9rs config import --yes` or `--no-import`.
+
+### What gets copied, and what doesn't
+
+- **Copied** into `$XDG_CONFIG_HOME/k9rs/` (macOS: `~/Library/Application Support/k9rs`):
+  - settings from k9s `config.yaml`, mapped to k9rs keys
+  - skins, aliases, hotkeys, `views.yaml`, `plugins.yaml` and `jumps.yaml`
+  - per-context preferences
+- **Referenced, not copied: kubeconfigs.** k9rs records the discovered kubeconfig paths in its own config
+  (`kubeconfigs: [~/.kube/config, ~/.kube/*.yaml]`) and loads them live. It never stores a copy of the
+  credentials, for three reasons:
+  - Tokens and certificates rotate, and cloud CLIs (`aws`, `gcloud`, `az`) rewrite kubeconfigs, so a copy goes stale.
+  - A second copy of cluster credentials is a second thing to leak.
+  - `kubectl` and k9rs must agree on what a context is.
+  Context names, the current-context choice, and per-context k9rs settings are what k9rs keeps.
+- An `import.lock` records each source path, its content hash and the k9s version.
+  `k9rs config import --update` shows a diff of what changed in k9s since the last import and lets the user apply it.
+
+### After import
+
+- k9rs **never writes to k9s files or kubeconfigs**. Switching context inside k9rs doesn't change kubectl's
+  `current-context` unless the user enables it (`sync_kubectl_context: true`).
 - **State is not config:** active namespace and view, history, pinned contexts and saved forwards go in
-  `$XDG_STATE_HOME/k9rs/state.yaml`. k9rs never writes to k9s files.
+  `$XDG_STATE_HOME/k9rs/state.yaml`.
 - **Validation:** serde types generate JSON Schemas (`schemars`), committed to `schema/` for editor
   autocompletion. Errors appear in the UI with file, line and column (`miette`). An invalid file is skipped
-  with a visible warning. An invalid file never causes a panic (#4321, #4319).
-- **Exact semantics:** `views.yaml` keys match the full GVR exactly, not by prefix (#4465).
-  Plugin shortcuts that clash with built-in keys are reported (#4234).
-- **Compatibility tests:** run the loaders against k9s's own `testdata/` and the bundled skins and plugins,
+  with a visible warning and never causes a panic (#4321, #4319). An import that fails for one file still imports the rest.
+- **Exact semantics** carried over from k9s formats: `views.yaml` keys match the full GVR exactly, not by
+  prefix (#4465). Plugin shortcuts that clash with built-in keys are reported (#4234).
+- **Compatibility tests:** run the importer against k9s's own `testdata/` and the bundled skins and plugins,
   pinned to a k9s version per k9rs release.
+- The 44 k9s skins can be bundled as built-in themes. They are Apache-2.0, so they live in
+  `third_party/k9s-skins/` with k9s's `LICENSE` beside them ([ADR-0009](0009-license.md)).
 
 ## Consequences
 
-- Moving from k9s takes no effort, and both tools can be used side by side.
-- k9rs carries some k9s format quirks forever. New capabilities go in k9rs-only keys.
+- Moving from k9s is one confirmation screen. k9rs is then independent, so later k9s upgrades can't break it.
+- The two configs can drift apart. `import --update` makes re-syncing an explicit choice.
+- The importer must understand every k9s format version still in use. The pinned compatibility tests cover this.
 
 ## Alternatives considered
 
-- **A new config format only (TOML):** cleaner, but it throws away users' investment and the plugin ecosystem.
-- **Write to k9s files:** risks corrupting the config of a tool the user still runs.
+- **Read k9s files live on every start** (the earlier draft of this ADR): no copy, but every k9s format change
+  becomes a k9rs bug, and k9rs-only settings have no clean home.
+- **Copy kubeconfig contents:** rejected for the staleness and secret-duplication reasons above.
+- **A new config format only (TOML), no import:** cleaner, but it throws away users' investment and the plugin ecosystem.
