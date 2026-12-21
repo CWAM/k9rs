@@ -1308,7 +1308,6 @@ dependencies = [
  "clap",
  "color-eyre",
  "k9rs-config",
- "k9rs-core",
  "k9rs-tui",
  "tokio",
  "tracing",
@@ -1321,7 +1320,6 @@ name = "k9rs-config"
 version = "0.0.1"
 dependencies = [
  "etcetera",
- "k9rs-core",
  "miette",
  "schemars",
  "serde",
@@ -1334,7 +1332,6 @@ name = "k9rs-core"
 version = "0.0.1"
 dependencies = [
  "jiff 1.1.1",
- "serde",
  "serde_json",
  "thiserror",
 ]
@@ -1343,7 +1340,6 @@ dependencies = [
 name = "k9rs-filter"
 version = "0.0.1"
 dependencies = [
- "k9rs-core",
  "nucleo-matcher",
  "regex",
 ]
@@ -1369,7 +1365,6 @@ name = "k9rs-plugin"
 version = "0.0.1"
 dependencies = [
  "k9rs-config",
- "k9rs-core",
 ]
 
 [[package]]
@@ -1377,7 +1372,6 @@ name = "k9rs-resources"
 version = "0.0.1"
 dependencies = [
  "k9rs-core",
- "serde",
  "serde_json",
 ]
 
@@ -1402,7 +1396,6 @@ dependencies = [
  "crossterm",
  "futures",
  "k9rs-core",
- "k9rs-filter",
  "k9rs-testkit",
  "ratatui",
  "tokio",

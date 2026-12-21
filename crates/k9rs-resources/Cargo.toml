@@ -13,5 +13,4 @@ workspace = true
 
 [dependencies]
 k9rs-core.workspace = true
-serde.workspace = true
 serde_json.workspace = true

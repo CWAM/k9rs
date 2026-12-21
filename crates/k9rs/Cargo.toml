@@ -16,7 +16,6 @@ name = "k9rs"
 path = "src/main.rs"
 
 [dependencies]
-k9rs-core.workspace = true
 k9rs-config.workspace = true
 k9rs-tui.workspace = true
 clap.workspace = true

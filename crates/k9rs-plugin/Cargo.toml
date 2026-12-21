@@ -12,5 +12,4 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-k9rs-core.workspace = true
 k9rs-config.workspace = true

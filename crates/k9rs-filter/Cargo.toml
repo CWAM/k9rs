@@ -12,6 +12,5 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
-k9rs-core.workspace = true
 regex.workspace = true
 nucleo-matcher.workspace = true

@@ -24,3 +24,7 @@ thiserror.workspace = true
 [dev-dependencies]
 k9rs-testkit.workspace = true
 http.workspace = true
+
+# kube needs a k8s-openapi version feature selected by some crate in the build.
+[package.metadata.cargo-machete]
+ignored = ["k8s-openapi"]

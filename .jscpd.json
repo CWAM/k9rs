@@ -1,0 +1,14 @@
+{
+  "path": ["crates"],
+  "format": ["rust"],
+  "minTokens": 70,
+  "minLines": 8,
+  "ignore": [
+    "**/tests/**",
+    "**/snapshots/**",
+    "**/*.snap",
+    "**/target/**"
+  ],
+  "reporters": ["console"],
+  "gitignore": true
+}
