@@ -19,10 +19,10 @@ kube.workspace = true
 k8s-openapi.workspace = true
 tower-test.workspace = true
 http.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
-serde_json.workspace = true
 
 [package.metadata.cargo-machete]
 ignored = ["k8s-openapi"]

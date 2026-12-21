@@ -20,10 +20,14 @@ futures.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+glob.workspace = true
+http.workspace = true
 
 [dev-dependencies]
 k9rs-testkit.workspace = true
-http.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 # kube needs a k8s-openapi version feature selected by some crate in the build.
 [package.metadata.cargo-machete]
