@@ -2,6 +2,8 @@
 //! and a server-rendered `Table` (printer columns, used for resources without a
 //! descriptor).
 
+use std::fmt::Write as _;
+
 use k9rs_core::Gvr;
 use kube::Client;
 use serde_json::Value;
@@ -32,7 +34,8 @@ pub fn encode_query(s: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            // Writing to a String cannot fail.
+            let _ = write!(out, "%{b:02X}");
         }
     }
     out

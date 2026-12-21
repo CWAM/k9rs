@@ -1,0 +1,706 @@
+//! Logs in the app: option mapping, the `LogEvent` → [`LogView`] adapter and the
+//! streaming task.
+//!
+//! * `l` / `p` on a pod open its logs (all containers when there is more than
+//!   one and no default container is annotated; the source is shown as a
+//!   prefix), on a container row that container, on a workload
+//!   (deployment, statefulset, daemonset, replicaset, job) every pod its
+//!   selector matches.
+//! * The time-window keys of the log view (`0`..`6`, k9s `internal/view/log.go`)
+//!   restart the stream with a new [`Window`].
+//! * Lines are batched: the task collects events and flushes them into the view
+//!   every [`FLUSH`], then asks for one redraw.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use k9rs_config::k9s::settings::Logger;
+use k9rs_core::Action;
+use k9rs_kube::{
+    LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget,
+};
+use k9rs_tui::input::MouseInput;
+use k9rs_tui::{Component, KeyHint, LogLine, LogStatus, LogView, LogViewConfig, Theme};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::task::JoinHandle;
+
+use crate::drill::selector_string;
+
+/// How often buffered log lines are pushed into the view (about one frame).
+pub const FLUSH: Duration = Duration::from_millis(50);
+/// Bytes of a "head" read (k9s `maxBytes`).
+pub const HEAD_BYTES: i64 = 5000;
+/// The annotation naming a pod's default container (kubectl uses it too).
+pub const DEFAULT_CONTAINER: &str = "kubectl.kubernetes.io/default-container";
+
+/// Which part of the logs to read; the `0`..`6` keys of the log view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Window {
+    /// `0`: the last `logger.tail` lines, then follow.
+    Tail,
+    /// `1`: the first bytes of the log, no follow.
+    Head,
+    /// `2`..`6`: everything of the last N seconds, then follow.
+    Last(i64),
+}
+
+impl Window {
+    /// The window a digit key selects.
+    pub fn from_key(c: char) -> Option<Self> {
+        Some(match c {
+            '0' => Self::Tail,
+            '1' => Self::Head,
+            '2' => Self::Last(60),
+            '3' => Self::Last(5 * 60),
+            '4' => Self::Last(15 * 60),
+            '5' => Self::Last(30 * 60),
+            '6' => Self::Last(60 * 60),
+            _ => return None,
+        })
+    }
+
+    /// Short label for the status line.
+    pub fn label(self) -> String {
+        match self {
+            Self::Tail => "tail".into(),
+            Self::Head => "head".into(),
+            Self::Last(s) if s >= 3600 => format!("{}h", s / 3600),
+            Self::Last(s) => format!("{}m", s / 60),
+        }
+    }
+
+    /// The window `logger.sinceSeconds` asks for at open time (`<= 0`: tail).
+    pub fn from_config(l: &Logger) -> Self {
+        if l.since_seconds > 0 {
+            Self::Last(l.since_seconds)
+        } else {
+            Self::Tail
+        }
+    }
+}
+
+/// Stream options for `window` under the user's `logger:` settings.
+///
+/// Deviation from k9s: with a time window the tail limit is dropped, so "last
+/// 5m" shows the whole five minutes rather than at most `tail` lines of it.
+pub fn options(logger: &Logger, previous: bool, window: Window) -> LogOptions {
+    let tail = (logger.tail >= 0).then_some(logger.tail);
+    let mut o = LogOptions {
+        // A previous container's log is finite; there is nothing to follow.
+        follow: !previous,
+        previous,
+        ..LogOptions::default()
+    };
+    match window {
+        Window::Tail => o.tail_lines = tail,
+        Window::Head => {
+            o.follow = false;
+            o.tail_lines = None;
+            o.limit_bytes = Some(HEAD_BYTES);
+        }
+        Window::Last(s) => {
+            o.tail_lines = None;
+            o.since_seconds = Some(s);
+        }
+    }
+    o
+}
+
+/// View settings from the `logger:` section.
+pub fn view_config(
+    logger: &Logger,
+    title: &str,
+    namespace: &str,
+    pod: &str,
+    show_source: bool,
+) -> LogViewConfig {
+    LogViewConfig {
+        title: title.to_owned(),
+        namespace: namespace.to_owned(),
+        pod: pod.to_owned(),
+        buffer: usize::try_from(logger.buffer).unwrap_or(0).max(1),
+        show_time: logger.show_time,
+        wrap: logger.text_wrap,
+        follow: !logger.disable_autoscroll,
+        show_source,
+        ..LogViewConfig::default()
+    }
+}
+
+// ------------------------------------------------------------------ targets
+
+/// What to stream and how to present it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRequest {
+    /// View title, e.g. `default/web-1`.
+    pub title: String,
+    /// Namespace (saved file names).
+    pub namespace: String,
+    /// Pod or workload name (saved file names).
+    pub name: String,
+    /// Streams to merge.
+    pub targets: Vec<LogTarget>,
+    /// Previous container instance (`p`).
+    pub previous: bool,
+    /// Several pods: prefix lines with the pod name.
+    pub with_pod: bool,
+    /// Several sources: show the prefix from the start.
+    pub show_source: bool,
+}
+
+fn str_at<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
+    v.pointer(p).and_then(Value::as_str)
+}
+
+fn container_count(pod: &Value) -> usize {
+    ["initContainers", "containers", "ephemeralContainers"]
+        .iter()
+        .filter_map(|k| pod.pointer(&format!("/spec/{k}")).and_then(Value::as_array))
+        .map(Vec::len)
+        .sum()
+}
+
+/// The log target of one pod (k9s `podLogOptions`): the named container, else the
+/// annotated default, else the only container, else all of them.
+pub fn pod_request(pod: &Value, container: Option<&str>, previous: bool) -> Option<LogRequest> {
+    let ns = str_at(pod, "/metadata/namespace")?.to_owned();
+    let name = str_at(pod, "/metadata/name")?.to_owned();
+    let default = str_at(
+        pod,
+        &format!(
+            "/metadata/annotations/{}",
+            DEFAULT_CONTAINER.replace('/', "~1")
+        ),
+    );
+    let mut target = LogTarget::pod(&ns, &name);
+    let mut multi = false;
+    let title;
+    if let Some(c) = container {
+        target.container = Some(c.to_owned());
+        title = format!("{ns}/{name}:{c}");
+    } else if let Some(c) = default {
+        target.container = Some(c.to_owned());
+        title = format!("{ns}/{name}:{c}");
+    } else if container_count(pod) > 1 {
+        target.all_containers = true;
+        multi = true;
+        title = format!("{ns}/{name}");
+    } else {
+        title = format!("{ns}/{name}");
+    }
+    Some(LogRequest {
+        title,
+        namespace: ns,
+        name,
+        targets: vec![target],
+        previous,
+        with_pod: false,
+        show_source: multi,
+    })
+}
+
+/// The label selector of a workload whose logs mean "all its pods".
+pub fn workload_selector(gvr: &k9rs_core::Gvr, obj: &Value) -> Option<String> {
+    let ok = matches!(
+        (gvr.group.as_str(), gvr.resource.as_str()),
+        (
+            "apps",
+            "deployments" | "statefulsets" | "daemonsets" | "replicasets"
+        ) | ("batch", "jobs")
+    );
+    ok.then(|| selector_string(obj.pointer("/spec/selector")?))
+        .flatten()
+}
+
+/// The request for a workload's pods (names found by the caller).
+pub fn workload_request(workload: &Value, pods: &[String], previous: bool) -> Option<LogRequest> {
+    let ns = str_at(workload, "/metadata/namespace")?.to_owned();
+    let name = str_at(workload, "/metadata/name")?.to_owned();
+    let targets = pods
+        .iter()
+        .map(|p| {
+            let mut t = LogTarget::pod(&ns, p);
+            t.all_containers = true;
+            t
+        })
+        .collect();
+    Some(LogRequest {
+        title: format!("{ns}/{name}"),
+        namespace: ns,
+        name,
+        targets,
+        previous,
+        with_pod: true,
+        show_source: true,
+    })
+}
+
+// ------------------------------------------------------------------ adapter
+
+/// Turns [`LogEvent`]s into view input; pure, so it is easy to test.
+#[derive(Debug, Default)]
+pub struct LogAdapter {
+    with_pod: bool,
+    states: BTreeMap<(String, String), LogConn>,
+    lines: Vec<LogLine>,
+    errors: Vec<String>,
+    status_changed: bool,
+}
+
+/// What [`LogAdapter::take`] hands to the view.
+#[derive(Debug, Default, PartialEq)]
+pub struct Batch {
+    /// New lines, oldest first.
+    pub lines: Vec<LogLine>,
+    /// The overall status, if it changed.
+    pub status: Option<LogStatus>,
+    /// Problems worth a flash message.
+    pub errors: Vec<String>,
+}
+
+fn label(source: &LogSource, with_pod: bool) -> String {
+    match (source.container.is_empty(), with_pod) {
+        (true, _) => source.pod.clone(),
+        (false, true) => format!("{}/{}", source.pod, source.container),
+        (false, false) => source.container.clone(),
+    }
+}
+
+impl LogAdapter {
+    /// An adapter; `with_pod` prefixes lines with the pod name.
+    pub fn new(with_pod: bool) -> Self {
+        Self {
+            with_pod,
+            ..Self::default()
+        }
+    }
+
+    /// Absorb one event.
+    pub fn event(&mut self, ev: LogEvent) {
+        match ev {
+            LogEvent::Line { source, ts, text } => {
+                self.lines.push(LogLine {
+                    source: label(&source, self.with_pod),
+                    ts,
+                    text,
+                });
+            }
+            LogEvent::Status { source, state } => {
+                self.states.insert((source.pod, source.container), state);
+                self.status_changed = true;
+            }
+            LogEvent::Error(e) => self.errors.push(e),
+        }
+    }
+
+    /// The overall status: live while any source is, ended when all are.
+    pub fn status(&self) -> LogStatus {
+        let mut attempt = None;
+        let mut ended = Vec::new();
+        for s in self.states.values() {
+            match s {
+                LogConn::Live => return LogStatus::Live,
+                LogConn::Reconnecting { attempt: a } => {
+                    attempt = Some(attempt.map_or(*a, |b: u32| b.max(*a)));
+                }
+                LogConn::Ended { reason } => ended.push(reason.clone()),
+                LogConn::Connecting => {}
+            }
+        }
+        if let Some(attempt) = attempt {
+            return LogStatus::Reconnecting { attempt };
+        }
+        if !ended.is_empty() && ended.len() == self.states.len() {
+            let reason = ended
+                .iter()
+                .find(|r| matches!(r, LogEnd::Failed(_)))
+                .unwrap_or(&ended[0]);
+            return LogStatus::Ended {
+                reason: reason.to_string(),
+            };
+        }
+        LogStatus::Connecting
+    }
+
+    /// Hand over everything collected since the last call.
+    pub fn take(&mut self) -> Batch {
+        Batch {
+            lines: std::mem::take(&mut self.lines),
+            status: std::mem::take(&mut self.status_changed).then(|| self.status()),
+            errors: std::mem::take(&mut self.errors),
+        }
+    }
+}
+
+// --------------------------------------------------------------- shared view
+
+/// A [`LogView`] the streaming task writes into while the shell draws it.
+#[derive(Clone)]
+pub struct SharedLog(Arc<Mutex<LogView>>);
+
+impl fmt::Debug for SharedLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SharedLog")
+    }
+}
+
+impl SharedLog {
+    /// Wrap a view.
+    pub fn new(view: LogView) -> Self {
+        Self(Arc::new(Mutex::new(view)))
+    }
+
+    /// Lock the view.
+    pub fn lock(&self) -> MutexGuard<'_, LogView> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Apply one batch.
+    pub fn apply(&self, batch: Batch) {
+        let mut v = self.lock();
+        v.push_many(batch.lines);
+        if let Some(s) = batch.status {
+            v.set_status(s);
+        }
+    }
+}
+
+/// The shell-side handle of a [`SharedLog`].
+pub struct SharedLogView(pub SharedLog);
+
+impl Component for SharedLogView {
+    fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        self.0.lock().handle_action(action)
+    }
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.0.lock().draw(frame, area);
+    }
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        self.0.lock().handle_mouse(event)
+    }
+    fn title(&self) -> String {
+        self.0.lock().title()
+    }
+    fn hints(&self) -> Vec<KeyHint> {
+        let mut h = self.0.lock().hints();
+        h.push(KeyHint::new("0-6", "tail/head/1m/5m/15m/30m/1h"));
+        h
+    }
+}
+
+/// An open log stream: the view, what it shows and the task feeding it.
+/// Dropping it stops the stream.
+pub struct LogSession {
+    /// The view.
+    pub view: SharedLog,
+    /// What is streamed.
+    pub request: LogRequest,
+    task: Option<JoinHandle<()>>,
+}
+
+impl LogSession {
+    /// Build the view for `request` and start streaming. Needs a Tokio runtime.
+    pub fn start(
+        client: &kube::Client,
+        request: LogRequest,
+        logger: &Logger,
+        window: Window,
+        theme: &Theme,
+        actions: UnboundedSender<Action>,
+    ) -> (Self, SharedLog) {
+        let cfg = view_config(
+            logger,
+            &request.title,
+            &request.namespace,
+            &request.name,
+            request.show_source,
+        );
+        let mut view = LogView::new(cfg).with_theme(theme.clone());
+        view.set_window_label(if request.previous {
+            format!("previous, {}", window.label())
+        } else {
+            window.label()
+        });
+        let shared = SharedLog::new(view);
+        let mut s = Self {
+            view: shared.clone(),
+            request,
+            task: None,
+        };
+        s.stream(client, logger, window, actions);
+        (s, shared)
+    }
+
+    fn stream(
+        &mut self,
+        client: &kube::Client,
+        logger: &Logger,
+        window: Window,
+        actions: UnboundedSender<Action>,
+    ) {
+        let opts = options(logger, self.request.previous, window);
+        let stream = LogStreamer::spawn(client, self.request.targets.clone(), &opts);
+        self.task = Some(tokio::spawn(pump(
+            stream,
+            self.view.clone(),
+            self.request.with_pod,
+            actions,
+        )));
+    }
+
+    /// Stop the stream, clear the view and read again with `window`.
+    pub fn restart(
+        &mut self,
+        client: &kube::Client,
+        logger: &Logger,
+        window: Window,
+        actions: UnboundedSender<Action>,
+    ) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+        {
+            let mut v = self.view.lock();
+            v.clear();
+            v.set_status(LogStatus::Connecting);
+            v.set_window_label(if self.request.previous {
+                format!("previous, {}", window.label())
+            } else {
+                window.label()
+            });
+        }
+        self.stream(client, logger, window, actions.clone());
+        let _ = actions.send(Action::Render);
+    }
+}
+
+impl Drop for LogSession {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
+}
+
+/// Move events from `stream` into `view`, one batch per [`FLUSH`].
+async fn pump(
+    mut stream: LogStream,
+    view: SharedLog,
+    with_pod: bool,
+    actions: UnboundedSender<Action>,
+) {
+    let mut adapter = LogAdapter::new(with_pod);
+    let mut tick = tokio::time::interval(FLUSH);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut open = true;
+    while open {
+        tokio::select! {
+            ev = stream.rx.recv() => match ev {
+                Some(ev) => adapter.event(ev),
+                None => open = false,
+            },
+            _ = tick.tick() => flush(&mut adapter, &view, &actions),
+        }
+    }
+    flush(&mut adapter, &view, &actions);
+}
+
+fn flush(adapter: &mut LogAdapter, view: &SharedLog, actions: &UnboundedSender<Action>) {
+    let batch = adapter.take();
+    if batch == Batch::default() {
+        return;
+    }
+    let errors = batch.errors.clone();
+    view.apply(batch);
+    for e in errors {
+        let _ = actions.send(Action::Error(e));
+    }
+    let _ = actions.send(Action::Render);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn logger() -> Logger {
+        Logger::default()
+    }
+
+    fn src(pod: &str, c: &str) -> LogSource {
+        LogSource {
+            pod: pod.into(),
+            container: c.into(),
+        }
+    }
+
+    #[test]
+    fn window_keys_follow_k9s() {
+        let w: Vec<_> = "0123456".chars().filter_map(Window::from_key).collect();
+        assert_eq!(
+            w,
+            [
+                Window::Tail,
+                Window::Head,
+                Window::Last(60),
+                Window::Last(300),
+                Window::Last(900),
+                Window::Last(1800),
+                Window::Last(3600)
+            ]
+        );
+        assert_eq!(Window::from_key('7'), None);
+        let labels: Vec<_> = w.iter().map(|w| w.label()).collect();
+        assert_eq!(labels, ["tail", "head", "1m", "5m", "15m", "30m", "1h"]);
+    }
+
+    #[test]
+    fn options_map_the_logger_config() {
+        let mut l = logger();
+        l.tail = 250;
+        let o = options(&l, false, Window::Tail);
+        assert!(o.follow && !o.previous);
+        assert_eq!(o.tail_lines, Some(250));
+        assert_eq!(o.since_seconds, None);
+
+        let o = options(&l, true, Window::Tail);
+        assert!(o.previous && !o.follow);
+
+        let o = options(&l, false, Window::Last(300));
+        assert_eq!((o.tail_lines, o.since_seconds), (None, Some(300)));
+
+        let o = options(&l, false, Window::Head);
+        assert!(!o.follow);
+        assert_eq!((o.tail_lines, o.limit_bytes), (None, Some(HEAD_BYTES)));
+
+        l.tail = -1;
+        assert_eq!(options(&l, false, Window::Tail).tail_lines, None);
+    }
+
+    #[test]
+    fn configured_since_seconds_is_the_opening_window() {
+        let mut l = logger();
+        assert_eq!(Window::from_config(&l), Window::Tail);
+        l.since_seconds = 900;
+        assert_eq!(Window::from_config(&l), Window::Last(900));
+    }
+
+    #[test]
+    fn view_config_maps_the_logger_config() {
+        let l = Logger {
+            buffer: 42,
+            show_time: true,
+            text_wrap: true,
+            disable_autoscroll: true,
+            ..Logger::default()
+        };
+        let c = view_config(&l, "ns/p", "ns", "p", true);
+        assert_eq!(c.buffer, 42);
+        assert!(c.show_time && c.wrap && !c.follow && c.show_source);
+        assert_eq!(c.title, "ns/p");
+    }
+
+    #[test]
+    fn pod_targets_follow_k9s_container_rules() {
+        let pod = |extra: Value| {
+            let mut p = json!({"metadata": {"name": "web", "namespace": "ns"},
+                "spec": {"containers": [{"name": "app"}]}});
+            if let (Some(m), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+                for (k, v) in e {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+            p
+        };
+        // One container: the API picks it, no prefix.
+        let r = pod_request(&pod(json!({})), None, false).unwrap();
+        assert_eq!(r.targets[0].container, None);
+        assert!(!r.targets[0].all_containers && !r.show_source);
+        // Several: all of them, with a prefix.
+        let two = json!({"spec": {"containers": [{"name": "app"}, {"name": "side"}]}});
+        let r = pod_request(&pod(two.clone()), None, true).unwrap();
+        assert!(r.targets[0].all_containers && r.show_source && r.previous);
+        // An explicit container (from the containers view) wins.
+        let r = pod_request(&pod(two.clone()), Some("side"), false).unwrap();
+        assert_eq!(r.targets[0].container.as_deref(), Some("side"));
+        assert!(!r.targets[0].all_containers);
+        assert_eq!(r.title, "ns/web:side");
+        // So does the annotated default.
+        let mut p = pod(two);
+        p["metadata"]["annotations"] = json!({DEFAULT_CONTAINER: "app"});
+        let r = pod_request(&p, None, false).unwrap();
+        assert_eq!(r.targets[0].container.as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn workloads_need_a_selector_and_get_every_pod() {
+        let d = json!({"metadata": {"name": "web", "namespace": "ns"},
+            "spec": {"selector": {"matchLabels": {"app": "web"}}}});
+        assert_eq!(
+            workload_selector(&k9rs_core::Gvr::deployments(), &d).as_deref(),
+            Some("app=web")
+        );
+        assert_eq!(workload_selector(&k9rs_core::Gvr::pods(), &d), None);
+        let r = workload_request(&d, &["web-1".into(), "web-2".into()], false).unwrap();
+        assert_eq!(r.targets.len(), 2);
+        assert!(r.targets.iter().all(|t| t.all_containers));
+        assert!(r.with_pod && r.show_source);
+    }
+
+    #[test]
+    fn adapter_labels_lines_and_merges_status() {
+        let mut a = LogAdapter::new(true);
+        a.event(LogEvent::Status {
+            source: src("web-1", "app"),
+            state: LogConn::Connecting,
+        });
+        assert_eq!(a.take().status, Some(LogStatus::Connecting));
+        a.event(LogEvent::Line {
+            source: src("web-1", "app"),
+            ts: None,
+            text: "hello".into(),
+        });
+        a.event(LogEvent::Status {
+            source: src("web-1", "app"),
+            state: LogConn::Live,
+        });
+        a.event(LogEvent::Error("boom".into()));
+        let b = a.take();
+        assert_eq!(b.lines[0].source, "web-1/app");
+        assert_eq!(b.status, Some(LogStatus::Live));
+        assert_eq!(b.errors, ["boom"]);
+        assert_eq!(a.take(), Batch::default(), "nothing is delivered twice");
+
+        // One source ends, the other still lives: still live.
+        a.event(LogEvent::Status {
+            source: src("web-2", "app"),
+            state: LogConn::Ended {
+                reason: LogEnd::ContainerTerminated,
+            },
+        });
+        assert_eq!(a.take().status, Some(LogStatus::Live));
+        a.event(LogEvent::Status {
+            source: src("web-1", "app"),
+            state: LogConn::Ended {
+                reason: LogEnd::Completed,
+            },
+        });
+        assert!(matches!(a.take().status, Some(LogStatus::Ended { .. })));
+    }
+
+    #[test]
+    fn single_pod_lines_carry_only_the_container() {
+        let mut a = LogAdapter::new(false);
+        a.event(LogEvent::Line {
+            source: src("web-1", "app"),
+            ts: None,
+            text: "x".into(),
+        });
+        assert_eq!(a.take().lines[0].source, "app");
+    }
+}

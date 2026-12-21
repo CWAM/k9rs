@@ -175,16 +175,15 @@ impl PodCounts {
 }
 
 async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<WatchEvent> {
-    match p {
-        Some(sub) => match sub.rx.recv().await {
-            Some(e) => Some(e),
-            None => {
-                *p = None;
-                None
-            }
-        },
-        None => std::future::pending().await,
+    let Some(sub) = p else {
+        return std::future::pending().await;
+    };
+    let ev = sub.rx.recv().await;
+    if ev.is_none() {
+        // A closed channel would otherwise be polled in a busy loop.
+        *p = None;
     }
+    ev
 }
 
 struct Renderer {

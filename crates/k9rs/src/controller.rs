@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use k9rs_config::k9s::settings::Logger;
 use k9rs_config::state::StateFile;
 use k9rs_core::{
     Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, ObjectKey, Row, Scope,
@@ -14,6 +15,7 @@ use k9rs_kube::{
     MetricsClient, MetricsConfig, MetricsTarget,
 };
 use k9rs_resources::{Descriptor, Registry};
+use k9rs_tui::Theme;
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -22,7 +24,9 @@ use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::drill::{self, Drill, RowFilter};
 use crate::live::{self, LiveArgs, Store, TaskGuard};
+use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::secret;
 
 /// Read-only switch and friends that mutating actions must check (none exist yet).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -56,6 +60,10 @@ pub struct ControllerConfig {
     pub metrics_interval: std::time::Duration,
     /// Connection timeout.
     pub connect: ConnectOptions,
+    /// `logger:` settings (tail, buffer, window, wrapping, …).
+    pub logger: Logger,
+    /// Theme handed to views the controller builds itself (logs).
+    pub theme: Theme,
 }
 
 impl ControllerConfig {
@@ -73,6 +81,8 @@ impl ControllerConfig {
             registry: Registry::builtin(),
             metrics_interval: std::time::Duration::from_secs(10),
             connect: ConnectOptions::default(),
+            logger: Logger::default(),
+            theme: Theme::default(),
         }
     }
 }
@@ -97,6 +107,7 @@ enum Special {
 enum ViewKind {
     Table,
     Detail,
+    Log,
 }
 
 struct ViewState {
@@ -111,6 +122,10 @@ struct ViewState {
     store: Arc<Mutex<Store>>,
     /// Detail views: the object shown and whether `managedFields` is kept.
     detail: Option<(Value, Intent)>,
+    /// Secret detail views: show decoded `data` values.
+    decoded: bool,
+    /// Log views: the stream (dropped, and so stopped, with the view).
+    log: Option<LogSession>,
     _task: Option<TaskGuard>,
 }
 
@@ -214,11 +229,20 @@ impl AppController {
             CtlMsg::Depth(n) => self.views.truncate(n.max(1)),
             CtlMsg::ToggleManaged => {
                 self.show_managed = !self.show_managed;
-                if let Some((obj, intent)) = self.views.last().and_then(|v| v.detail.clone()) {
-                    let text = self.detail_text(&obj, intent, &[]);
-                    self.ui(UiCmd::SetDetailText(text));
+                self.refresh_detail();
+            }
+            CtlMsg::ToggleDecode => {
+                let Some(top) = self.views.last_mut() else {
+                    return;
+                };
+                if top.detail.is_some() && secret::is_secret(&top.gvr) {
+                    top.decoded = !top.decoded;
+                    self.refresh_detail();
+                } else {
+                    self.act(Action::Status("x decodes secrets only".into()));
                 }
             }
+            CtlMsg::LogWindow(w) => self.restart_logs(w),
         }
     }
 
@@ -228,7 +252,7 @@ impl AppController {
         let ctx = self.cfg.context.clone();
         match self.connect(ctx.as_deref()).await {
             Ok(()) => self.open_initial().await,
-            Err(e) => self.connect_failed(&e),
+            Err(e) => self.connect_failed(ctx.as_deref(), &e),
         }
     }
 
@@ -300,12 +324,28 @@ impl AppController {
         Ok(())
     }
 
-    fn connect_failed(&mut self, error: &str) {
+    /// `attempted`: the context that could not be reached (`None`: the kubeconfig default).
+    fn connect_failed(&mut self, attempted: Option<&str>, error: &str) {
         self.act(Action::ConnState(ConnState::Failed(error.to_owned())));
         self.err(format!("cannot connect: {error}"));
         self.live = None;
         self.views.clear();
         self.ui(UiCmd::ResetAll);
+        // The header keeps saying where we tried to go, not "-".
+        let ctx = attempted
+            .map(str::to_owned)
+            .or_else(|| self.cfg.kubeconfigs.current_context().map(str::to_owned))
+            .unwrap_or_default();
+        let info = self.cfg.kubeconfigs.context(&ctx);
+        self.ui(UiCmd::Header(HeaderInfo {
+            cluster: info.as_ref().map(|c| c.cluster.clone()).unwrap_or_default(),
+            namespace: info
+                .and_then(|c| c.namespace)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| self.ns_label()),
+            context: ctx,
+            ..HeaderInfo::default()
+        }));
         self.push_contexts();
     }
 
@@ -593,6 +633,8 @@ impl AppController {
             table_fallback: fallback,
             store,
             detail: None,
+            decoded: false,
+            log: None,
             _task: Some(TaskGuard(task)),
         });
         self.ui(UiCmd::PushTable { gvr: vg, title });
@@ -632,6 +674,8 @@ impl AppController {
             table_fallback: false,
             store: Arc::new(Mutex::new(Store::new())),
             detail: None,
+            decoded: false,
+            log: None,
             _task: None,
         });
         self.ui(UiCmd::PushTable {
@@ -740,7 +784,7 @@ impl AppController {
                 Some(r) => self.open_resource_cmd(r).await,
                 None => Box::pin(self.open_initial()).await,
             },
-            Err(e) => self.connect_failed(&e),
+            Err(e) => self.connect_failed(Some(name), &e),
         }
     }
 
@@ -800,6 +844,7 @@ impl AppController {
         };
         let gvr = top.gvr.clone();
         let fallback = top.table_fallback;
+        let in_containers = top.containers_of.is_some();
         let lookup = |s: &ViewState| -> Option<Arc<Value>> {
             let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
             match &s.containers_of {
@@ -837,29 +882,141 @@ impl AppController {
                 } else {
                     Vec::new()
                 };
-                let text = self.detail_text(&obj, intent, &events);
-                let title = format!(
-                    "{} {}",
-                    if intent == Intent::Yaml {
-                        "yaml"
-                    } else {
-                        "describe"
-                    },
-                    key
-                );
-                self.views.push(ViewState {
-                    kind: ViewKind::Detail,
-                    special: Special::None,
-                    gvr,
-                    containers_of: None,
-                    table_fallback: false,
-                    store: Arc::default(),
-                    detail: Some(((*obj).clone(), intent)),
-                    _task: None,
-                });
-                self.ui(UiCmd::PushDetail { title, text });
+                let label = if intent == Intent::Yaml {
+                    "yaml"
+                } else {
+                    "describe"
+                };
+                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, &events);
+            }
+            Intent::Decode => {
+                if secret::is_secret(&gvr) {
+                    self.push_detail(format!("decoded {key}"), gvr, &obj, Intent::Yaml, true, &[]);
+                } else {
+                    self.act(Action::Status("x decodes secrets only".into()));
+                }
+            }
+            Intent::Logs | Intent::PreviousLogs => {
+                let container = in_containers.then(|| name.clone());
+                self.open_logs(&gvr, &obj, container, intent == Intent::PreviousLogs)
+                    .await;
             }
             Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
+            // Copying needs only the clipboard; the root does it.
+            Intent::Copy => {}
+        }
+    }
+
+    fn push_detail(
+        &mut self,
+        title: String,
+        gvr: Gvr,
+        obj: &Value,
+        intent: Intent,
+        decoded: bool,
+        events: &[Value],
+    ) {
+        let text = self.detail_text(obj, intent, decoded, events);
+        self.views.push(ViewState {
+            kind: ViewKind::Detail,
+            special: Special::None,
+            gvr,
+            containers_of: None,
+            table_fallback: false,
+            store: Arc::default(),
+            detail: Some((obj.clone(), intent)),
+            decoded,
+            log: None,
+            _task: None,
+        });
+        self.ui(UiCmd::PushDetail { title, text });
+    }
+
+    /// Re-render the top detail view (after `m` or `x`).
+    fn refresh_detail(&self) {
+        let Some(top) = self.views.last() else { return };
+        if let Some((obj, intent)) = top.detail.clone() {
+            let text = self.detail_text(&obj, intent, top.decoded, &[]);
+            self.ui(UiCmd::SetDetailText(text));
+        }
+    }
+
+    // ------------------------------------------------------------------ logs
+
+    async fn open_logs(
+        &mut self,
+        gvr: &Gvr,
+        obj: &Value,
+        container: Option<String>,
+        previous: bool,
+    ) {
+        let Some(live) = &self.live else { return };
+        let client = live.session.client().clone();
+        let request = if gvr.is_core() && gvr.resource == "pods" {
+            logs::pod_request(obj, container.as_deref(), previous)
+        } else if let Some(sel) = logs::workload_selector(gvr, obj) {
+            let ns = obj
+                .pointer("/metadata/namespace")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            match cluster::pod_names(&client, ns, &sel).await {
+                Ok(pods) if pods.is_empty() => {
+                    self.err(format!("no pods match {sel}"));
+                    return;
+                }
+                Ok(pods) => logs::workload_request(obj, &pods, previous),
+                Err(e) => {
+                    self.err(e);
+                    return;
+                }
+            }
+        } else {
+            self.act(Action::Status(format!(
+                "logs are not available for {}",
+                gvr.resource
+            )));
+            return;
+        };
+        let Some(request) = request else {
+            self.err("cannot work out which pod to read");
+            return;
+        };
+        let window = logs::Window::from_config(&self.cfg.logger);
+        let (session, shared) = LogSession::start(
+            &client,
+            request,
+            &self.cfg.logger,
+            window,
+            &self.cfg.theme,
+            self.actions.clone(),
+        );
+        self.views.push(ViewState {
+            kind: ViewKind::Log,
+            special: Special::None,
+            gvr: gvr.clone(),
+            containers_of: None,
+            table_fallback: false,
+            store: Arc::default(),
+            detail: None,
+            decoded: false,
+            log: Some(session),
+            _task: None,
+        });
+        self.ui(UiCmd::PushLog(shared));
+    }
+
+    /// A time-window key in the log view: read again with the new window.
+    fn restart_logs(&mut self, window: logs::Window) {
+        let (Some(live), Some(top)) = (&self.live, self.views.last_mut()) else {
+            return;
+        };
+        if let Some(session) = &mut top.log {
+            session.restart(
+                live.session.client(),
+                &self.cfg.logger,
+                window,
+                self.actions.clone(),
+            );
         }
     }
 
@@ -922,14 +1079,21 @@ impl AppController {
         }
     }
 
-    fn detail_text(&self, obj: &Value, intent: Intent, events: &[Value]) -> String {
-        let mut obj = obj.clone();
+    fn detail_text(&self, obj: &Value, intent: Intent, decoded: bool, events: &[Value]) -> String {
+        let mut obj = if decoded {
+            secret::decode(obj)
+        } else {
+            obj.clone()
+        };
         if !self.show_managed
             && let Some(m) = obj.pointer_mut("/metadata").and_then(Value::as_object_mut)
         {
             m.remove("managedFields");
         }
         let mut text = serde_saphyr::to_string(&obj).unwrap_or_else(|e| format!("# {e}"));
+        if decoded {
+            text.insert_str(0, "# values decoded; x toggles back\n");
+        }
         if intent == Intent::Describe {
             text.push_str("\nEvents:\n");
             if events.is_empty() {

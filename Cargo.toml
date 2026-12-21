@@ -36,6 +36,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 futures = "0.3"
 
 # text / data
+base64 = "0.22"
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
@@ -52,6 +53,7 @@ compact_str = { version = "0.9", features = ["serde"] }
 unicode-width = "0.2"
 
 # app plumbing
+arboard = { version = "3", default-features = false }
 clap = { version = "4.6", features = ["derive"] }
 color-eyre = "0.6"
 ctrlc = "3"

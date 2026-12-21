@@ -7,6 +7,30 @@ use k9rs_resources::ServerTable;
 use kube::Client;
 use serde_json::Value;
 
+/// Names of the pods in `namespace` that match the label `selector`.
+pub async fn pod_names(
+    client: &Client,
+    namespace: &str,
+    selector: &str,
+) -> Result<Vec<String>, String> {
+    let v = fetch::fetch_table(client, &Gvr::pods(), Some(namespace), Some(selector))
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = v.get("rows").and_then(Value::as_array);
+    let mut names: Vec<String> = rows
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            r.pointer("/object/metadata/name")
+                .or_else(|| r.pointer("/cells/0"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
 fn ns_of(scope: &Scope) -> Option<&str> {
     match scope {
         Scope::Namespace(ns) => Some(ns),

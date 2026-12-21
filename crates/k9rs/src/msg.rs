@@ -12,6 +12,14 @@ pub enum Intent {
     Yaml,
     /// `d`: describe.
     Describe,
+    /// `l`: logs.
+    Logs,
+    /// `p`: logs of the previous container instance.
+    PreviousLogs,
+    /// `x`: decode a secret.
+    Decode,
+    /// `c`: copy the name (handled by the root, never sent on).
+    Copy,
 }
 
 /// UI → controller.
@@ -32,6 +40,10 @@ pub enum CtlMsg {
     ToggleManaged,
     /// Connect and open the first view.
     Start,
+    /// A time-window key was pressed in the log view.
+    LogWindow(crate::logs::Window),
+    /// `x` in a secret's detail view: toggle decoded values.
+    ToggleDecode,
 }
 
 /// Controller → UI. Applied by [`crate::root::Root`] before it handles its next action.
@@ -51,6 +63,8 @@ pub enum UiCmd {
         /// Content.
         text: String,
     },
+    /// Push a streaming log view.
+    PushLog(crate::logs::SharedLog),
     /// Replace the text of the top detail view.
     SetDetailText(String),
     /// Throw the view stack away; the next push becomes the root view.

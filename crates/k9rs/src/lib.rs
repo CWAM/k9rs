@@ -16,12 +16,20 @@
 )]
 
 pub mod cli;
+pub mod clipboard;
 pub mod cluster;
 pub mod command;
 pub mod controller;
 pub mod drill;
 pub mod import_ui;
 pub mod live;
+pub mod logs;
 pub mod msg;
 pub mod root;
+pub mod secret;
 pub mod startup;
+pub mod terminal_title;
+pub mod theme_setup;
+
+#[cfg(test)]
+mod testutil;

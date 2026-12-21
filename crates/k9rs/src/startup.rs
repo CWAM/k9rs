@@ -11,14 +11,18 @@ use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
 use k9rs_core::Gvr;
 use k9rs_kube::Kubeconfigs;
 use k9rs_resources::{Registry, UserColumns};
-use k9rs_tui::{App, Theme, terminal};
+use k9rs_tui::chrome::ChromeOptions;
+use k9rs_tui::{App, ColorMode, terminal};
 
 use crate::cli::{Cli, ImportArgs};
+use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
 use crate::controller::{AppController, AppState, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
 use crate::root::Root;
+use crate::terminal_title::TerminalTitle;
+use crate::theme_setup;
 
 /// Discover and plan an import from the real environment.
 pub fn plan(env: &Env) -> ImportPlan {
@@ -149,13 +153,42 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.metrics_interval =
         std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1)));
 
+    let theme = {
+        let context = cli
+            .context
+            .clone()
+            .or_else(|| ccfg.kubeconfigs.current_context().map(str::to_owned));
+        let per_context = config_dir.as_deref().zip(context).and_then(|(dir, ctx)| {
+            let cluster = ccfg.kubeconfigs.context(&ctx)?.cluster;
+            theme_setup::context_skin(dir, &cluster, &ctx)
+        });
+        theme_setup::load_theme(
+            config_dir.as_deref(),
+            &config.ui.skin,
+            per_context.as_deref(),
+            ColorMode::detect(),
+        )
+    };
+    ccfg.logger = config.logger.clone();
+    ccfg.theme = theme.theme.clone();
+
     let mouse = config.ui.enable_mouse;
     let mut tui = terminal::init_with(mouse).wrap_err("cannot initialise the terminal")?;
     assert!(!cli.debug_panic, "--debug-panic: simulated crash");
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel();
     let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
-    let root = Root::new(ctl_tx.clone(), ui_rx, Theme::default(), mouse);
+    let stdout = || Box::new(std::io::stdout());
+    let root = Root::new(ctl_tx.clone(), ui_rx, theme.theme, mouse)
+        .with_chrome(ChromeOptions {
+            headless: config.ui.headless,
+            logoless: config.ui.logoless,
+        })
+        .with_terminal_title(TerminalTitle::new(stdout()))
+        .with_clipboard(Box::new(SystemClipboard::from_env(stdout())));
     let mut app = App::new(Box::new(root)).with_mouse(mouse);
+    if let Some(w) = theme.warning {
+        let _ = app.action_sender().send(k9rs_core::Action::Error(w));
+    }
     let controller = AppController::new(ccfg, ui_tx, app.action_sender());
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
