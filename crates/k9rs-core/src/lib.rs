@@ -8,7 +8,7 @@
 //! |---|---|
 //! | [`gvr`] | [`Gvr`] resource identity and [`Scope`] |
 //! | [`object`] | [`ObjectKey`] identity of one object |
-//! | [`quantity`] | [`Quantity`] Kubernetes quantity (stub, completed in wave 2) |
+//! | [`quantity`] | [`Quantity`] Kubernetes quantity (nano-unit `i128`, k9s formatters) |
 //! | [`value`] | [`CellValue`] typed table cell with a total order |
 //! | [`table`] | [`ColumnSpec`], [`Row`], [`Health`], [`Delta`] |
 //! | [`event`] | [`WatchEvent`] raw per-subscription stream, [`ConnState`] |
@@ -34,7 +34,7 @@ pub use event::{ConnState, WatchEvent};
 pub use gvr::{Gvr, Scope};
 pub use object::ObjectKey;
 pub use quantity::Quantity;
-pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row};
+pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, RowStore, sort_rows};
 pub use value::CellValue;
 
 /// Re-exported time types so downstream crates agree on one time library.

@@ -37,6 +37,150 @@ impl Gvr {
         Self::new("", version, resource)
     }
 
+    /// Same group and version, different resource (alias-friendly:
+    /// `Gvr::deployments().with_resource("replicasets")`).
+    #[must_use]
+    pub fn with_resource(&self, resource: impl Into<String>) -> Self {
+        Self::new(self.group.clone(), self.version.clone(), resource)
+    }
+
+    /// `true` for the core (empty) API group.
+    pub fn is_core(&self) -> bool {
+        self.group.is_empty()
+    }
+
+    /// Well-known `v1/pods`.
+    pub fn pods() -> Self {
+        Self::core("v1", "pods")
+    }
+
+    /// Well-known `v1/services`.
+    pub fn services() -> Self {
+        Self::core("v1", "services")
+    }
+
+    /// Well-known `v1/nodes`.
+    pub fn nodes() -> Self {
+        Self::core("v1", "nodes")
+    }
+
+    /// Well-known `v1/namespaces`.
+    pub fn namespaces() -> Self {
+        Self::core("v1", "namespaces")
+    }
+
+    /// Well-known `v1/events`.
+    pub fn events() -> Self {
+        Self::core("v1", "events")
+    }
+
+    /// Well-known `v1/secrets`.
+    pub fn secrets() -> Self {
+        Self::core("v1", "secrets")
+    }
+
+    /// Well-known `v1/configmaps`.
+    pub fn configmaps() -> Self {
+        Self::core("v1", "configmaps")
+    }
+
+    /// Well-known `v1/serviceaccounts`.
+    pub fn serviceaccounts() -> Self {
+        Self::core("v1", "serviceaccounts")
+    }
+
+    /// Well-known `v1/persistentvolumes`.
+    pub fn persistentvolumes() -> Self {
+        Self::core("v1", "persistentvolumes")
+    }
+
+    /// Well-known `v1/persistentvolumeclaims`.
+    pub fn persistentvolumeclaims() -> Self {
+        Self::core("v1", "persistentvolumeclaims")
+    }
+
+    /// Well-known `v1/endpoints`.
+    pub fn endpoints() -> Self {
+        Self::core("v1", "endpoints")
+    }
+
+    /// Well-known `apps/v1/deployments`.
+    pub fn deployments() -> Self {
+        Self::new("apps", "v1", "deployments")
+    }
+
+    /// Well-known `apps/v1/replicasets`.
+    pub fn replicasets() -> Self {
+        Self::new("apps", "v1", "replicasets")
+    }
+
+    /// Well-known `apps/v1/statefulsets`.
+    pub fn statefulsets() -> Self {
+        Self::new("apps", "v1", "statefulsets")
+    }
+
+    /// Well-known `apps/v1/daemonsets`.
+    pub fn daemonsets() -> Self {
+        Self::new("apps", "v1", "daemonsets")
+    }
+
+    /// Well-known `batch/v1/jobs`.
+    pub fn jobs() -> Self {
+        Self::new("batch", "v1", "jobs")
+    }
+
+    /// Well-known `batch/v1/cronjobs`.
+    pub fn cronjobs() -> Self {
+        Self::new("batch", "v1", "cronjobs")
+    }
+
+    /// Well-known `networking.k8s.io/v1/ingresses`.
+    pub fn ingresses() -> Self {
+        Self::new("networking.k8s.io", "v1", "ingresses")
+    }
+
+    /// Well-known `networking.k8s.io/v1/networkpolicies`.
+    pub fn networkpolicies() -> Self {
+        Self::new("networking.k8s.io", "v1", "networkpolicies")
+    }
+
+    /// Well-known `storage.k8s.io/v1/storageclasses`.
+    pub fn storageclasses() -> Self {
+        Self::new("storage.k8s.io", "v1", "storageclasses")
+    }
+
+    /// Well-known `apiextensions.k8s.io/v1/customresourcedefinitions`.
+    pub fn crds() -> Self {
+        Self::new("apiextensions.k8s.io", "v1", "customresourcedefinitions")
+    }
+
+    /// Every well-known resource above, in a stable order.
+    pub fn well_known() -> Vec<Self> {
+        vec![
+            Self::pods(),
+            Self::services(),
+            Self::nodes(),
+            Self::namespaces(),
+            Self::events(),
+            Self::secrets(),
+            Self::configmaps(),
+            Self::serviceaccounts(),
+            Self::persistentvolumes(),
+            Self::persistentvolumeclaims(),
+            Self::endpoints(),
+            Self::deployments(),
+            Self::replicasets(),
+            Self::statefulsets(),
+            Self::daemonsets(),
+            Self::jobs(),
+            Self::cronjobs(),
+            Self::ingresses(),
+            Self::networkpolicies(),
+            Self::storageclasses(),
+            Self::crds(),
+        ]
+    }
+
     /// `apiVersion` as it appears in manifests: `v1` or `apps/v1`.
     pub fn api_version(&self) -> String {
         if self.group.is_empty() {
@@ -122,6 +266,26 @@ mod tests {
         for s in ["", "pods", "a/b/c/d", "/v1/pods", "v1//pods", "v1/"] {
             assert!(s.parse::<Gvr>().is_err(), "{s:?} should fail");
         }
+    }
+
+    #[test]
+    fn well_known_constructors() {
+        assert_eq!(Gvr::pods().to_string(), "v1/pods");
+        assert_eq!(
+            Gvr::crds().to_string(),
+            "apiextensions.k8s.io/v1/customresourcedefinitions"
+        );
+        assert_eq!(
+            Gvr::deployments().with_resource("replicasets"),
+            Gvr::replicasets()
+        );
+        assert!(Gvr::nodes().is_core() && !Gvr::jobs().is_core());
+        for g in Gvr::well_known() {
+            assert_eq!(g.to_string().parse::<Gvr>().unwrap(), g);
+        }
+        let all = Gvr::well_known();
+        let uniq: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(uniq.len(), all.len());
     }
 
     #[test]
