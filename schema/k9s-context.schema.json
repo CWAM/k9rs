@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "ContextConfig": {
+      "description": "Contents of the `k9s:` key of a per-context file.",
+      "properties": {
+        "cluster": {
+          "description": "Cluster name.",
+          "type": "string"
+        },
+        "featureGates": {
+          "$ref": "#/$defs/FeatureGates",
+          "default": {
+            "nodeShell": false
+          },
+          "description": "Feature gates."
+        },
+        "logo": {
+          "description": "Per-context logo.",
+          "type": "string"
+        },
+        "namespace": {
+          "$ref": "#/$defs/NamespaceConfig",
+          "default": {
+            "active": "",
+            "favorites": [],
+            "lockFavorites": false
+          },
+          "description": "Namespace preferences."
+        },
+        "portForwardAddress": {
+          "description": "Port-forward bind address override.",
+          "type": "string"
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Proxy settings."
+        },
+        "readOnly": {
+          "description": "Per-context read-only override.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "skin": {
+          "description": "Per-context skin.",
+          "type": "string"
+        },
+        "view": {
+          "$ref": "#/$defs/ViewConfig",
+          "default": {
+            "active": ""
+          },
+          "description": "View preferences."
+        }
+      },
+      "type": "object"
+    },
+    "FeatureGates": {
+      "description": "`featureGates:` section.",
+      "properties": {
+        "nodeShell": {
+          "default": false,
+          "description": "Enable the node shell.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NamespaceConfig": {
+      "description": "`namespace:` section.",
+      "properties": {
+        "active": {
+          "default": "",
+          "description": "Last active namespace (state, not config — see ADR-0005).",
+          "type": "string"
+        },
+        "favorites": {
+          "default": [],
+          "description": "Favourite namespaces.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "lockFavorites": {
+          "default": false,
+          "description": "Keep the favourites list fixed.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ProxyConfig": {
+      "description": "`proxy:` section.",
+      "properties": {
+        "address": {
+          "default": "",
+          "description": "Proxy address.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ViewConfig": {
+      "description": "`view:` section.",
+      "properties": {
+        "active": {
+          "default": "",
+          "description": "Last active view (state, not config — see ADR-0005).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A per-context `config.yaml`.",
+  "properties": {
+    "k9s": {
+      "$ref": "#/$defs/ContextConfig",
+      "default": {
+        "featureGates": {
+          "nodeShell": false
+        },
+        "namespace": {
+          "active": "",
+          "favorites": [],
+          "lockFavorites": false
+        },
+        "view": {
+          "active": ""
+        }
+      },
+      "description": "The settings root."
+    }
+  },
+  "title": "ContextConfigFile",
+  "type": "object"
+}

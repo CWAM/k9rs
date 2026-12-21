@@ -1,59 +1,56 @@
-//! k9rs configuration: serde types, JSON Schema generation and platform paths.
+//! k9rs configuration: serde models of the k9s formats, k9rs's own config,
+//! platform paths, JSON Schema generation and the first-run k9s import
+//! (ADR-0005).
 //!
-//! Loaders for k9s-compatible files and first-run import are added in Phase 1
-//! (ADR-0005). The one owner of "where do files live" is [`paths`].
+//! - [`k9s`]: typed models of every k9s file format.
+//! - [`k9rs`]: [`K9rsConfig`] and its layering (defaults < file < env < CLI).
+//! - [`import`]: discovery of k9s config and kubeconfigs, import plan/apply, `import.lock`.
+//! - [`parse`]: YAML loading with miette diagnostics and unknown-field warnings.
+//! - [`paths`]: the one owner of "where do files live".
 
+// Config structs mirror bool-heavy k9s files; errors carry the source text for miette snippets; they are cold-path.
+#![allow(clippy::result_large_err, clippy::struct_excessive_bools)]
+
+pub mod import;
+pub mod k9rs;
+pub mod k9s;
+pub mod parse;
 pub mod paths;
+pub mod state;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+pub use k9rs::{
+    CONFIG_FILE, CliOverrides, Config, K9rsConfig, K9rsSection, LoadOutcome, UserFiles, load_skin,
+};
+pub use parse::{ConfigError, Loaded, Warning, load_file, parse_str};
+pub use paths::{Env, Os};
 
-/// Top-level `config.yaml`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct Config {
-    /// UI settings.
-    pub ui: UiConfig,
-    /// Refuse every mutating action.
-    pub read_only: bool,
+/// Parse a k9rs `config.yaml` document.
+pub fn parse_config(yaml: &str) -> Result<K9rsConfig, ConfigError> {
+    parse_str::<K9rsConfig>("config.yaml", yaml).map(|l| l.value)
 }
 
-/// UI section of the config.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct UiConfig {
-    /// Skin name (file in the skins dir, without extension).
-    pub skin: String,
-    /// Hide the header.
-    pub no_header: bool,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        Self {
-            skin: "default".to_owned(),
-            no_header: false,
-        }
-    }
-}
-
-/// Parse a config document from YAML.
-pub fn parse_config(yaml: &str) -> Result<Config, ConfigError> {
-    serde_saphyr::from_str(yaml).map_err(|e| ConfigError::Parse(e.to_string()))
-}
-
-/// JSON Schema of [`Config`], for `xtask schema`.
+/// JSON Schema of [`K9rsConfig`] (what `config.yaml` accepts).
 pub fn config_schema() -> schemars::Schema {
-    schemars::schema_for!(Config)
+    schemars::schema_for!(K9rsConfig)
 }
 
-/// Errors loading configuration.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-pub enum ConfigError {
-    /// The YAML could not be parsed or did not match the schema.
-    #[error("invalid config: {0}")]
-    #[diagnostic(code(k9rs::config::parse))]
-    Parse(String),
+/// All schemas worth publishing, as `(file name, schema)` pairs for `cargo xtask schema`.
+pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
+    use schemars::schema_for;
+    vec![
+        ("k9rs-config.schema.json", config_schema()),
+        ("k9s-config.schema.json", schema_for!(k9s::K9sFile)),
+        (
+            "k9s-context.schema.json",
+            schema_for!(k9s::ContextConfigFile),
+        ),
+        ("k9s-aliases.schema.json", schema_for!(k9s::Aliases)),
+        ("k9s-hotkeys.schema.json", schema_for!(k9s::HotKeys)),
+        ("k9s-views.schema.json", schema_for!(k9s::Views)),
+        ("k9s-plugins.schema.json", schema_for!(k9s::Plugins)),
+        ("k9s-jumps.schema.json", schema_for!(k9s::Jumps)),
+        ("k9s-skin.schema.json", schema_for!(k9s::SkinFile)),
+    ]
 }
 
 #[cfg(test)]
@@ -62,27 +59,18 @@ mod tests {
 
     #[test]
     fn empty_yaml_is_default() {
-        assert_eq!(parse_config("{}").unwrap(), Config::default());
+        assert_eq!(parse_config("{}").unwrap(), K9rsConfig::default());
     }
 
     #[test]
-    fn parses_fields() {
-        let c = parse_config("read_only: true\n").unwrap();
+    fn parses_fields_and_derefs() {
+        let c = parse_config("k9s:\n  readOnly: true\nk9rs:\n  fps: 60\n").unwrap();
         assert!(c.read_only);
-    }
-
-    #[test]
-    fn unknown_fields_rejected() {
-        assert!(parse_config("bogus: 1").is_err());
+        assert_eq!(c.k9rs.fps, 60);
     }
 
     #[test]
     fn schema_has_properties() {
-        let v = serde_json_value(&config_schema());
-        assert!(v.contains("read_only"));
-    }
-
-    fn serde_json_value(s: &schemars::Schema) -> String {
-        s.as_value().to_string()
+        assert!(config_schema().as_value().to_string().contains("readOnly"));
     }
 }

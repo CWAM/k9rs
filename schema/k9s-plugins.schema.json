@@ -1,0 +1,177 @@
+{
+  "$defs": {
+    "Plugin": {
+      "description": "One plugin definition.",
+      "properties": {
+        "args": {
+          "default": [],
+          "description": "Arguments (`$VARS` are expanded at run time).",
+          "items": {
+            "$ref": "#/$defs/Scalar"
+          },
+          "type": "array"
+        },
+        "background": {
+          "default": false,
+          "description": "Run in the background.",
+          "type": "boolean"
+        },
+        "command": {
+          "default": "",
+          "description": "Executable.",
+          "type": "string"
+        },
+        "confirm": {
+          "description": "Ask before running (`None` ⇒ ask iff there are inputs).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "dangerous": {
+          "default": false,
+          "description": "Mark as dangerous (extra confirmation, hidden in read-only mode).",
+          "type": "boolean"
+        },
+        "description": {
+          "default": "",
+          "description": "Help text.",
+          "type": "string"
+        },
+        "inputs": {
+          "default": [],
+          "description": "Prompted inputs.",
+          "items": {
+            "$ref": "#/$defs/PluginInput"
+          },
+          "type": "array"
+        },
+        "override": {
+          "default": false,
+          "description": "Override a built-in binding.",
+          "type": "boolean"
+        },
+        "overwriteOutput": {
+          "default": false,
+          "description": "Replace the screen with the command output.",
+          "type": "boolean"
+        },
+        "pipes": {
+          "default": [],
+          "description": "Pipe stages.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scopes": {
+          "default": [],
+          "description": "Resource aliases the plugin applies to (`all`, `po`, ...).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "shortCut": {
+          "default": "",
+          "description": "Key binding, e.g. `Shift-L`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PluginInput": {
+      "description": "A prompted plugin input.",
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scalar"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Default value."
+        },
+        "label": {
+          "default": "",
+          "description": "Prompt label.",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "description": "Variable name.",
+          "type": "string"
+        },
+        "options": {
+          "default": [],
+          "description": "Options for `dropdown`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "required": {
+          "default": false,
+          "description": "Must be provided.",
+          "type": "boolean"
+        },
+        "type": {
+          "$ref": "#/$defs/PluginInputType",
+          "default": "string",
+          "description": "Input kind."
+        }
+      },
+      "type": "object"
+    },
+    "PluginInputType": {
+      "description": "Kind of a plugin input.",
+      "oneOf": [
+        {
+          "const": "string",
+          "description": "Free text.",
+          "type": "string"
+        },
+        {
+          "const": "number",
+          "description": "Number.",
+          "type": "string"
+        },
+        {
+          "const": "bool",
+          "description": "Boolean.",
+          "type": "string"
+        },
+        {
+          "const": "dropdown",
+          "description": "One of `options`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Scalar": {
+      "type": [
+        "string",
+        "number",
+        "boolean"
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`plugins.yaml`, in any of the three shapes k9s accepts: `plugins: {name: ..}`,\na bare `{name: ..}` map (snippet files) or a single bare plugin.",
+  "properties": {
+    "plugins": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Plugin"
+      },
+      "description": "Plugins by name.",
+      "type": "object"
+    }
+  },
+  "required": [
+    "plugins"
+  ],
+  "title": "Plugins",
+  "type": "object"
+}

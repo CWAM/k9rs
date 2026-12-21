@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "Jump": {
+      "description": "One jump rule.",
+      "properties": {
+        "fieldSelector": {
+          "description": "Field selector (Go-template).",
+          "type": "string"
+        },
+        "labelSelector": {
+          "description": "Label selector (Go-template).",
+          "type": "string"
+        },
+        "targetGVR": {
+          "default": "",
+          "description": "Target resource, e.g. `mygroup.io/v1/patchjobs`.",
+          "type": "string"
+        },
+        "targetNamespace": {
+          "description": "Empty = source namespace, `all`, or a namespace.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`jumps.yaml`.",
+  "properties": {
+    "jumps": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Jump"
+      },
+      "default": {},
+      "description": "Jump rules by source resource.",
+      "type": "object"
+    }
+  },
+  "title": "Jumps",
+  "type": "object"
+}

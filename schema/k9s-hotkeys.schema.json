@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "HotKey": {
+      "description": "One hot key.",
+      "properties": {
+        "command": {
+          "default": "",
+          "description": "Command to run (`:pods`, ...).",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "description": "Help text.",
+          "type": "string"
+        },
+        "keepHistory": {
+          "default": false,
+          "description": "Keep the navigation history.",
+          "type": "boolean"
+        },
+        "override": {
+          "default": false,
+          "description": "Override a built-in binding.",
+          "type": "boolean"
+        },
+        "shortCut": {
+          "default": "",
+          "description": "Key binding.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`hotkeys.yaml`.",
+  "properties": {
+    "hotKeys": {
+      "additionalProperties": {
+        "$ref": "#/$defs/HotKey"
+      },
+      "default": {},
+      "description": "Hot keys by name.",
+      "type": "object"
+    }
+  },
+  "title": "HotKeys",
+  "type": "object"
+}
