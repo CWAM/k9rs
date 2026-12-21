@@ -44,6 +44,7 @@ nucleo-matcher = "0.3"
 indexmap = "2"
 jiff = "1"
 compact_str = { version = "0.9", features = ["serde"] }
+unicode-width = "0.2"
 
 # app plumbing
 clap = { version = "4.6", features = ["derive"] }

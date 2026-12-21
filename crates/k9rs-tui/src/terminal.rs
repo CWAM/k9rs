@@ -4,6 +4,9 @@
 use std::io::{self, Stdout};
 
 use crossterm::ExecutableCommand;
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+};
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
@@ -23,16 +26,31 @@ pub fn install_panic_hook() {
     }));
 }
 
-/// Enter raw mode and the alternate screen.
+/// Enter raw mode and the alternate screen with bracketed paste on, mouse off.
 pub fn init() -> io::Result<Tui> {
+    init_with(false)
+}
+
+/// Like [`init`], optionally capturing the mouse (which disables native text
+/// selection in most terminals, so it is opt-in).
+pub fn init_with(mouse: bool) -> io::Result<Tui> {
     enable_raw_mode()?;
-    io::stdout().execute(EnterAlternateScreen)?;
+    let mut out = io::stdout();
+    out.execute(EnterAlternateScreen)?;
+    out.execute(EnableBracketedPaste)?;
+    if mouse {
+        out.execute(EnableMouseCapture)?;
+    }
     Terminal::new(CrosstermBackend::new(io::stdout()))
 }
 
 /// Leave the alternate screen and raw mode. Safe to call more than once.
 pub fn restore() -> io::Result<()> {
+    let mut out = io::stdout();
+    // Best effort: these are harmless if they were never enabled.
+    let _ = out.execute(DisableMouseCapture);
+    let _ = out.execute(DisableBracketedPaste);
     let raw = disable_raw_mode();
-    let screen = io::stdout().execute(LeaveAlternateScreen).map(|_| ());
+    let screen = out.execute(LeaveAlternateScreen).map(|_| ());
     raw.and(screen)
 }

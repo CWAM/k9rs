@@ -1,0 +1,5 @@
+---
+source: crates/k9rs-tui/src/prompt.rs
+expression: out
+---
+:deployments

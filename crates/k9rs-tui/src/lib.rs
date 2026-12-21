@@ -12,12 +12,31 @@
 //! This crate has **no kube dependency**: data arrives as
 //! [`k9rs_core::Action::TableDelta`].
 
+#![allow(clippy::return_self_not_must_use, clippy::many_single_char_names)]
+
 pub mod app;
+pub mod chrome;
 pub mod component;
+pub mod detail;
 pub mod home;
 pub mod input;
+pub mod keymap;
+pub mod prompt;
+pub mod search;
+pub mod shell;
+pub mod table_view;
 pub mod terminal;
+pub mod theme;
+pub mod view_stack;
+pub mod widgets;
 
 pub use app::App;
-pub use component::Component;
+pub use component::{Component, KeyHint};
+pub use detail::{DetailView, Highlighter};
 pub use home::Home;
+pub use keymap::{Context, KeySpec, Keymap, Preset};
+pub use prompt::{Prompt, PromptMode};
+pub use shell::Shell;
+pub use table_view::TableView;
+pub use theme::Theme;
+pub use view_stack::ViewStack;

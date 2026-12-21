@@ -13,6 +13,10 @@ workspace = true
 
 [dependencies]
 k9rs-core.workspace = true
+k9rs-filter.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 tokio.workspace = true

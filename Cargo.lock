@@ -1506,10 +1506,14 @@ version = "0.0.1"
 dependencies = [
  "crossterm",
  "futures",
+ "jiff 1.1.1",
  "k9rs-core",
+ "k9rs-filter",
  "k9rs-testkit",
  "ratatui",
+ "thiserror",
  "tokio",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]

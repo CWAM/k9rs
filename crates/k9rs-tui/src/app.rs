@@ -3,7 +3,7 @@
 use std::io;
 use std::time::Duration;
 
-use crossterm::event::EventStream;
+use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use k9rs_core::Action;
 use ratatui::Terminal;
@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::component::Component;
-use crate::input::map_event;
+use crate::input::{map_event, map_mouse};
 
 /// How often `Action::Tick` fires (time-based columns re-format on this).
 pub const TICK_RATE: Duration = Duration::from_secs(1);
@@ -26,6 +26,7 @@ pub struct App {
     rx: UnboundedReceiver<Action>,
     should_quit: bool,
     dirty: bool,
+    mouse: bool,
 }
 
 impl App {
@@ -38,6 +39,42 @@ impl App {
             rx,
             should_quit: false,
             dirty: true,
+            mouse: false,
+        }
+    }
+
+    /// Deliver mouse events to the root component (the terminal must also have
+    /// mouse capture on: see [`crate::terminal::init_with`]).
+    pub fn with_mouse(mut self, on: bool) -> Self {
+        self.mouse = on;
+        self
+    }
+
+    /// Bracketed paste goes to [`Component::handle_paste`] only, never through
+    /// the keymap, so pasted text cannot trigger action keys.
+    pub fn paste(&mut self, text: &str) {
+        self.dirty = true;
+        let follow_ups = self.root.handle_paste(text);
+        self.queue(follow_ups);
+    }
+
+    /// Deliver a mouse event (ignored unless enabled with [`App::with_mouse`]).
+    pub fn mouse(&mut self, event: &crate::input::MouseInput) {
+        if self.mouse {
+            self.dirty = true;
+            let follow_ups = self.root.handle_mouse(event);
+            self.queue(follow_ups);
+        }
+    }
+
+    fn queue(&mut self, follow_ups: Vec<Action>) {
+        for follow_up in follow_ups {
+            if follow_up == Action::Render {
+                self.dirty = true;
+            } else {
+                // The receiver lives in `self`, so this cannot fail.
+                let _ = self.tx.send(follow_up);
+            }
         }
     }
 
@@ -64,14 +101,8 @@ impl App {
             Action::Tick => {}
             _ => self.dirty = true,
         }
-        for follow_up in self.root.handle_action(action) {
-            if follow_up == Action::Render {
-                self.dirty = true;
-            } else {
-                // The receiver lives in `self`, so this cannot fail.
-                let _ = self.tx.send(follow_up);
-            }
-        }
+        let follow_ups = self.root.handle_action(action);
+        self.queue(follow_ups);
     }
 
     /// Draw if dirty.
@@ -98,6 +129,8 @@ impl App {
         while !self.should_quit {
             tokio::select! {
                 ev = events.next() => match ev {
+                    Some(Ok(Event::Paste(text))) => self.paste(&text),
+                    Some(Ok(Event::Mouse(m))) => if let Some(m) = map_mouse(m) { self.mouse(&m); },
                     Some(Ok(ev)) => if let Some(a) = map_event(&ev) { self.update(&a); },
                     Some(Err(e)) => return Err(e),
                     None => break,

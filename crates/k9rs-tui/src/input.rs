@@ -1,6 +1,9 @@
 //! Maps crossterm events to terminal-agnostic [`Action`]s.
 
-use crossterm::event::{Event, KeyCode as CtCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode as CtCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+    MouseEventKind,
+};
 use k9rs_core::{Action, Key, KeyCode};
 
 /// Convert a crossterm key event. Release/repeat events (Windows) yield `None`.
@@ -31,6 +34,35 @@ pub fn map_key(ev: KeyEvent) -> Option<Key> {
         alt: ev.modifiers.contains(KeyModifiers::ALT),
         shift: ev.modifiers.contains(KeyModifiers::SHIFT),
     })
+}
+
+/// A mouse event reduced to what the UI uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseInput {
+    /// Left click at (column, row).
+    Click {
+        /// Column.
+        col: u16,
+        /// Row.
+        row: u16,
+    },
+    /// Wheel up.
+    ScrollUp,
+    /// Wheel down.
+    ScrollDown,
+}
+
+/// Convert a crossterm mouse event.
+pub fn map_mouse(ev: MouseEvent) -> Option<MouseInput> {
+    match ev.kind {
+        MouseEventKind::Down(MouseButton::Left) => Some(MouseInput::Click {
+            col: ev.column,
+            row: ev.row,
+        }),
+        MouseEventKind::ScrollUp => Some(MouseInput::ScrollUp),
+        MouseEventKind::ScrollDown => Some(MouseInput::ScrollDown),
+        _ => None,
+    }
 }
 
 /// Convert a crossterm event into an [`Action`]. `Ctrl-C` always becomes
