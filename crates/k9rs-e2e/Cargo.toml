@@ -21,4 +21,10 @@ k8s-openapi.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+k9rs-fakeapi.workspace = true
+portable-pty.workspace = true
+tempfile.workspace = true
+vt100.workspace = true
+
 # Tests live in tests/ and only run when K9RS_E2E_KUBECONFIG / K9RS_BENCH_KUBECONFIG are set.
