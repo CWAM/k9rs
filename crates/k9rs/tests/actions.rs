@@ -234,7 +234,7 @@ fn enter() -> Key {
 // --------------------------------------------------------------------- tests
 
 #[tokio::test]
-async fn ctrl_d_opens_a_dialog_and_enter_enter_deletes_with_options() {
+async fn ctrl_d_opens_a_dialog_and_only_an_explicit_confirm_deletes() {
     let mut h = harness(false, &[], no_extra()).await;
     h.open("po", "web-1").await;
     h.press(Key::ctrl('d'));
@@ -244,8 +244,19 @@ async fn ctrl_d_opens_a_dialog_and_enter_enter_deletes_with_options() {
     assert!(s.contains("Propagation") && s.contains("Force"), "{s}");
     assert!(h.requests(Method::DELETE).is_empty(), "nothing before OK");
 
-    h.press(enter()); // propagation -> force
-    h.press(enter()); // last field: submit
+    // Enter on the default focus cancels: `ctrl-d`, Enter deletes nothing.
+    h.press(enter());
+    assert!(!h.root.has_dialog());
+    h.pump().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.pump().await;
+    assert!(h.requests(Method::DELETE).is_empty());
+
+    h.press(Key::ctrl('d'));
+    h.settle("the delete dialog again", |h| h.root.has_dialog())
+        .await;
+    h.press(Key::new(KeyCode::Left)); // Cancel -> Delete
+    h.press(enter());
     h.settle("the DELETE request", |h| {
         !h.requests(Method::DELETE).is_empty()
     })
@@ -350,8 +361,7 @@ async fn deleting_a_node_requires_typing_its_name() {
     h.open("no", "n1").await;
     h.press(Key::ctrl('d'));
     h.settle("options", |h| h.root.has_dialog()).await;
-    h.press(enter());
-    h.press(enter());
+    h.press(Key::new(KeyCode::Char('y')));
     h.settle("type-name dialog", |h| h.screen().contains("to confirm"))
         .await;
     assert!(h.requests(Method::DELETE).is_empty());
@@ -379,8 +389,7 @@ async fn marked_pods_are_deleted_together_after_typing_the_count() {
     h.press(Key::ctrl('d'));
     h.settle("options", |h| h.root.has_dialog()).await;
     assert!(h.screen().contains("2 pods"));
-    h.press(enter());
-    h.press(enter());
+    h.press(Key::new(KeyCode::Char('y')));
     h.settle("type-name", |h| h.screen().contains("Type delete 2"))
         .await;
     h.type_text("delete 2");

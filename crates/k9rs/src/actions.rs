@@ -710,7 +710,8 @@ async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
             FieldSpec::new("force", "Force (grace period 0)", FieldKind::Bool),
         ],
     )
-    .with_lines(lines[1..].to_vec());
+    .with_lines(lines[1..].to_vec())
+    .destructive("Delete");
     let Some(v) = io.ask(form).await else { return };
     let opts = DeleteOpts {
         propagation: parse_propagation(v.field("propagation")),

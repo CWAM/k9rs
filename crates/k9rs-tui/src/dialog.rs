@@ -5,8 +5,9 @@
 //! key and every paste to it and acts on the [`DialogEvent`] it returns. Dialogs
 //! never run anything themselves, so they are plain state machines that are easy
 //! to test. Defaults are safe: [`ConfirmDialog`] starts on *No*,
-//! [`TypeNameDialog`] only accepts the exact name, and [`InputDialog`]'s first
-//! `Enter` moves to the next field instead of submitting.
+//! [`TypeNameDialog`] only accepts the exact name, and an [`InputDialog`] that
+//! guards something destructive ([`InputDialog::destructive`]) starts on
+//! *Cancel*.
 
 use k9rs_core::{Key, KeyCode};
 use ratatui::Frame;
@@ -453,6 +454,10 @@ impl FieldSpec {
 /// Keys: `Tab`/`Down` and `Shift-Tab`/`Up` move between fields and the buttons;
 /// `Enter` advances, and submits on the last field or *OK*; `Space`/`Left`/`Right`
 /// toggle a checkbox or cycle a dropdown; `Esc` cancels.
+///
+/// A [destructive](InputDialog::destructive) form is different: it starts on
+/// *Cancel*, `Enter` on a field never submits (after the last field it returns
+/// to *Cancel*), and confirming takes a move to the confirm button or `y`.
 #[derive(Debug, Clone)]
 pub struct InputDialog {
     title: String,
@@ -461,6 +466,8 @@ pub struct InputDialog {
     values: Vec<TextField>,
     focus: usize,
     error: Option<String>,
+    /// Label of the confirm button of a destructive form.
+    destructive: Option<String>,
     theme: Theme,
 }
 
@@ -475,12 +482,22 @@ impl InputDialog {
             values,
             focus: 0,
             error: None,
+            destructive: None,
             theme: Theme::default(),
         };
         for i in 0..d.specs.len() {
             d.normalise(i);
         }
         d
+    }
+
+    /// Guard a destructive operation: the confirm button reads `confirm`,
+    /// focus starts on *Cancel* so a stray `Enter` cancels, and `y`/`n` answer
+    /// directly (except while a text field has focus).
+    pub fn destructive(mut self, confirm: impl Into<String>) -> Self {
+        self.destructive = Some(confirm.into());
+        self.focus = self.ok_index() + 1;
+        self
     }
 
     /// Informational lines above the fields.
@@ -552,6 +569,15 @@ impl InputDialog {
         }
     }
 
+    fn on_text_field(&self) -> bool {
+        self.specs.get(self.focus).is_some_and(|s| {
+            matches!(
+                s.kind,
+                FieldKind::Text | FieldKind::Number | FieldKind::Integer { .. }
+            )
+        })
+    }
+
     fn submit(&mut self) -> DialogEvent {
         for (spec, v) in self.specs.iter().zip(&self.values) {
             if let Err(e) = spec.validate(&v.text) {
@@ -583,13 +609,30 @@ impl InputDialog {
 impl Dialog for InputDialog {
     fn handle_key(&mut self, key: &Key) -> DialogEvent {
         let on_field = self.focus < self.specs.len();
+        let guarded = self.destructive.is_some();
         match key.code {
             KeyCode::Esc => return DialogEvent::Cancel,
+            KeyCode::Char('y' | 'Y')
+                if guarded && !key.ctrl && !key.alt && !self.on_text_field() =>
+            {
+                return self.submit();
+            }
+            KeyCode::Char('n' | 'N')
+                if guarded && !key.ctrl && !key.alt && !self.on_text_field() =>
+            {
+                return DialogEvent::Cancel;
+            }
             KeyCode::Tab if key.shift => self.move_focus(-1),
             KeyCode::Tab | KeyCode::Down => self.move_focus(1),
             KeyCode::Up => self.move_focus(-1),
+            KeyCode::Enter if guarded && on_field => {
+                // Never submits: past the last field comes Cancel, not OK.
+                let last = self.focus + 1 == self.specs.len();
+                self.move_focus(if last { 2 } else { 1 });
+            }
             KeyCode::Enter => {
-                if self.focus == self.ok_index() || self.focus + 1 == self.ok_index() {
+                if self.focus == self.ok_index() || (!guarded && self.focus + 1 == self.ok_index())
+                {
                     return self.submit();
                 }
                 if self.focus > self.ok_index() {
@@ -680,10 +723,14 @@ impl Dialog for InputDialog {
             ]));
         }
         lines.push(Line::default());
+        let (ok, cancel) = match &self.destructive {
+            Some(confirm) => (format!("{confirm} (y)"), "Cancel (n)"),
+            None => ("OK".to_owned(), "Cancel"),
+        };
         lines.push(Line::from(vec![
-            button("OK", self.focus == self.ok_index(), t),
+            button(&ok, self.focus == self.ok_index(), t),
             Span::raw("  "),
-            button("Cancel", self.focus == self.ok_index() + 1, t),
+            button(cancel, self.focus == self.ok_index() + 1, t),
         ]));
         if let Some(e) = &self.error {
             lines.push(Line::from(Span::styled(e.clone(), t.flash_error)));
@@ -891,6 +938,62 @@ mod tests {
         );
         type_str(&mut d, "worker");
         insta::assert_snapshot!(shot(&mut d));
+    }
+
+    fn delete_form() -> InputDialog {
+        InputDialog::new(
+            "Delete",
+            vec![
+                FieldSpec::new(
+                    "propagation",
+                    "Propagation",
+                    FieldKind::Dropdown(vec!["background".into(), "orphan".into()]),
+                ),
+                FieldSpec::new("force", "Force", FieldKind::Bool),
+            ],
+        )
+        .destructive("Delete")
+    }
+
+    #[test]
+    fn destructive_form_cancels_on_the_default_focus() {
+        let mut d = delete_form();
+        assert_eq!(d.focus(), 3, "Cancel");
+        assert!(shot(&mut d).contains("Delete (y)"));
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Cancel);
+        assert_eq!(delete_form().handle_key(&ch('n')), DialogEvent::Cancel);
+    }
+
+    #[test]
+    fn destructive_form_never_submits_from_a_field() {
+        let mut d = delete_form();
+        d.handle_key(&k(KeyCode::Tab)); // wraps to the first field
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Pending);
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Pending);
+        assert_eq!(d.focus(), 3, "back on Cancel, not on the confirm button");
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Cancel);
+    }
+
+    #[test]
+    fn destructive_form_confirms_by_button_or_y_keeping_options() {
+        let values = |force: &str| {
+            DialogEvent::Submit(DialogValue::Fields(vec![
+                ("propagation".into(), "background".into()),
+                ("force".into(), force.into()),
+            ]))
+        };
+        let mut d = delete_form();
+        d.handle_key(&k(KeyCode::Left));
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), values("false"));
+        let mut d = delete_form();
+        d.handle_key(&k(KeyCode::Up)); // OK
+        d.handle_key(&k(KeyCode::Up)); // force
+        d.handle_key(&ch(' '));
+        assert_eq!(d.handle_key(&ch('y')), values("true"));
+        assert_eq!(
+            delete_form().handle_key(&Key::ctrl('y')),
+            DialogEvent::Pending
+        );
     }
 
     fn scale_form() -> InputDialog {
