@@ -1536,6 +1536,7 @@ name = "k9rs-e2e"
 version = "0.0.1"
 dependencies = [
  "k8s-openapi",
+ "k9rs",
  "k9rs-core",
  "k9rs-kube",
  "kube",

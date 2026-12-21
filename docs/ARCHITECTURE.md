@@ -79,24 +79,47 @@ type; the conversion happens only in `k9rs-kube` and, via RFC 3339 strings, in
 
 ```
  API server
-    │  watch (HTTP stream, bookmarks, backoff)
+    │  list+watch (bookmarks, backoff), one shared watch per (GVR, scope)
     ▼
- k9rs-kube      ClusterSession::subscribe(&Gvr, &Scope) -> Subscription
+ k9rs-kube      ReflectorManager::subscribe(&Gvr, &Scope) -> SharedSubscription
     │            yields WatchEvent (raw serde_json::Value objects)
     ▼
- k9rs (bin)     joins the three: for each event
-    │            ├─ k9rs-resources::Descriptor::render(&Value) -> Row
-    │            └─ builds Delta (Init…InitDone → Reset, Apply → Upsert, Delete → Delete)
+ k9rs (bin)     live::run — one task per open table view
+    │            ├─ client-side RowFilter (label selector / node / owner / pod)
+    │            ├─ Descriptor::render(&Value, RenderCtx{metrics}) -> Row
+    │            │   (kinds without a descriptor: server-side Table, refetched on change)
+    │            ├─ CPU/MEM columns presented as ColumnKind::Cpu/Memory
+    │            └─ batches Init…InitDone → Reset, Apply → Upsert, Delete → Delete per 50 ms
     ▼
- Action::TableDelta(gvr, delta)   sent over App::action_sender()
+ Action::SetColumns / TableDelta(view_gvr, delta)  over App::action_sender()
     ▼
- k9rs-tui       App (TEA loop) -> Component::handle_action -> draw (only when dirty)
+ k9rs::root::Root → k9rs-tui Shell → TableView → draw (only when dirty)
 ```
 
-The TUI never sees a Kubernetes type and the data plane never sees a widget.
-Time-based columns re-render from a local 1 s `Action::Tick`, with no network.
-Phase 0 wires none of this end to end (the binary shows a placeholder screen);
-each hop exists and is tested in isolation.
+Control flows the other way through `k9rs::msg`: `Root` turns keys into
+`CtlMsg` (`Command`, `Select{key,intent}`, `Depth`) and the `AppController`
+answers with `UiCmd` (push table/detail, header, completions) plus data actions.
+
+* **Controller** (`AppController`): owns the `ClusterSession`, `Discovery`
+  (cached on disk, refreshed per group when CRDs/APIServices change),
+  `MetricsClient`, `AccessCache`, `Registry`, user aliases and the active
+  namespace (persisted per context in `state.yaml`). Metrics are subscribed only
+  when the descriptor `uses_metrics()`.
+* **Views** get a unique GVR (`k9rs.view/<id>/<resource>`) so two pod tables on the
+  stack never receive each other's deltas. The controller keeps a parallel
+  stack (`Depth` messages from `Root` drop popped views, which aborts their
+  watch tasks).
+* **Commands** (`:pods kube-system -l app=x /re @ctx`, `:ctx`, `:ns`, `:aliases`,
+  `:crd`, `:q`) are parsed once, in `k9rs::command`.
+* **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by
+  selector, node → pods on the node, cronjob → owned jobs, namespace → switch
+  namespace, CRD → its resources. `y`/`d` open YAML / describe (object + events).
+* The tui table does not expose its cursor, so `Root` implements `y`/`d` by
+  forwarding Enter and rewriting the table's `drill <ns/name>` command.
+* **Read-only by construction**: `AppState.read_only` (`--readonly`,
+  `k9s.readOnly`) exists for future mutating actions to check; none exist yet.
+* **Errors** never panic: they go to the flash line; a failed connect shows the
+  contexts table plus the error and `q` still quits.
 
 ### The TEA loop (`k9rs-tui`)
 

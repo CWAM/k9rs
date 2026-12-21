@@ -13,6 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
+k9rs = { path = "../k9rs" }
 k9rs-core.workspace = true
 k9rs-kube.workspace = true
 kube.workspace = true
