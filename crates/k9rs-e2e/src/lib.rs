@@ -1,0 +1,216 @@
+//! Helpers shared by the end-to-end tests in `tests/`.
+//!
+//! The tests only run when `cargo xtask e2e` (or `cargo xtask bench`) points them at a
+//! throwaway cluster through [`E2E_ENV`] / [`BENCH_ENV`]. When the variable is unset every
+//! test prints a note and returns, so `cargo test --workspace` stays offline and green.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use k9rs_core::{ConnState, WatchEvent};
+use k9rs_kube::Subscription;
+use kube::Client;
+use kube::config::{AuthInfo, Config, KubeConfigOptions, Kubeconfig};
+use serde_json::Value;
+
+/// Kubeconfig of the e2e cluster (set by `cargo xtask e2e`).
+pub const E2E_ENV: &str = "K9RS_E2E_KUBECONFIG";
+/// Kubeconfig of the KWOK benchmark cluster (set by `cargo xtask bench`).
+pub const BENCH_ENV: &str = "K9RS_BENCH_KUBECONFIG";
+/// Namespace holding the fixtures from `tests/e2e/fixtures`.
+pub const NS: &str = "k9rs-e2e";
+/// Generous default for anything that waits on a real cluster.
+pub const TIMEOUT: Duration = Duration::from_mins(1);
+
+/// Path from the environment variable `var`, if set and non-empty.
+pub fn kubeconfig_path(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Kube client for the e2e cluster, or `None` (after printing a skip note) when
+/// [`E2E_ENV`] is unset.
+///
+/// # Panics
+/// Panics with a descriptive message when the variable is set but the kubeconfig is unusable.
+pub async fn e2e_client() -> Option<Client> {
+    client_for_env(E2E_ENV).await
+}
+
+/// Like [`e2e_client`] for an arbitrary variable name.
+///
+/// # Panics
+/// Panics when the variable is set but the kubeconfig cannot be loaded.
+pub async fn client_for_env(var: &str) -> Option<Client> {
+    let Some(path) = kubeconfig_path(var) else {
+        eprintln!("SKIP: {var} is not set (run `cargo xtask e2e` / `cargo xtask bench`)");
+        return None;
+    };
+    Some(
+        client_from_file(&path, None)
+            .await
+            .unwrap_or_else(|e| panic!("{var}={}: {e}", path.display())),
+    )
+}
+
+/// Build a client from a kubeconfig file. With `token`, the server and CA come from the file
+/// but authentication is replaced by that bearer token (used for RBAC tests).
+pub async fn client_from_file(
+    path: &std::path::Path,
+    token: Option<&str>,
+) -> Result<Client, String> {
+    let kc = Kubeconfig::read_from(path).map_err(|e| format!("cannot read kubeconfig: {e}"))?;
+    let mut config = Config::from_custom_kubeconfig(kc, &KubeConfigOptions::default())
+        .await
+        .map_err(|e| format!("invalid kubeconfig: {e}"))?;
+    if let Some(token) = token {
+        config.auth_info =
+            serde_json::from_value::<AuthInfo>(serde_json::json!({ "token": token }))
+                .map_err(|e| format!("cannot build token auth: {e}"))?;
+    }
+    Client::try_from(config).map_err(|e| format!("cannot build client: {e}"))
+}
+
+/// `metadata.name` of a raw object.
+pub fn name_of(obj: &Value) -> Option<&str> {
+    obj.pointer("/metadata/name").and_then(Value::as_str)
+}
+
+/// Result of waiting for an initial list.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    /// Objects delivered between `Init` and `InitDone`.
+    pub objects: Vec<Value>,
+    /// Whether a `Reconnecting` status was seen before the list completed.
+    pub saw_reconnecting: bool,
+}
+
+impl Snapshot {
+    /// Sorted object names.
+    pub fn names(&self) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .objects
+            .iter()
+            .filter_map(|o| name_of(o).map(str::to_owned))
+            .collect();
+        v.sort();
+        v
+    }
+}
+
+/// Drain `sub` until the first `InitDone`.
+///
+/// # Errors
+/// A descriptive message on timeout, closed stream or `Failed` status. The message includes the
+/// events seen so far to ease debugging.
+pub async fn initial_snapshot(
+    sub: &mut Subscription,
+    timeout: Duration,
+) -> Result<Snapshot, String> {
+    let mut snap = Snapshot::default();
+    let mut seen = Vec::new();
+    let fut = async {
+        loop {
+            match sub.rx.recv().await {
+                Some(WatchEvent::InitApply(o)) => snap.objects.push(o),
+                Some(WatchEvent::InitDone) => return Ok(()),
+                Some(WatchEvent::Init) => snap.objects.clear(),
+                Some(WatchEvent::Status(ConnState::Failed(m))) => {
+                    return Err(format!("failed: {m}"));
+                }
+                Some(WatchEvent::Status(s)) => {
+                    if matches!(s, ConnState::Reconnecting { .. }) {
+                        snap.saw_reconnecting = true;
+                    }
+                    seen.push(format!("{s:?}"));
+                }
+                Some(other) => seen.push(format!("{other:?}")),
+                None => return Err("subscription closed".into()),
+            }
+        }
+    };
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(())) => Ok(snap),
+        Ok(Err(e)) => Err(format!("{e}; other events: {seen:?}")),
+        Err(_) => Err(format!(
+            "no InitDone within {timeout:?}; {} objects so far; other events: {seen:?}",
+            snap.objects.len()
+        )),
+    }
+}
+
+/// Wait for the first event satisfying `pred`.
+///
+/// # Errors
+/// A message naming `what` on timeout or when the stream closes.
+pub async fn next_matching(
+    sub: &mut Subscription,
+    timeout: Duration,
+    what: &str,
+    mut pred: impl FnMut(&WatchEvent) -> bool,
+) -> Result<WatchEvent, String> {
+    let fut = async {
+        while let Some(ev) = sub.rx.recv().await {
+            if pred(&ev) {
+                return Ok(ev);
+            }
+        }
+        Err(format!("subscription closed while waiting for {what}"))
+    };
+    tokio::time::timeout(timeout, fut)
+        .await
+        .unwrap_or_else(|_| Err(format!("timed out after {timeout:?} waiting for {what}")))
+}
+
+/// Resident set size of this process in KiB: `/proc/self/status` on Linux, `ps` elsewhere.
+pub fn rss_kib() -> Option<u64> {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        return parse_vm_rss(&status);
+    }
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// Extract `VmRSS` (KiB) from the text of `/proc/<pid>/status`.
+pub fn parse_vm_rss(status: &str) -> Option<u64> {
+    status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_vm_rss() {
+        let s = "Name:\tx\nVmPeak:\t 1 kB\nVmRSS:\t  12345 kB\nThreads:\t1\n";
+        assert_eq!(parse_vm_rss(s), Some(12345));
+        assert_eq!(parse_vm_rss("nothing"), None);
+    }
+
+    #[test]
+    fn names_are_sorted() {
+        let snap = Snapshot {
+            objects: vec![
+                json!({"metadata": {"name": "b"}}),
+                json!({"metadata": {"name": "a"}}),
+                json!({"kind": "nameless"}),
+            ],
+            saw_reconnecting: false,
+        };
+        assert_eq!(snap.names(), ["a", "b"]);
+    }
+
+    #[test]
+    fn empty_env_var_is_unset() {
+        assert!(kubeconfig_path("K9RS_DEFINITELY_NOT_SET_XYZ").is_none());
+    }
+}

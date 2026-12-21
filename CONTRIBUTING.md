@@ -18,14 +18,78 @@ behaviour, but do not paste its code.
 * Optional: `cargo-nextest`, `cargo-insta`, `cargo-deny`, `cargo-machete`, Node (for `jscpd`).
 * Tip: `export CARGO_TARGET_DIR=~/target-shared` to share build output across checkouts.
 
-## Running the checks
+## Testing locally
+
+You never need GitHub Actions to know whether a change works. There are three tiers:
+
+| Tier | Command | Needs | Time |
+|------|---------|-------|------|
+| 1. Unit + lint | `cargo xtask ci` | Rust only (offline) | ~1 min |
+| 2. End-to-end | `cargo xtask e2e` | `kind`, `kubectl`, a container runtime | a few min |
+| 3. Scale bench | `cargo xtask bench` | `kwokctl`, `kubectl`, a container runtime | several min |
+
+CI additionally runs on Linux, macOS and Windows: `cargo doc`, an MSRV (1.95) build,
+`cargo deny check`, `cargo machete` and the duplication gate below. The CI `e2e` job runs
+exactly `cargo xtask e2e --with-metrics`.
+
+### Tier 1: `cargo xtask ci`
+
+`cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`. Fully offline: the
+e2e tests in `crates/k9rs-e2e` print `SKIP` and return unless `K9RS_E2E_KUBECONFIG` is set.
+
+### Tier 2: `cargo xtask e2e`
+
+Creates a throwaway [kind](https://kind.sigs.k8s.io) cluster from `tests/e2e/kind.yaml`,
+applies `tests/e2e/fixtures/*.yaml` (namespace `k9rs-e2e`: a 2-replica Deployment, a
+CrashLoopBackOff pod, a completed Job, a suspended CronJob, ConfigMap/Secret/Service, a CRD
+`widgets.e2e.k9rs.dev` with one CR, and a ServiceAccount restricted to the namespace), runs
+`cargo test -p k9rs-e2e`, then deletes the cluster (also on failure or Ctrl-C).
+Your `~/.kube/config` is never read or modified: the kubeconfig lives in
+`target/e2e/kubeconfig` and is only passed to child processes.
+
+macOS setup:
 
 ```sh
-cargo xtask ci        # cargo fmt --check, clippy -D warnings, cargo test
+brew install kind kubectl
+# plus ONE container runtime:
+#   Docker Desktop (or: brew install --cask docker)
+#   OrbStack       brew install orbstack && orb start
+#   colima         brew install colima docker && colima start
+#   podman         brew install podman && podman machine init && podman machine start
 ```
 
-CI also runs on Linux, macOS and Windows: `cargo doc`, an MSRV (1.95) build,
-`cargo deny check`, `cargo machete` and the duplication gate below.
+```sh
+cargo xtask e2e                         # create, test, delete
+cargo xtask e2e --keep                  # leave the cluster running for poking around
+cargo xtask e2e --reuse --keep          # fast inner loop: reuse (or create and keep) the cluster
+cargo xtask e2e --image kindest/node:v1.34.0
+cargo xtask e2e --runtime podman
+cargo xtask e2e --with-metrics          # also install the vendored metrics-server
+cargo xtask e2e -- rbac -- --nocapture  # extra args go to `cargo test -p k9rs-e2e`
+```
+
+With `--keep`, use the cluster yourself:
+`KUBECONFIG=target/e2e/kubeconfig kubectl get pods -A` (or run k9rs against it).
+
+### Tier 3: `cargo xtask bench`
+
+Uses [KWOK](https://kwok.sigs.k8s.io) (`brew install kwok`) to create a cluster with fake
+nodes and 50 000 fake pods, subscribes to all pods through `k9rs-kube`, and appends time to
+first snapshot and RSS to `target/bench/results.jsonl`. Options: `--nodes`, `--pods`,
+`--batch`, `--runtime`, `--keep`. Pod creation is batched through `kubectl` and takes a while.
+
+### Troubleshooting
+
+* **"container runtime is not running"**: start Docker Desktop, `orb start` or `colima start`.
+* **podman**: pass `--runtime podman`; xtask then sets `KIND_EXPERIMENTAL_PROVIDER=podman`
+  for kind. On macOS run `podman machine start` first. Rootless podman needs cgroup v2.
+* **Apple Silicon**: `kindest/node` and `registry.k8s.io/pause` are multi-arch, nothing to do.
+  Make sure your runtime has enough memory (4 GiB is comfortable).
+* **"cluster already exists"** (e.g. after a crash): `kind delete cluster --name k9rs-e2e`,
+  or pass `--reuse`.
+* **Leftover state**: `rm -rf target/e2e target/bench`.
+* **Image pulls fail**: fixtures use `registry.k8s.io` images to avoid Docker Hub rate limits;
+  check that the runtime has network access.
 
 ## How to add a resource kind
 

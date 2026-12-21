@@ -75,3 +75,24 @@ jobs:
           node-version: 22
       - name: jscpd
         run: npx --yes jscpd@4 crates --config .jscpd.json --min-tokens 70 --threshold "$JSCPD_THRESHOLD"
+
+  e2e:
+    # Same entrypoint as local runs: `cargo xtask e2e` (kind cluster, fixtures, k9rs-e2e tests).
+    name: e2e (kind)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # strategy:
+    #   fail-fast: false
+    #   matrix:
+    #     node-image: [kindest/node:v1.31.0, kindest/node:v1.34.0]
+    # ...then run: cargo xtask e2e --image ${{ matrix.node-image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: install kind (binary only)
+        uses: helm/kind-action@v1
+        with:
+          install_only: true
+      - name: e2e
+        run: cargo xtask e2e --with-metrics

@@ -48,6 +48,7 @@ compact_str = { version = "0.9", features = ["serde"] }
 # app plumbing
 clap = { version = "4.6", features = ["derive"] }
 color-eyre = "0.6"
+ctrlc = "3"
 miette = "7"
 thiserror = "2"
 etcetera = "0.11"
