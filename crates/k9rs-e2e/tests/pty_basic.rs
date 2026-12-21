@@ -117,9 +117,7 @@ fn q_leaves_and_restores_the_terminal() {
     let Some(mut s) = Session::start_ready() else {
         return;
     };
-    // `q` first pops the pods view back to the home screen, the second one quits.
-    s.term.send("q");
-    s.term.expect("q quits");
+    // The first table is the root view (no placeholder underneath), so one `q` quits.
     s.term.send("q");
     let code = s.term.wait_exit(EXIT_WAIT);
     assert_eq!(code, Some(0), "screen:\n{}", s.term.screen());
@@ -127,15 +125,15 @@ fn q_leaves_and_restores_the_terminal() {
     assert!(!s.term.cursor_hidden(), "cursor left hidden");
 }
 
-/// Known app bug: the screen under the first table (reached with `q` / Esc) has a static
-/// "Connecting…" body although the header reports a live connection.
+/// The first table must be the root view: Esc must not reveal a stale
+/// "Connecting…" placeholder underneath it (regression test for an earlier bug).
 #[test]
-#[ignore = "known app bug: home screen says Connecting… when already connected"]
-fn home_screen_does_not_claim_to_be_connecting() {
+fn esc_on_root_table_does_not_reveal_a_connecting_placeholder() {
     let Some(mut s) = Session::start_ready() else {
         return;
     };
-    s.term.send("q");
-    let screen = s.term.expect("q quits");
+    s.term.send("\x1b");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let screen = s.term.screen();
     assert!(!screen.contains("Connecting"), "{screen}");
 }
