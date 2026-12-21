@@ -190,11 +190,13 @@ impl Quantity {
     }
 
     /// Saturating addition.
+    #[must_use]
     pub fn saturating_add(self, rhs: Self) -> Self {
         Self(self.0.saturating_add(rhs.0))
     }
 
     /// Saturating subtraction.
+    #[must_use]
     pub fn saturating_sub(self, rhs: Self) -> Self {
         Self(self.0.saturating_sub(rhs.0))
     }
@@ -433,7 +435,7 @@ mod tests {
         let max = Quantity::from_nano(i128::MAX);
         assert_eq!(max.checked_add(Quantity::from_nano(1)), None);
         assert_eq!(max.saturating_add(Quantity::from_nano(1)), max);
-        assert_eq!(Quantity::from_units(3).as_f64(), 3.0);
+        assert!((Quantity::from_units(3).as_f64() - 3.0).abs() < 1e-12);
         assert!(Quantity::from_milli(1) < Quantity::from_milli(2));
     }
 
