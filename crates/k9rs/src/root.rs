@@ -49,6 +49,15 @@ impl Entry {
     }
 }
 
+/// The object name in a row key (`ns/name` or `name`). Keys of the built-in
+/// tables may themselves be `/` (the help view), which is kept whole.
+fn row_name(key: &str) -> &str {
+    key.rsplit_once('/')
+        .map(|(_, n)| n)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(key)
+}
+
 /// See the module docs.
 pub struct Root {
     shell: Shell,
@@ -239,7 +248,7 @@ impl Root {
             match a {
                 Action::Command(c) => match parse_drill(&c) {
                     Some(key) if intent == Intent::Copy => {
-                        let name = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
+                        let name = row_name(key).to_owned();
                         keep.extend(self.copy(&format!("{name:?}"), &name));
                     }
                     Some(key) => {
@@ -576,5 +585,12 @@ mod tests {
             colours.len() > 1,
             "key and value share a colour: {colours:?}"
         );
+    }
+
+    #[test]
+    fn row_names_drop_the_namespace_only() {
+        assert_eq!(row_name("ns/web"), "web");
+        assert_eq!(row_name("node-1"), "node-1");
+        assert_eq!(row_name("/"), "/");
     }
 }
