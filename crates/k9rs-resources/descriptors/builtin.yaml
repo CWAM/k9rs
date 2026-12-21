@@ -1,6 +1,6 @@
 # Built-in resource descriptors (ADR-0002). Same syntax as user views.yaml columns.
 # Column order, wide flags and metrics columns follow k9s `internal/render/*.go`.
-# Types: text (default), int, quantity, age, duration, percent, bool.
+# Types: text (default), int, quantity, cpu, memory, age, duration, percent, bool.
 # Cluster-scoped kinds set `namespaced: false`. The VS (vulnerability) column is
 # intentionally omitted (TODO(phase-5): image scanning).
 
@@ -13,11 +13,11 @@
     - { name: STATUS, fn: pod_status, color: status }
     - { name: RESTARTS, fn: pod_restarts, type: int }
     - { name: LAST RESTART, fn: pod_last_restart, type: age, wide: true }
-    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
+    - { name: CPU, fn: cpu_usage, type: cpu, metrics: true }
     - { name: CPU/RL, fn: cpu_req_lim, wide: true, align: right }
     - { name: "%CPU/R", fn: cpu_pct_of_request, type: percent, metrics: true }
     - { name: "%CPU/L", fn: cpu_pct_of_limit, type: percent, metrics: true }
-    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
+    - { name: MEM, fn: mem_usage, type: memory, metrics: true }
     - { name: MEM/RL, fn: mem_req_lim, wide: true, align: right }
     - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
     - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
@@ -48,11 +48,11 @@
     - { name: STATE, fn: container_state }
     - { name: RESTARTS, fn: container_restarts, type: int }
     - { name: PROBES(L:R:S), fn: container_probes }
-    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
+    - { name: CPU, fn: cpu_usage, type: cpu, metrics: true }
     - { name: CPU/RL, fn: cpu_req_lim, align: right }
     - { name: "%CPU/R", fn: cpu_pct_of_request, type: percent, metrics: true }
     - { name: "%CPU/L", fn: cpu_pct_of_limit, type: percent, metrics: true }
-    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
+    - { name: MEM, fn: mem_usage, type: memory, metrics: true }
     - { name: MEM/RL, fn: mem_req_lim, align: right }
     - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
     - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
@@ -228,11 +228,11 @@
     - { name: INTERNAL-IP, fn: node_internal_ip, wide: true }
     - { name: EXTERNAL-IP, fn: node_external_ip, wide: true }
     - { name: PODS, fn: node_pods, type: int }
-    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
-    - { name: CPU/A, fn: node_cpu_allocatable, type: quantity, metrics: true }
+    - { name: CPU, fn: cpu_usage, type: cpu, metrics: true }
+    - { name: CPU/A, fn: node_cpu_allocatable, type: cpu, metrics: true }
     - { name: "%CPU", fn: node_cpu_pct, type: percent, metrics: true }
-    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
-    - { name: MEM/A, fn: node_mem_allocatable, type: quantity, metrics: true }
+    - { name: MEM, fn: mem_usage, type: memory, metrics: true }
+    - { name: MEM/A, fn: node_mem_allocatable, type: memory, metrics: true }
     - { name: "%MEM", fn: node_mem_pct, type: percent, metrics: true }
     - { name: GPU/A, fn: node_gpu_allocatable, align: right, metrics: true }
     - { name: GPU/C, fn: node_gpu_capacity, align: right, metrics: true }

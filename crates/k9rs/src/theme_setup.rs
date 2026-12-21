@@ -1,0 +1,168 @@
+//! Startup theme selection: terminal colour depth, skin lookup and fallback.
+//!
+//! Skin precedence: the context's own skin (`clusters/<cluster>/<context>/config.yaml`,
+//! key `k9s.skin`) beats `ui.skin` from `config.yaml`. A skin is a k9s skin file
+//! at `<config dir>/skins/<name>.yaml`. Any problem falls back to the default
+//! theme and is reported as a warning for the flash line; a missing *default*
+//! (`stock`) skin is not a problem.
+
+use std::path::Path;
+
+use k9rs_config::k9s::ContextConfigFile;
+use k9rs_config::{load_file, load_skin};
+use k9rs_tui::{ColorMode, Theme};
+
+/// The skin name used when none is configured.
+pub const STOCK: &str = "stock";
+
+/// The chosen theme.
+#[derive(Debug, Clone)]
+pub struct ThemeChoice {
+    /// Ready to use: already reduced to the terminal's colour depth.
+    pub theme: Theme,
+    /// Name of the skin that was applied (`None`: built-in default).
+    pub skin: Option<String>,
+    /// Why the requested skin was not used, for the flash line.
+    pub warning: Option<String>,
+}
+
+/// The per-context skin name, if the context's config file sets one.
+pub fn context_skin(config_dir: &Path, cluster: &str, context: &str) -> Option<String> {
+    let path = config_dir
+        .join("clusters")
+        .join(cluster)
+        .join(context)
+        .join("config.yaml");
+    let file = load_file::<ContextConfigFile>(&path).ok()?;
+    Some(file.value.k9s.skin).filter(|s| !s.is_empty())
+}
+
+/// Pick and load the theme. `config_skin` is `ui.skin`; `context_skin` wins.
+pub fn load_theme(
+    config_dir: Option<&Path>,
+    config_skin: &str,
+    context_skin: Option<&str>,
+    mode: ColorMode,
+) -> ThemeChoice {
+    let name = context_skin
+        .filter(|s| !s.is_empty())
+        .or(Some(config_skin).filter(|s| !s.is_empty()));
+    let default = |warning| ThemeChoice {
+        theme: Theme::default().downsampled(mode),
+        skin: None,
+        warning,
+    };
+    let Some(name) = name else {
+        return default(None);
+    };
+    let Some(dir) = config_dir else {
+        return default(Some(format!("skin {name:?}: no config directory")));
+    };
+    match load_skin(dir, name) {
+        Ok(loaded) => {
+            for w in &loaded.warnings {
+                tracing::warn!("skin {name}: {w:?}");
+            }
+            ThemeChoice {
+                theme: Theme::from_skin(&loaded.value).downsampled(mode),
+                skin: Some(name.to_owned()),
+                warning: None,
+            }
+        }
+        // Not having a stock skin file is the normal state of affairs.
+        Err(_) if name == STOCK && !dir.join("skins").join("stock.yaml").exists() => default(None),
+        Err(e) => default(Some(format!("skin {name:?} not applied: {}", e.summary()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::style::Color;
+
+    const SKIN: &str =
+        "k9s:\n  body:\n    bgColor: '#102030'\n  views:\n    table:\n      fgColor: '#aabbcc'\n";
+
+    fn config_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("skins")).unwrap();
+        std::fs::write(d.path().join("skins/night.yaml"), SKIN).unwrap();
+        d
+    }
+
+    #[test]
+    fn skin_file_in_config_dir_is_loaded() {
+        let d = config_dir();
+        let c = load_theme(Some(d.path()), "night", None, ColorMode::TrueColor);
+        assert_eq!(c.skin.as_deref(), Some("night"));
+        assert_eq!(c.warning, None);
+        assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
+        assert_eq!(c.theme.row_ok.bg, Some(Color::Rgb(0x10, 0x20, 0x30)));
+    }
+
+    #[test]
+    fn colours_are_downsampled_to_the_terminal() {
+        let d = config_dir();
+        let c = load_theme(Some(d.path()), "night", None, ColorMode::Ansi256);
+        assert!(matches!(c.theme.row_ok.fg, Some(Color::Indexed(_))));
+    }
+
+    #[test]
+    fn context_skin_wins_over_config_skin() {
+        let d = config_dir();
+        std::fs::write(
+            d.path().join("skins/other.yaml"),
+            "k9s:\n  views:\n    table:\n      fgColor: '#010203'\n",
+        )
+        .unwrap();
+        let c = load_theme(Some(d.path()), "night", Some("other"), ColorMode::TrueColor);
+        assert_eq!(c.skin.as_deref(), Some("other"));
+        assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(1, 2, 3)));
+    }
+
+    #[test]
+    fn context_config_file_names_its_skin() {
+        let d = config_dir();
+        let p = d.path().join("clusters/eks/prod");
+        std::fs::create_dir_all(&p).unwrap();
+        std::fs::write(
+            p.join("config.yaml"),
+            "k9s:\n  cluster: eks\n  skin: night\n",
+        )
+        .unwrap();
+        assert_eq!(
+            context_skin(d.path(), "eks", "prod").as_deref(),
+            Some("night")
+        );
+        assert_eq!(context_skin(d.path(), "eks", "dev"), None);
+    }
+
+    #[test]
+    fn missing_or_broken_skin_falls_back_with_a_warning() {
+        let d = config_dir();
+        let c = load_theme(Some(d.path()), "nope", None, ColorMode::TrueColor);
+        assert_eq!(c.skin, None);
+        assert!(c.warning.as_deref().unwrap().contains("nope"));
+        assert_eq!(c.theme.row_ok, Theme::default().row_ok);
+        std::fs::write(d.path().join("skins/bad.yaml"), "k9s: [1, 2\n").unwrap();
+        let c = load_theme(Some(d.path()), "bad", None, ColorMode::TrueColor);
+        assert!(c.warning.is_some());
+    }
+
+    #[test]
+    fn unset_and_stock_are_silent() {
+        let d = config_dir();
+        assert!(
+            load_theme(Some(d.path()), "", None, ColorMode::TrueColor)
+                .warning
+                .is_none()
+        );
+        assert!(
+            load_theme(None, "", None, ColorMode::TrueColor)
+                .warning
+                .is_none()
+        );
+        let c = load_theme(Some(d.path()), STOCK, None, ColorMode::TrueColor);
+        assert!(c.warning.is_none() && c.skin.is_none());
+    }
+}

@@ -14,11 +14,11 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
 *INTERNAL-IP            10.1.0.1
 *EXTERNAL-IP            <none>
  PODS                   17
- CPU                    1
- CPU/A                  4
+ CPU                    1000
+ CPU/A                  4000
  %CPU                   25%
- MEM                    4294967296
- MEM/A                  17179869184
+ MEM                    4096
+ MEM/A                  16384
  %MEM                   25%
  GPU/A                  2
  GPU/C                  2
@@ -40,10 +40,10 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
 *EXTERNAL-IP            <none>
  PODS                   
  CPU                    
- CPU/A                  4
+ CPU/A                  4000
  %CPU                   
  MEM                    
- MEM/A                  17179869184
+ MEM/A                  16384
  %MEM                   
  GPU/A                  2
  GPU/C                  2
@@ -65,10 +65,10 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
 *EXTERNAL-IP            <none>
  PODS                   
  CPU                    
- CPU/A                  4
+ CPU/A                  4000
  %CPU                   
  MEM                    
- MEM/A                  17179869184
+ MEM/A                  16384
  %MEM                   
  GPU/A                  2
  GPU/C                  2

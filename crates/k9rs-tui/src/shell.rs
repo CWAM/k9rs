@@ -6,8 +6,11 @@ use std::sync::Arc;
 use k9rs_core::{Action, Key, KeyCode};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::widgets::Block;
 
-use crate::chrome::{Flash, FlashLevel, Header, draw_crumbs, draw_footer};
+use crate::chrome::{
+    ChromeOptions, Flash, FlashLevel, Header, draw_crumbs, draw_footer, frame_block,
+};
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
 use crate::keymap::{Keymap, Lookup, ids};
@@ -30,6 +33,7 @@ pub struct Shell {
     theme: Theme,
     keymap: Arc<Keymap>,
     filter_active: bool,
+    options: ChromeOptions,
 }
 
 impl Shell {
@@ -43,7 +47,16 @@ impl Shell {
             theme,
             keymap,
             filter_active: false,
+            options: ChromeOptions::default(),
         }
+    }
+
+    /// Apply `--headless` / `--logoless`.
+    #[must_use]
+    pub fn with_options(mut self, options: ChromeOptions) -> Self {
+        self.header.logo = !options.logoless;
+        self.options = options;
+        self
     }
 
     /// Push a view on top of the stack (a fresh view clears the filter state).
@@ -159,17 +172,28 @@ impl Component for Shell {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Block::new().style(self.theme.body), area);
+        let header_height = if self.options.headless {
+            0
+        } else {
+            Header::HEIGHT
+        };
         let [header, crumbs, body, status, footer] = Layout::vertical([
-            Constraint::Length(Header::HEIGHT),
+            Constraint::Length(header_height),
             Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
         .areas(area);
-        self.header.draw(frame, header, &self.theme);
+        if header_height > 0 {
+            self.header.draw(frame, header, &self.theme);
+        }
         draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
-        self.stack.draw(frame, body);
+        let block = frame_block(&self.stack.title(), &self.theme);
+        let inner = block.inner(body);
+        frame.render_widget(block, body);
+        self.stack.draw(frame, inner);
         if self.prompt.is_active() {
             self.prompt.draw(frame, status, &self.theme);
         } else {
@@ -327,5 +351,67 @@ mod tests {
         s.handle_action(&Action::ConnState(k9rs_core::ConnState::Live));
         s.handle_action(&Action::Status("hello".into()));
         k9rs_testkit::insta::assert_snapshot!(render_to_string(72, 12, |f| s.draw(f, f.area())));
+    }
+
+    fn wide_shell(opts: ChromeOptions) -> Shell {
+        let km = Arc::new(Keymap::k9s());
+        let mut s = Shell::new(km.clone(), Theme::default()).with_options(opts);
+        s.header = Header::new().with_tz(jiff::tz::TimeZone::UTC);
+        s.header.logo = !opts.logoless;
+        s.header.info.context = "kind-dev".into();
+        s.push(Box::new(
+            TableView::new(gvr(), km).with_title("pods(kube-system)"),
+        ));
+        s
+    }
+
+    #[test]
+    fn logo_headless_and_logoless() {
+        let screen = |o| {
+            let mut s = wide_shell(o);
+            render_to_string(100, 8, |f| s.draw(f, f.area()))
+        };
+        let full = screen(ChromeOptions::default());
+        assert!(full.contains(crate::chrome::LOGO[0]), "{full}");
+        assert!(full.contains("Context: kind-dev"));
+        let logoless = screen(ChromeOptions {
+            logoless: true,
+            ..ChromeOptions::default()
+        });
+        assert!(!logoless.contains(crate::chrome::LOGO[0]));
+        assert!(logoless.contains("Context: kind-dev"));
+        let headless = screen(ChromeOptions {
+            headless: true,
+            ..ChromeOptions::default()
+        });
+        assert!(!headless.contains("Context:"));
+        assert!(headless.contains("pods(kube-system)"));
+    }
+
+    #[test]
+    fn frame_and_crumbs_show_the_controller_title() {
+        let mut s = wide_shell(ChromeOptions::default());
+        let out = render_to_string(100, 8, |f| s.draw(f, f.area()));
+        // Once in the crumbs, once in the frame's top edge.
+        assert_eq!(out.matches("pods(kube-system)").count(), 2, "{out}");
+        k9rs_testkit::insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn themed_borders_use_theme_styles() {
+        let theme = Theme {
+            border: ratatui::style::Style::new().fg(ratatui::style::Color::Red),
+            title: ratatui::style::Style::new().fg(ratatui::style::Color::Green),
+            ..Theme::default()
+        };
+        let km = Arc::new(Keymap::k9s());
+        let mut s = Shell::new(km.clone(), theme);
+        s.push(Box::new(TableView::new(gvr(), km)));
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| s.draw(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        // Frame starts below the header (2) and crumbs (1): row 3.
+        assert_eq!(buf[(0, 3)].fg, ratatui::style::Color::Red);
+        assert_eq!(buf[(3, 3)].fg, ratatui::style::Color::Green);
     }
 }

@@ -11,11 +11,11 @@ expression: "table(d, &objs, &RenderCtx { all_namespaces: false, metrics: Some(&
  STATE                  Running
  RESTARTS               2
  PROBES(L:R:S)          off:off:off
- CPU                    150m
+ CPU                    150
  CPU/RL                 100:200
  %CPU/R                 150%
  %CPU/L                 75%
- MEM                    209715200
+ MEM                    200
  MEM/RL                 128:256
  %MEM/R                 156%
  %MEM/L                 78%

@@ -5,12 +5,12 @@ expression: "render_to_string(72, 12, |f| s.draw(f, f.area()))"
 Context: kind-dev  Cluster: -  K8s: -
 NS: default  RBAC ?  ● live
  pods
-NAME↑   STATUS
-api     Running
-db      Running
-web     Running
-
-
-
+┌ pods ────────────────────────────────────────────────────────────────┐
+│NAME↑   STATUS                                                        │
+│api     Running                                                       │
+│db      Running                                                       │
+│web     Running                                                       │
+│                                                                      │
+└──────────────────────────────────────────────────────────────────────┘
 hello
 <enter> view  <space> mark  <w> wide  <N> sort name  <A> sort age

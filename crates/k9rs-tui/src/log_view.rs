@@ -155,6 +155,7 @@ pub struct LogView {
     hscroll: usize,
     status: LogStatus,
     picker_hint: Option<String>,
+    window: Option<String>,
     query: String,
     spec: FilterSpec,
     match_count: usize,
@@ -182,6 +183,7 @@ impl LogView {
             hscroll: 0,
             status: LogStatus::default(),
             picker_hint: None,
+            window: None,
             query: String::new(),
             spec: FilterSpec::default(),
             match_count: 0,
@@ -212,6 +214,13 @@ impl LogView {
     /// (e.g. `"containers: app, side"`). The binary owns the picker itself.
     pub fn set_picker_hint(&mut self, hint: impl Into<String>) {
         self.picker_hint = Some(hint.into());
+        self.dirty = true;
+    }
+
+    /// Label of the time window the stream was opened with (`tail`, `5m`, …),
+    /// shown in the status line.
+    pub fn set_window_label(&mut self, label: impl Into<String>) {
+        self.window = Some(label.into());
         self.dirty = true;
     }
 
@@ -340,7 +349,8 @@ impl LogView {
         self.spec.matches(&e.text)
     }
 
-    fn clear(&mut self) {
+    /// Drop every buffered line and reset scrolling and the dropped counter.
+    pub fn clear(&mut self) {
         self.first_id += self.ring.len();
         self.ring.clear();
         self.dropped = 0;
@@ -703,6 +713,12 @@ impl LogView {
             Span::styled(self.cfg.title.clone(), self.theme.label),
             Span::raw(" "),
             Span::styled(
+                self.window
+                    .as_ref()
+                    .map_or_else(String::new, |w| format!("({w}) ")),
+                self.theme.value,
+            ),
+            Span::styled(
                 if self.follow { "[FOLLOW]" } else { "[PAUSED]" },
                 self.theme.value,
             ),
@@ -920,6 +936,15 @@ mod tests {
 
     fn draw(v: &mut LogView, w: u16, h: u16) -> String {
         render_to_string(w, h, |f| v.draw(f, f.area()))
+    }
+
+    #[test]
+    fn window_label_shows_and_clear_resets() {
+        let mut v = view(10, 3);
+        v.set_window_label("5m");
+        assert!(draw(&mut v, 60, 3).contains("(5m)"));
+        v.clear();
+        assert!(v.is_empty());
     }
 
     #[test]

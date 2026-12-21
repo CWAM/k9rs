@@ -71,6 +71,10 @@ pub enum ColumnType {
     Int,
     /// Kubernetes quantity.
     Quantity,
+    /// CPU quantity, shown as whole millicores (k9s style).
+    Cpu,
+    /// Memory quantity, shown as whole MiB (k9s style).
+    Memory,
     /// Timestamp rendered as an age.
     Age,
     /// Duration.
@@ -88,6 +92,8 @@ impl ColumnType {
             Self::Text => ColumnKind::Text,
             Self::Int => ColumnKind::Int,
             Self::Quantity => ColumnKind::Quantity,
+            Self::Cpu => ColumnKind::Cpu,
+            Self::Memory => ColumnKind::Memory,
             Self::Age => ColumnKind::Timestamp,
             Self::Duration => ColumnKind::Duration,
             Self::Percent => ColumnKind::Percent,
@@ -385,7 +391,11 @@ impl Descriptor {
                 Some(AlignDef::Center) => Align::Center,
                 None if matches!(
                     kind,
-                    ColumnKind::Int | ColumnKind::Quantity | ColumnKind::Percent
+                    ColumnKind::Int
+                        | ColumnKind::Quantity
+                        | ColumnKind::Cpu
+                        | ColumnKind::Memory
+                        | ColumnKind::Percent
                 ) =>
                 {
                     Align::Right
@@ -549,7 +559,7 @@ impl Descriptor {
     fn eval_col(&self, col: &PlanCol, ctx: &Ctx<'_>) -> CellValue {
         let def = &self.columns[col.def];
         match &col.eval {
-            Eval::Func(f) => f(ctx),
+            Eval::Func(f) => retype(f(ctx), def.ty),
             Eval::Path(p) => {
                 if p.is_multi() {
                     let vals = p.select(ctx.obj);
@@ -584,6 +594,16 @@ impl Descriptor {
     }
 }
 
+/// Quantities produced by column functions take the column's declared
+/// presentation (`cpu` / `memory` types render as millicores / MiB).
+fn retype(cell: CellValue, ty: ColumnType) -> CellValue {
+    match (cell, ty) {
+        (CellValue::Quantity(q), ColumnType::Cpu) => CellValue::Cpu(q),
+        (CellValue::Quantity(q), ColumnType::Memory) => CellValue::Memory(q),
+        (other, _) => other,
+    }
+}
+
 fn default_cell(def: &ColumnDef) -> CellValue {
     match (def.ty, def.default) {
         (ColumnType::Int, Some(n)) => CellValue::Int(n),
@@ -613,11 +633,15 @@ fn coerce(v: Option<&Value>, def: &ColumnDef) -> CellValue {
             .as_i64()
             .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
             .map_or_else(|| default_cell(def), CellValue::Int),
-        ColumnType::Quantity => v
+        ColumnType::Quantity | ColumnType::Cpu | ColumnType::Memory => v
             .as_str()
             .and_then(|s| Quantity::parse(s).ok())
             .or_else(|| v.as_i64().map(|n| Quantity::from_units(i128::from(n))))
-            .map_or(CellValue::Missing, CellValue::Quantity),
+            .map_or(CellValue::Missing, |q| match def.ty {
+                ColumnType::Cpu => CellValue::Cpu(q),
+                ColumnType::Memory => CellValue::Memory(q),
+                _ => CellValue::Quantity(q),
+            }),
         ColumnType::Age => v
             .as_str()
             .and_then(|s| s.parse::<Timestamp>().ok())
@@ -652,6 +676,8 @@ pub fn cell_matches_kind(cell: &CellValue, kind: ColumnKind) -> bool {
             | (CellValue::Text(_), ColumnKind::Text)
             | (CellValue::Int(_), ColumnKind::Int)
             | (CellValue::Quantity(_), ColumnKind::Quantity)
+            | (CellValue::Cpu(_), ColumnKind::Cpu)
+            | (CellValue::Memory(_), ColumnKind::Memory)
             | (CellValue::Timestamp(_), ColumnKind::Timestamp)
             | (CellValue::Duration(_), ColumnKind::Duration)
             | (CellValue::Percent(_), ColumnKind::Percent)

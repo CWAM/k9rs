@@ -279,7 +279,7 @@ impl Component for DetailView {
         let lines: Vec<Line<'static>> = (self.scroll..end)
             .map(|i| Line::from(self.line_spans(i)))
             .collect();
-        let mut p = Paragraph::new(lines);
+        let mut p = Paragraph::new(lines).style(self.theme.body);
         if self.wrap {
             p = p.wrap(Wrap { trim: false });
         } else {

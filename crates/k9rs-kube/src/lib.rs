@@ -8,6 +8,7 @@
 //! | [`session`] | [`ClusterSession`]: connect with timeouts, server version, default namespace, owns a [`ReflectorManager`] |
 //! | [`reflector`] | [`ReflectorManager`]: shared, ref-counted watches with snapshot-on-subscribe, grace period, cluster-wide → namespaced fallback, metadata-only mode |
 //! | [`discovery`] | [`Discovery`]: aggregated discovery, alias resolver, JSON cache, CRD/APIService change watcher |
+//! | [`fetch`] | [`fetch::get_object`], [`fetch::fetch_table`]: one-shot reads |
 //! | [`logs`] | [`LogStreamer`]: pod log streams with resume-on-disconnect and de-duplication |
 //! | [`metrics`] | [`MetricsClient`]: `metrics.k8s.io` polling while subscribed |
 //! | [`portforward`] | [`PortForwardManager`]: native port-forwards with pod re-resolution, IPv6, saved forwards |
@@ -24,6 +25,7 @@
 pub mod discovery;
 pub mod error;
 pub mod exec;
+pub mod fetch;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;
