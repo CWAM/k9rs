@@ -1,0 +1,684 @@
+{
+  "$defs": {
+    "BodyStyle": {
+      "description": "`Body` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "logoColor": {
+          "description": "`logoColor`.",
+          "type": "string"
+        },
+        "logoColorError": {
+          "description": "`logoColorError`.",
+          "type": "string"
+        },
+        "logoColorInfo": {
+          "description": "`logoColorInfo`.",
+          "type": "string"
+        },
+        "logoColorMsg": {
+          "description": "`logoColorMsg`.",
+          "type": "string"
+        },
+        "logoColorWarn": {
+          "description": "`logoColorWarn`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "BorderStyle": {
+      "description": "`Border` section of a skin.",
+      "properties": {
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "focusColor": {
+          "description": "`focusColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ChartStyle": {
+      "description": "`Charts` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "chartBgColor": {
+          "description": "`chartBgColor`.",
+          "type": "string"
+        },
+        "defaultChartColors": {
+          "default": [],
+          "description": "`defaultChartColors`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "defaultDialColors": {
+          "default": [],
+          "description": "`defaultDialColors`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "dialBgColor": {
+          "description": "`dialBgColor`.",
+          "type": "string"
+        },
+        "focusBgColor": {
+          "description": "`focusBgColor`.",
+          "type": "string"
+        },
+        "focusFgColor": {
+          "description": "`focusFgColor`.",
+          "type": "string"
+        },
+        "resourceColors": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "`resourceColors`.",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "CrumbStyle": {
+      "description": "`Crumb` section of a skin.",
+      "properties": {
+        "activeColor": {
+          "description": "`activeColor`.",
+          "type": "string"
+        },
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DialogStyle": {
+      "description": "`Dialog` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "buttonBgColor": {
+          "description": "`buttonBgColor`.",
+          "type": "string"
+        },
+        "buttonFgColor": {
+          "description": "`buttonFgColor`.",
+          "type": "string"
+        },
+        "buttonFocusBgColor": {
+          "description": "`buttonFocusBgColor`.",
+          "type": "string"
+        },
+        "buttonFocusFgColor": {
+          "description": "`buttonFocusFgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "fieldFgColor": {
+          "description": "`fieldFgColor`.",
+          "type": "string"
+        },
+        "labelFgColor": {
+          "description": "`labelFgColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "FrameStyle": {
+      "description": "`Frame` section of a skin.",
+      "properties": {
+        "border": {
+          "$ref": "#/$defs/BorderStyle",
+          "default": {},
+          "description": "`border`."
+        },
+        "crumbs": {
+          "$ref": "#/$defs/CrumbStyle",
+          "default": {},
+          "description": "`crumbs`."
+        },
+        "menu": {
+          "$ref": "#/$defs/MenuStyle",
+          "default": {},
+          "description": "`menu`."
+        },
+        "status": {
+          "$ref": "#/$defs/StatusStyle",
+          "default": {},
+          "description": "`status`."
+        },
+        "title": {
+          "$ref": "#/$defs/TitleStyle",
+          "default": {},
+          "description": "`title`."
+        }
+      },
+      "type": "object"
+    },
+    "HelpStyle": {
+      "description": "`Help` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "keyColor": {
+          "description": "`keyColor`.",
+          "type": "string"
+        },
+        "numKeyColor": {
+          "description": "`numKeyColor`.",
+          "type": "string"
+        },
+        "sectionColor": {
+          "description": "`sectionColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "InfoStyle": {
+      "description": "`Info` section of a skin.",
+      "properties": {
+        "cpuColor": {
+          "description": "`cpuColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "k9sRevColor": {
+          "description": "`k9sRevColor`.",
+          "type": "string"
+        },
+        "memColor": {
+          "description": "`memColor`.",
+          "type": "string"
+        },
+        "sectionColor": {
+          "description": "`sectionColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LogIndicatorStyle": {
+      "description": "`LogIndicator` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "toggleOffColor": {
+          "description": "`toggleOffColor`.",
+          "type": "string"
+        },
+        "toggleOnColor": {
+          "description": "`toggleOnColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "LogStyle": {
+      "description": "`Log` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "indicator": {
+          "$ref": "#/$defs/LogIndicatorStyle",
+          "default": {},
+          "description": "`indicator`."
+        }
+      },
+      "type": "object"
+    },
+    "MenuStyle": {
+      "description": "`Menu` section of a skin.",
+      "properties": {
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "fgStyle": {
+          "description": "`fgStyle`.",
+          "type": "string"
+        },
+        "keyColor": {
+          "description": "`keyColor`.",
+          "type": "string"
+        },
+        "numKeyColor": {
+          "description": "`numKeyColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PickerStyle": {
+      "description": "`Picker` section of a skin.",
+      "properties": {
+        "focusColor": {
+          "description": "`focusColor`.",
+          "type": "string"
+        },
+        "mainColor": {
+          "description": "`mainColor`.",
+          "type": "string"
+        },
+        "shortcutColor": {
+          "description": "`shortcutColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PromptBorderStyle": {
+      "description": "`PromptBorder` section of a skin.",
+      "properties": {
+        "command": {
+          "description": "`command`.",
+          "type": "string"
+        },
+        "default": {
+          "description": "`default`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PromptStyle": {
+      "description": "`Prompt` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "border": {
+          "$ref": "#/$defs/PromptBorderStyle",
+          "default": {},
+          "description": "`border`."
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "suggestColor": {
+          "description": "`suggestColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Skin": {
+      "description": "`Style` section of a skin.",
+      "properties": {
+        "body": {
+          "$ref": "#/$defs/BodyStyle",
+          "default": {},
+          "description": "`body`."
+        },
+        "dialog": {
+          "$ref": "#/$defs/DialogStyle",
+          "default": {},
+          "description": "`dialog`."
+        },
+        "frame": {
+          "$ref": "#/$defs/FrameStyle",
+          "default": {
+            "border": {},
+            "crumbs": {},
+            "menu": {},
+            "status": {},
+            "title": {}
+          },
+          "description": "`frame`."
+        },
+        "help": {
+          "$ref": "#/$defs/HelpStyle",
+          "default": {},
+          "description": "`help`."
+        },
+        "info": {
+          "$ref": "#/$defs/InfoStyle",
+          "default": {},
+          "description": "`info`."
+        },
+        "prompt": {
+          "$ref": "#/$defs/PromptStyle",
+          "default": {
+            "border": {}
+          },
+          "description": "`prompt`."
+        },
+        "views": {
+          "$ref": "#/$defs/ViewStyles",
+          "default": {
+            "charts": {
+              "defaultChartColors": [],
+              "defaultDialColors": [],
+              "resourceColors": {}
+            },
+            "logs": {
+              "indicator": {}
+            },
+            "picker": {},
+            "table": {
+              "header": {}
+            },
+            "xray": {},
+            "yaml": {}
+          },
+          "description": "`views`."
+        }
+      },
+      "type": "object"
+    },
+    "StatusStyle": {
+      "description": "`Status` section of a skin.",
+      "properties": {
+        "addColor": {
+          "description": "`addColor`.",
+          "type": "string"
+        },
+        "completedColor": {
+          "description": "`completedColor`.",
+          "type": "string"
+        },
+        "errorColor": {
+          "description": "`errorColor`.",
+          "type": "string"
+        },
+        "highlightColor": {
+          "description": "`highlightColor`.",
+          "type": "string"
+        },
+        "killColor": {
+          "description": "`killColor`.",
+          "type": "string"
+        },
+        "modifyColor": {
+          "description": "`modifyColor`.",
+          "type": "string"
+        },
+        "newColor": {
+          "description": "`newColor`.",
+          "type": "string"
+        },
+        "pendingColor": {
+          "description": "`pendingColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TableHeaderStyle": {
+      "description": "`TableHeader` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "selectedSortColumnColor": {
+          "description": "`selectedSortColumnColor`.",
+          "type": "string"
+        },
+        "sorterColor": {
+          "description": "`sorterColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TableStyle": {
+      "description": "`Table` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "cursorBgColor": {
+          "description": "`cursorBgColor`.",
+          "type": "string"
+        },
+        "cursorColor": {
+          "description": "`cursorColor` (accepted by many skins, ignored by k9s).",
+          "type": "string"
+        },
+        "cursorFgColor": {
+          "description": "`cursorFgColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "header": {
+          "$ref": "#/$defs/TableHeaderStyle",
+          "default": {},
+          "description": "`header`."
+        },
+        "markColor": {
+          "description": "`markColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TitleStyle": {
+      "description": "`Title` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "counterColor": {
+          "description": "`counterColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "filterColor": {
+          "description": "`filterColor`.",
+          "type": "string"
+        },
+        "highlightColor": {
+          "description": "`highlightColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ViewStyles": {
+      "description": "`Views` section of a skin.",
+      "properties": {
+        "charts": {
+          "$ref": "#/$defs/ChartStyle",
+          "default": {
+            "defaultChartColors": [],
+            "defaultDialColors": [],
+            "resourceColors": {}
+          },
+          "description": "`charts`."
+        },
+        "logs": {
+          "$ref": "#/$defs/LogStyle",
+          "default": {
+            "indicator": {}
+          },
+          "description": "`logs`."
+        },
+        "picker": {
+          "$ref": "#/$defs/PickerStyle",
+          "default": {},
+          "description": "`picker`."
+        },
+        "table": {
+          "$ref": "#/$defs/TableStyle",
+          "default": {
+            "header": {}
+          },
+          "description": "`table`."
+        },
+        "xray": {
+          "$ref": "#/$defs/XrayStyle",
+          "default": {},
+          "description": "`xray`."
+        },
+        "yaml": {
+          "$ref": "#/$defs/YamlStyle",
+          "default": {},
+          "description": "`yaml`."
+        }
+      },
+      "type": "object"
+    },
+    "XrayStyle": {
+      "description": "`Xray` section of a skin.",
+      "properties": {
+        "bgColor": {
+          "description": "`bgColor`.",
+          "type": "string"
+        },
+        "cursorColor": {
+          "description": "`cursorColor`.",
+          "type": "string"
+        },
+        "cursorTextColor": {
+          "description": "`cursorTextColor`.",
+          "type": "string"
+        },
+        "fgColor": {
+          "description": "`fgColor`.",
+          "type": "string"
+        },
+        "graphicColor": {
+          "description": "`graphicColor`.",
+          "type": "string"
+        },
+        "showIcons": {
+          "description": "`showIcons` (present in k9s's stock skin).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "YamlStyle": {
+      "description": "`Yaml` section of a skin.",
+      "properties": {
+        "colonColor": {
+          "description": "`colonColor`.",
+          "type": "string"
+        },
+        "keyColor": {
+          "description": "`keyColor`.",
+          "type": "string"
+        },
+        "valueColor": {
+          "description": "`valueColor`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A skin file: `k9s: { ... }`.",
+  "properties": {
+    "k9s": {
+      "$ref": "#/$defs/Skin",
+      "default": {
+        "body": {},
+        "dialog": {},
+        "frame": {
+          "border": {},
+          "crumbs": {},
+          "menu": {},
+          "status": {},
+          "title": {}
+        },
+        "help": {},
+        "info": {},
+        "prompt": {
+          "border": {}
+        },
+        "views": {
+          "charts": {
+            "defaultChartColors": [],
+            "defaultDialColors": [],
+            "resourceColors": {}
+          },
+          "logs": {
+            "indicator": {}
+          },
+          "picker": {},
+          "table": {
+            "header": {}
+          },
+          "xray": {},
+          "yaml": {}
+        }
+      },
+      "description": "The style root."
+    }
+  },
+  "title": "SkinFile",
+  "type": "object"
+}

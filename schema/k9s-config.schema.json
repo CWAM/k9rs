@@ -1,0 +1,544 @@
+{
+  "$defs": {
+    "GpuVendor": {
+      "anyOf": [
+        {
+          "description": "Shorthand string, e.g. `nvidia.com/gpu`.",
+          "type": "string"
+        },
+        {
+          "description": "Explicit vendor and model.",
+          "properties": {
+            "model": {
+              "description": "Model label.",
+              "type": "string"
+            },
+            "vendor": {
+              "description": "Vendor resource name.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "vendor",
+            "model"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A GPU vendor entry: either `vendor/domain` shorthand or an explicit pair."
+    },
+    "HostPathVolume": {
+      "description": "A host-path volume mount.",
+      "properties": {
+        "hostPath": {
+          "default": "",
+          "description": "Path on the host.",
+          "type": "string"
+        },
+        "mountPath": {
+          "default": "",
+          "description": "Mount path in the container.",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "description": "Volume name.",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": false,
+          "description": "Mount read-only.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ImageScans": {
+      "description": "`imageScans:` section.",
+      "properties": {
+        "enable": {
+          "default": false,
+          "description": "Enable scanning.",
+          "type": "boolean"
+        },
+        "exclusions": {
+          "$ref": "#/$defs/ScanExclusions",
+          "default": {
+            "labels": {},
+            "namespaces": []
+          },
+          "description": "Exclusions."
+        },
+        "namespace": {
+          "description": "Namespace of the scanner.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "K9sSettings": {
+      "description": "Contents of the `k9s:` key.",
+      "properties": {
+        "apiServerTimeout": {
+          "default": "15s",
+          "description": "API server call timeout (Go duration, e.g. `15s`).",
+          "type": "string"
+        },
+        "defaultView": {
+          "default": "",
+          "description": "View to open on start.",
+          "type": "string"
+        },
+        "disablePodCounting": {
+          "default": false,
+          "description": "Disable pod counting in the namespace view.",
+          "type": "boolean"
+        },
+        "gpuVendors": {
+          "additionalProperties": {
+            "$ref": "#/$defs/GpuVendor"
+          },
+          "default": {},
+          "description": "GPU vendor column definitions.",
+          "type": "object"
+        },
+        "imageScans": {
+          "$ref": "#/$defs/ImageScans",
+          "default": {
+            "enable": false,
+            "exclusions": {
+              "labels": {},
+              "namespaces": []
+            }
+          },
+          "description": "Image scan integration."
+        },
+        "liveViewAutoRefresh": {
+          "default": false,
+          "description": "Auto-refresh live (describe/yaml) views.",
+          "type": "boolean"
+        },
+        "logger": {
+          "$ref": "#/$defs/Logger",
+          "default": {
+            "buffer": 5000,
+            "columnLock": false,
+            "disableAutoscroll": false,
+            "logBufferSize": 50,
+            "showTime": false,
+            "sinceSeconds": -1,
+            "tail": 100,
+            "textWrap": false
+          },
+          "description": "Log viewer settings."
+        },
+        "maxConnRetry": {
+          "default": 5,
+          "description": "Connection retries before giving up.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "noExitOnCtrlC": {
+          "default": false,
+          "description": "Do not exit on Ctrl-C.",
+          "type": "boolean"
+        },
+        "portForwardAddress": {
+          "default": "localhost",
+          "description": "Default port-forward bind address.",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": false,
+          "description": "Refuse every mutating action.",
+          "type": "boolean"
+        },
+        "refreshRate": {
+          "default": 2.0,
+          "description": "Refresh rate in seconds.",
+          "format": "float",
+          "type": "number"
+        },
+        "screenDumpDir": {
+          "description": "Where screen dumps go.",
+          "type": "string"
+        },
+        "shellPod": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShellPod"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Node shell pod spec."
+        },
+        "skipLatestRevCheck": {
+          "default": false,
+          "description": "Skip the latest-release check.",
+          "type": "boolean"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds",
+          "default": {
+            "cpu": {
+              "critical": 90,
+              "warn": 70
+            },
+            "memory": {
+              "critical": 90,
+              "warn": 70
+            }
+          },
+          "description": "CPU/memory colouring thresholds."
+        },
+        "ui": {
+          "$ref": "#/$defs/UiSettings",
+          "default": {
+            "crumbsless": false,
+            "defaultsToFullScreen": false,
+            "enableMouse": false,
+            "headless": false,
+            "invert": false,
+            "logo": "",
+            "logoless": false,
+            "noIcons": false,
+            "reactive": false,
+            "skin": "",
+            "splashless": false,
+            "useFullGVRTitle": false
+          },
+          "description": "UI toggles."
+        }
+      },
+      "type": "object"
+    },
+    "LocalObjectReference": {
+      "description": "A `{name: ...}` reference to a secret.",
+      "properties": {
+        "name": {
+          "default": "",
+          "description": "Secret name.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Logger": {
+      "description": "`logger:` section.",
+      "properties": {
+        "buffer": {
+          "default": 5000,
+          "description": "In-memory buffer size (lines).",
+          "format": "int32",
+          "type": "integer"
+        },
+        "columnLock": {
+          "default": false,
+          "description": "Lock the column.",
+          "type": "boolean"
+        },
+        "disableAutoscroll": {
+          "default": false,
+          "description": "Disable autoscroll.",
+          "type": "boolean"
+        },
+        "logBufferSize": {
+          "default": 50,
+          "description": "Streaming channel buffer size.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "showTime": {
+          "default": false,
+          "description": "Show timestamps.",
+          "type": "boolean"
+        },
+        "sinceSeconds": {
+          "default": -1,
+          "description": "Since-seconds window (`-1` = tail).",
+          "format": "int64",
+          "type": "integer"
+        },
+        "tail": {
+          "default": 100,
+          "description": "Initial tail line count.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "textWrap": {
+          "default": false,
+          "description": "Wrap long lines.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ScanExclusions": {
+      "description": "Image-scan exclusions.",
+      "properties": {
+        "labels": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Excluded label key → values.",
+          "type": "object"
+        },
+        "namespaces": {
+          "default": [],
+          "description": "Excluded namespaces.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Warn/critical percentages.",
+      "properties": {
+        "critical": {
+          "default": 90,
+          "description": "Critical percentage.",
+          "format": "int32",
+          "type": "integer"
+        },
+        "warn": {
+          "default": 70,
+          "description": "Warning percentage.",
+          "format": "int32",
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ShellPod": {
+      "description": "`shellPod:` section.",
+      "properties": {
+        "args": {
+          "description": "Arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "command": {
+          "description": "Command.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "hostPathVolume": {
+          "description": "Host path volumes.",
+          "items": {
+            "$ref": "#/$defs/HostPathVolume"
+          },
+          "type": "array"
+        },
+        "image": {
+          "default": "",
+          "description": "Image.",
+          "type": "string"
+        },
+        "imagePullPolicy": {
+          "description": "Image pull policy.",
+          "type": "string"
+        },
+        "imagePullSecrets": {
+          "description": "Image pull secrets.",
+          "items": {
+            "$ref": "#/$defs/LocalObjectReference"
+          },
+          "type": "array"
+        },
+        "labels": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Labels.",
+          "type": "object"
+        },
+        "limits": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Resource limits (`cpu`, `memory`).",
+          "type": "object"
+        },
+        "namespace": {
+          "default": "",
+          "description": "Namespace.",
+          "type": "string"
+        },
+        "tty": {
+          "default": false,
+          "description": "Allocate a TTY.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Thresholds": {
+      "description": "`thresholds:` section.",
+      "properties": {
+        "cpu": {
+          "$ref": "#/$defs/Severity",
+          "default": {
+            "critical": 90,
+            "warn": 70
+          },
+          "description": "CPU thresholds."
+        },
+        "memory": {
+          "$ref": "#/$defs/Severity",
+          "default": {
+            "critical": 90,
+            "warn": 70
+          },
+          "description": "Memory thresholds."
+        }
+      },
+      "type": "object"
+    },
+    "UiSettings": {
+      "description": "`ui:` section.",
+      "properties": {
+        "crumbsless": {
+          "default": false,
+          "description": "Hide the breadcrumbs.",
+          "type": "boolean"
+        },
+        "defaultsToFullScreen": {
+          "default": false,
+          "description": "Open detail views full screen.",
+          "type": "boolean"
+        },
+        "enableMouse": {
+          "default": false,
+          "description": "Enable mouse support.",
+          "type": "boolean"
+        },
+        "headless": {
+          "default": false,
+          "description": "Hide the header.",
+          "type": "boolean"
+        },
+        "invert": {
+          "default": false,
+          "description": "Invert the colours.",
+          "type": "boolean"
+        },
+        "logo": {
+          "default": "",
+          "description": "Logo name.",
+          "type": "string"
+        },
+        "logoless": {
+          "default": false,
+          "description": "Hide the logo.",
+          "type": "boolean"
+        },
+        "noIcons": {
+          "default": false,
+          "description": "Do not use icons.",
+          "type": "boolean"
+        },
+        "reactive": {
+          "default": false,
+          "description": "Update tables reactively.",
+          "type": "boolean"
+        },
+        "skin": {
+          "default": "",
+          "description": "Skin name.",
+          "type": "string"
+        },
+        "splashless": {
+          "default": false,
+          "description": "Skip the splash screen.",
+          "type": "boolean"
+        },
+        "useFullGVRTitle": {
+          "default": false,
+          "description": "Use the full GVR in table titles.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A whole k9s `config.yaml`: `k9s: { ... }`.",
+  "properties": {
+    "k9s": {
+      "$ref": "#/$defs/K9sSettings",
+      "default": {
+        "apiServerTimeout": "15s",
+        "defaultView": "",
+        "disablePodCounting": false,
+        "gpuVendors": {},
+        "imageScans": {
+          "enable": false,
+          "exclusions": {
+            "labels": {},
+            "namespaces": []
+          }
+        },
+        "liveViewAutoRefresh": false,
+        "logger": {
+          "buffer": 5000,
+          "columnLock": false,
+          "disableAutoscroll": false,
+          "logBufferSize": 50,
+          "showTime": false,
+          "sinceSeconds": -1,
+          "tail": 100,
+          "textWrap": false
+        },
+        "maxConnRetry": 5,
+        "noExitOnCtrlC": false,
+        "portForwardAddress": "localhost",
+        "readOnly": false,
+        "refreshRate": 2.0,
+        "shellPod": null,
+        "skipLatestRevCheck": false,
+        "thresholds": {
+          "cpu": {
+            "critical": 90,
+            "warn": 70
+          },
+          "memory": {
+            "critical": 90,
+            "warn": 70
+          }
+        },
+        "ui": {
+          "crumbsless": false,
+          "defaultsToFullScreen": false,
+          "enableMouse": false,
+          "headless": false,
+          "invert": false,
+          "logo": "",
+          "logoless": false,
+          "noIcons": false,
+          "reactive": false,
+          "skin": "",
+          "splashless": false,
+          "useFullGVRTitle": false
+        }
+      },
+      "description": "The settings root."
+    }
+  },
+  "title": "K9sFile",
+  "type": "object"
+}

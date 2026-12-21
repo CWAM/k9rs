@@ -1,0 +1,315 @@
+//! k9rs's own config: imported k9s-equivalent settings plus k9rs-only keys.
+//!
+//! Layering (lowest to highest): defaults < `config.yaml` < `K9RS_*` env < CLI.
+
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::k9s::{Aliases, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views};
+use crate::parse::{ConfigError, Loaded, Warning, load_file};
+use crate::paths::{Env, config_dir_in};
+
+/// File name of the main config inside the config dir.
+pub const CONFIG_FILE: &str = "config.yaml";
+
+/// The k9rs `config.yaml`.
+///
+/// The `k9s:` key holds the settings imported from (and schema-compatible with)
+/// k9s; `k9rs:` holds keys that only k9rs understands. Derefs to
+/// [`K9sSettings`], so `config.read_only` works.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct K9rsConfig {
+    /// k9s-equivalent settings.
+    pub k9s: K9sSettings,
+    /// k9rs-only settings.
+    pub k9rs: K9rsSection,
+}
+
+/// Compatibility alias used by other crates.
+pub type Config = K9rsConfig;
+
+impl Deref for K9rsConfig {
+    type Target = K9sSettings;
+    fn deref(&self) -> &K9sSettings {
+        &self.k9s
+    }
+}
+
+impl DerefMut for K9rsConfig {
+    fn deref_mut(&mut self) -> &mut K9sSettings {
+        &mut self.k9s
+    }
+}
+
+/// `k9rs:` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct K9rsSection {
+    /// Kubeconfig paths or glob patterns, loaded live (never copied). Empty ⇒
+    /// behave like kubectl (`$KUBECONFIG`, then `~/.kube/config`).
+    pub kubeconfigs: Vec<String>,
+    /// Also write the chosen context to kubectl's `current-context`.
+    pub sync_kubectl_context: bool,
+    /// UI frame rate cap.
+    pub fps: u16,
+    /// How often to poll metrics-server, in seconds.
+    pub metrics_interval_secs: u32,
+    /// Key-map preset name (`default`, `vim`, `k9s`, ...).
+    pub keymap: String,
+}
+
+impl Default for K9rsSection {
+    fn default() -> Self {
+        Self {
+            kubeconfigs: Vec::new(),
+            sync_kubectl_context: false,
+            fps: 30,
+            metrics_interval_secs: 10,
+            keymap: "default".to_owned(),
+        }
+    }
+}
+
+/// Overrides from the command line (parsing stays in the binary).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CliOverrides {
+    /// `--readonly`.
+    pub read_only: Option<bool>,
+    /// `--refresh`.
+    pub refresh_rate: Option<f32>,
+    /// `--skin`.
+    pub skin: Option<String>,
+    /// `--headless`.
+    pub headless: Option<bool>,
+    /// `--logoless`.
+    pub logoless: Option<bool>,
+    /// `--crumbsless`.
+    pub crumbsless: Option<bool>,
+    /// `--command` default view.
+    pub default_view: Option<String>,
+    /// `--kubeconfig` (replaces the configured list).
+    pub kubeconfigs: Option<Vec<String>>,
+    /// `--fps`.
+    pub fps: Option<u16>,
+    /// `--keymap`.
+    pub keymap: Option<String>,
+}
+
+/// Result of [`K9rsConfig::load`].
+#[derive(Debug, Clone)]
+pub struct LoadOutcome {
+    /// The effective config (defaults < file < env).
+    pub config: K9rsConfig,
+    /// Problems found (bad file, unknown keys, bad env values).
+    pub warnings: Vec<Warning>,
+    /// The file read, if any.
+    pub path: Option<PathBuf>,
+    /// No k9rs config file exists yet: offer the k9s import.
+    pub first_run: bool,
+}
+
+impl K9rsConfig {
+    /// Load defaults < `<config dir>/config.yaml` < `K9RS_*` env. A missing
+    /// file is not an error (`first_run`); an invalid file is skipped with a
+    /// warning and defaults are used. Never panics.
+    pub fn load(env: &Env) -> LoadOutcome {
+        let dir = config_dir_in(env);
+        let mut out = Self::load_dir(dir.as_deref());
+        let mut ws = out.config.apply_env(env);
+        out.warnings.append(&mut ws);
+        out
+    }
+
+    /// Load `<dir>/config.yaml` only (no env layer).
+    pub fn load_dir(dir: Option<&Path>) -> LoadOutcome {
+        let mut out = LoadOutcome {
+            config: Self::default(),
+            warnings: Vec::new(),
+            path: None,
+            first_run: true,
+        };
+        let Some(path) = dir.map(|d| d.join(CONFIG_FILE)) else {
+            return out;
+        };
+        if !path.exists() {
+            return out;
+        }
+        out.first_run = false;
+        out.path = Some(path.clone());
+        match load_file::<Self>(&path) {
+            Ok(l) => {
+                out.config = l.value;
+                out.warnings = l.warnings;
+            }
+            Err(e) => out.warnings.push(Warning::new(
+                path.display().to_string(),
+                format!("skipped: {}", e.summary()),
+            )),
+        }
+        out
+    }
+
+    /// Apply `K9RS_*` environment overrides; returns warnings for bad values.
+    ///
+    /// Keys: `K9RS_READ_ONLY`, `K9RS_REFRESH_RATE`, `K9RS_SKIN`, `K9RS_FPS`,
+    /// `K9RS_METRICS_INTERVAL_SECS`, `K9RS_KEYMAP`, `K9RS_SYNC_KUBECTL_CONTEXT`.
+    pub fn apply_env(&mut self, env: &Env) -> Vec<Warning> {
+        let mut warns = Vec::new();
+        let mut parse = |key: &str, f: &mut dyn FnMut(&str) -> bool| {
+            if let Some(v) = env.var(key).filter(|v| !f(v)) {
+                warns.push(Warning::new(key, format!("ignoring invalid value {v:?}")));
+            }
+        };
+        parse("K9RS_READ_ONLY", &mut |v| set(v, &mut self.k9s.read_only));
+        parse("K9RS_REFRESH_RATE", &mut |v| {
+            set(v, &mut self.k9s.refresh_rate)
+        });
+        parse("K9RS_FPS", &mut |v| set(v, &mut self.k9rs.fps));
+        parse("K9RS_METRICS_INTERVAL_SECS", &mut |v| {
+            set(v, &mut self.k9rs.metrics_interval_secs)
+        });
+        parse("K9RS_SYNC_KUBECTL_CONTEXT", &mut |v| {
+            set(v, &mut self.k9rs.sync_kubectl_context)
+        });
+        parse("K9RS_SKIN", &mut |v| {
+            v.clone_into(&mut self.k9s.ui.skin);
+            true
+        });
+        parse("K9RS_KEYMAP", &mut |v| {
+            v.clone_into(&mut self.k9rs.keymap);
+            true
+        });
+        warns
+    }
+
+    /// Apply command-line overrides (highest precedence).
+    pub fn apply_cli(&mut self, cli: &CliOverrides) {
+        if let Some(v) = cli.read_only {
+            self.k9s.read_only = v;
+        }
+        if let Some(v) = cli.refresh_rate {
+            self.k9s.refresh_rate = v;
+        }
+        if let Some(v) = &cli.skin {
+            self.k9s.ui.skin.clone_from(v);
+        }
+        if let Some(v) = cli.headless {
+            self.k9s.ui.headless = v;
+        }
+        if let Some(v) = cli.logoless {
+            self.k9s.ui.logoless = v;
+        }
+        if let Some(v) = cli.crumbsless {
+            self.k9s.ui.crumbsless = v;
+        }
+        if let Some(v) = &cli.default_view {
+            self.k9s.default_view.clone_from(v);
+        }
+        if let Some(v) = &cli.kubeconfigs {
+            self.k9rs.kubeconfigs.clone_from(v);
+        }
+        if let Some(v) = cli.fps {
+            self.k9rs.fps = v;
+        }
+        if let Some(v) = &cli.keymap {
+            self.k9rs.keymap.clone_from(v);
+        }
+    }
+}
+
+fn set<T: std::str::FromStr>(v: &str, slot: &mut T) -> bool {
+    match v.parse() {
+        Ok(x) => {
+            *slot = x;
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// The user-editable companion files in a config dir.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserFiles {
+    /// `aliases.yaml`.
+    pub aliases: Aliases,
+    /// `hotkeys.yaml`.
+    pub hotkeys: HotKeys,
+    /// `views.yaml`.
+    pub views: Views,
+    /// `plugins.yaml` merged with `plugins/*.yaml`.
+    pub plugins: Plugins,
+    /// `jumps.yaml`.
+    pub jumps: Jumps,
+}
+
+impl UserFiles {
+    /// Load every companion file in `dir`. Missing files are fine; invalid
+    /// ones are skipped with a warning.
+    pub fn load(dir: &Path) -> Loaded<Self> {
+        let mut warnings = Vec::new();
+        let mut value = Self {
+            aliases: load_opt(&dir.join("aliases.yaml"), &mut warnings),
+            hotkeys: load_opt(&dir.join("hotkeys.yaml"), &mut warnings),
+            views: load_opt(&dir.join("views.yaml"), &mut warnings),
+            jumps: load_opt(&dir.join("jumps.yaml"), &mut warnings),
+            plugins: load_opt(&dir.join("plugins.yaml"), &mut warnings),
+        };
+        if let Ok(rd) = std::fs::read_dir(dir.join("plugins")) {
+            let mut files: Vec<_> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+            files.sort();
+            for f in files.into_iter().filter(|f| crate::import::is_yaml(f)) {
+                let p: Plugins = load_opt(&f, &mut warnings);
+                for (k, v) in p.plugins {
+                    let key = if k.is_empty() {
+                        f.file_stem()
+                            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+                    } else {
+                        k
+                    };
+                    value.plugins.plugins.entry(key).or_insert(v);
+                }
+            }
+        }
+        Loaded { value, warnings }
+    }
+}
+
+fn load_opt<T: serde::de::DeserializeOwned + Default>(
+    path: &Path,
+    warnings: &mut Vec<Warning>,
+) -> T {
+    if !path.exists() {
+        return T::default();
+    }
+    match load_file::<T>(path) {
+        Ok(l) => {
+            warnings.extend(l.warnings);
+            l.value
+        }
+        Err(e) => {
+            warnings.push(Warning::new(
+                path.display().to_string(),
+                format!("skipped: {}", e.summary()),
+            ));
+            T::default()
+        }
+    }
+}
+
+/// Load a skin by name from `<config dir>/skins/<name>.yaml`.
+pub fn load_skin(config_dir: &Path, name: &str) -> Result<Loaded<Skin>, ConfigError> {
+    let name = if name.is_empty() { "stock" } else { name };
+    let path = config_dir.join("skins").join(format!("{name}.yaml"));
+    let l = crate::k9s::parse_skin(
+        &path.display().to_string(),
+        &crate::parse::read_limited(&path)?,
+    )?;
+    Ok(Loaded {
+        value: l.value.k9s,
+        warnings: l.warnings,
+    })
+}

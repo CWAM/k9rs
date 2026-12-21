@@ -1,0 +1,36 @@
+{
+  "$defs": {
+    "ViewSetting": {
+      "description": "Columns and sort of one custom view.",
+      "properties": {
+        "columns": {
+          "default": [],
+          "description": "Column specs, see [`ColumnSpec`].",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sortColumn": {
+          "description": "`NAME:asc|desc`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`views.yaml`.",
+  "properties": {
+    "views": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ViewSetting"
+      },
+      "default": {},
+      "description": "Settings keyed by full GVR, optionally suffixed `@namespace-pattern`.",
+      "type": "object"
+    }
+  },
+  "title": "Views",
+  "type": "object"
+}

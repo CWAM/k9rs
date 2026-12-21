@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`aliases.yaml`.",
+  "properties": {
+    "aliases": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "default": {},
+      "description": "Alias → GVR (`dp: apps/v1/deployments`).",
+      "type": "object"
+    }
+  },
+  "title": "Aliases",
+  "type": "object"
+}

@@ -10,13 +10,15 @@ fn main() -> ExitCode {
         Some("ci") => ci(),
         Some("e2e") => e2e::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("bench") => bench::run(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("schema") => {
-            println!("TODO: schema generation arrives once config types stabilise (Phase 1)");
-            ExitCode::SUCCESS
-        }
+        Some("schema") => schema(),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|e2e|bench|schema>\n\n  ci      fmt --check, clippy -D warnings, test\n  e2e     end-to-end tests on a throwaway kind cluster (see --help)\n  bench   scale benchmark on a KWOK cluster (see --help)\n  schema  write JSON schemas to schema/ (TODO)"
+                "usage: cargo xtask <ci|e2e|bench|schema>
+
+  ci      fmt --check, clippy -D warnings, test
+  e2e     end-to-end tests on a throwaway kind cluster (see --help)
+  bench   scale benchmark on a KWOK cluster (see --help)
+  schema  write JSON schemas to schema/"
             );
             ExitCode::from(2)
         }
@@ -58,5 +60,30 @@ fn ci() -> ExitCode {
         }
     }
     eprintln!("xtask ci: all checks passed");
+    ExitCode::SUCCESS
+}
+
+/// Write the JSON Schemas of the config formats to `schema/` at the workspace root.
+fn schema() -> ExitCode {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("xtask schema: cannot create {}: {e}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    for (name, schema) in k9rs_config::all_schemas() {
+        let path = dir.join(name);
+        let text = match serde_json::to_string_pretty(schema.as_value()) {
+            Ok(t) => t + "\n",
+            Err(e) => {
+                eprintln!("xtask schema: {name}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Err(e) = std::fs::write(&path, text) {
+            eprintln!("xtask schema: cannot write {}: {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+        eprintln!("wrote schema/{name}");
+    }
     ExitCode::SUCCESS
 }
