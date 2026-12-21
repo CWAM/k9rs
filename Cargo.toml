@@ -33,6 +33,7 @@ syntect = { version = "5", default-features = false, features = ["parsing", "def
 
 # async
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures = "0.3"
 
 # text / data
