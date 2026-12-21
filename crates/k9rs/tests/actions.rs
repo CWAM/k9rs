@@ -1,0 +1,734 @@
+//! Actions end to end: keys in the real `Root` → `AppController` → dialogs →
+//! requests observed on the fake API server. Nothing here talks to a cluster,
+//! a terminal or a real plugin process.
+#![allow(clippy::pedantic)]
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use http::Method;
+use k9rs::actions::{InlineSuspend, Runtime, builtin_keys};
+use k9rs::controller::{AppController, ControllerConfig};
+use k9rs::msg::CtlMsg;
+use k9rs::plugin_exec::{Captured, Runner};
+use k9rs::root::Root;
+use k9rs_config::k9s::Plugins;
+use k9rs_core::{Action, Key, KeyCode};
+use k9rs_kube::{ClusterSession, Kubeconfigs};
+use k9rs_plugin::{CommandSpec, PluginSet};
+use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
+use k9rs_testkit::render_to_string;
+use k9rs_tui::{Component, Theme};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+// ------------------------------------------------------------------ fixtures
+
+fn pod(name: &str) -> Value {
+    json!({"apiVersion":"v1","kind":"Pod",
+        "metadata":{"name":name,"namespace":"default","creationTimestamp":"2026-01-01T00:00:00Z",
+            "resourceVersion":"5"},
+        "spec":{"nodeName":"n1","containers":[{"name":"main","image":"nginx:1"}]},
+        "status":{"phase":"Running","containerStatuses":[{"name":"main","ready":true,"restartCount":0,
+            "image":"nginx:1","imageID":"x","state":{"running":{"startedAt":"2026-01-01T00:00:00Z"}}}]}})
+}
+
+fn deployment() -> Value {
+    json!({"apiVersion":"apps/v1","kind":"Deployment",
+        "metadata":{"name":"web","namespace":"default","creationTimestamp":"2026-01-01T00:00:00Z",
+            "resourceVersion":"7","uid":"u1"},
+        "spec":{"replicas":2,"selector":{"matchLabels":{"app":"web"}},
+            "template":{"metadata":{"labels":{"app":"web"}},
+                "spec":{"containers":[{"name":"main","image":"nginx:1"}]}}},
+        "status":{"replicas":2,"readyReplicas":2,"updatedReplicas":2,"availableReplicas":2}})
+}
+
+fn node() -> Value {
+    json!({"apiVersion":"v1","kind":"Node",
+        "metadata":{"name":"n1","creationTimestamp":"2026-01-01T00:00:00Z","resourceVersion":"3"},
+        "spec":{},"status":{"conditions":[{"type":"Ready","status":"True"}],
+            "nodeInfo":{"kubeletVersion":"v1.30.0"}}})
+}
+
+fn discovery_core() -> Value {
+    let res = |plural: &str, kind: &str, ns: bool, short: &[&str]| {
+        json!({"resource":plural,"responseKind":{"group":"","version":"v1","kind":kind},
+            "scope": if ns {"Namespaced"} else {"Cluster"},"singularResource":kind.to_lowercase(),
+            "verbs":["get","list","watch","delete","patch"],"shortNames":short})
+    };
+    json!({"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","metadata":{},
+        "items":[{"versions":[{"version":"v1","freshness":"Current","resources":[
+            res("pods","Pod",true,&["po"]),
+            res("nodes","Node",false,&["no"]),
+            res("events","Event",true,&["ev"])]}]}]})
+}
+
+fn discovery_apis() -> Value {
+    json!({"kind":"APIGroupDiscoveryList","apiVersion":"apidiscovery.k8s.io/v2","metadata":{},
+        "items":[{"metadata":{"name":"apps"},"versions":[{"version":"v1","freshness":"Current","resources":[
+            {"resource":"deployments","responseKind":{"group":"apps","version":"v1","kind":"Deployment"},
+             "scope":"Namespaced","singularResource":"deployment",
+             "verbs":["get","list","watch","delete","patch"],"shortNames":["deploy"]}]}]}]})
+}
+
+type Deny = Arc<Mutex<Vec<(String, String)>>>;
+type Handler = Box<dyn FnMut(&RecordedRequest) -> Option<Reply> + Send>;
+
+fn api(deny: Deny, mut extra: Handler) -> impl FnMut(&RecordedRequest) -> Reply + Send + 'static {
+    move |req| {
+        if let Some(r) = extra(req) {
+            return r;
+        }
+        match (req.method.clone(), req.path.as_str(), req.is_watch()) {
+            (_, "/api", _) => Reply::ok(discovery_core()),
+            (_, "/apis", _) => Reply::ok(discovery_apis()),
+            (_, "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews", _) => {
+                let body = req.json_body().unwrap_or_default();
+                let a = &body["spec"]["resourceAttributes"];
+                let verb = a["verb"].as_str().unwrap_or_default().to_owned();
+                let mut res = a["resource"].as_str().unwrap_or_default().to_owned();
+                if let Some(sub) = a["subresource"].as_str() {
+                    res = format!("{res}/{sub}");
+                }
+                let denied = deny
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(v, r)| *v == verb && *r == res);
+                let mut out = body;
+                out["status"] = json!({"allowed": !denied});
+                Reply::Json(201, out)
+            }
+            (Method::GET, "/api/v1/namespaces/default/pods" | "/api/v1/pods", false) => {
+                Reply::list(vec![pod("web-1"), pod("web-2")], "10")
+            }
+            (
+                Method::GET,
+                "/apis/apps/v1/namespaces/default/deployments" | "/apis/apps/v1/deployments",
+                false,
+            ) => Reply::list(vec![deployment()], "10"),
+            (Method::GET, "/api/v1/nodes", false) => Reply::list(vec![node()], "10"),
+            (Method::GET, _, true) => Reply::Hang,
+            (Method::DELETE, _, _) => Reply::ok(json!({"kind":"Status","status":"Success"})),
+            (Method::PATCH, p, _) if p.ends_with("/scale") => Reply::ok(
+                json!({"kind":"Scale","apiVersion":"autoscaling/v1","metadata":{"name":"web"},
+                "spec":{"replicas":5}}),
+            ),
+            (Method::PATCH, ..) => Reply::ok(deployment()),
+            _ => Reply::not_found(),
+        }
+    }
+}
+
+struct Harness {
+    root: Root,
+    ctl: AppController,
+    ctl_rx: UnboundedReceiver<CtlMsg>,
+    act_rx: UnboundedReceiver<Action>,
+    server: FakeServer,
+}
+
+fn no_extra() -> Handler {
+    Box::new(|_| None)
+}
+
+async fn harness(read_only: bool, deny: &[(&str, &str)], extra: Handler) -> Harness {
+    let (client, handle) = mock_client();
+    let deny: Deny = Arc::new(Mutex::new(
+        deny.iter()
+            .map(|(a, b)| ((*a).into(), (*b).into()))
+            .collect(),
+    ));
+    let server = FakeServer::spawn(handle, api(deny, extra));
+    let (ui_tx, ui_rx) = unbounded_channel();
+    let (act_tx, act_rx) = unbounded_channel();
+    let (ctl_tx, ctl_rx) = unbounded_channel();
+    let mut cfg = ControllerConfig::new(Kubeconfigs::load::<&str>(&[]).unwrap());
+    cfg.namespace = Some(k9rs::command::NsArg::Named("default".into()));
+    cfg.state.read_only = read_only;
+    let mut ctl = AppController::new(cfg, ui_tx, act_tx);
+    ctl.attach(ClusterSession::from_client(client), false)
+        .await
+        .unwrap();
+    let root = Root::new(ctl_tx, ui_rx, Theme::default(), false);
+    Harness {
+        root,
+        ctl,
+        ctl_rx,
+        act_rx,
+        server,
+    }
+}
+
+impl Harness {
+    /// Deliver everything that is pending in both directions.
+    async fn pump(&mut self) {
+        loop {
+            let mut progress = false;
+            while let Ok(a) = self.act_rx.try_recv() {
+                self.root.handle_action(&a);
+                progress = true;
+            }
+            while let Ok(m) = self.ctl_rx.try_recv() {
+                self.ctl.handle(m).await;
+                progress = true;
+            }
+            if !progress {
+                break;
+            }
+        }
+        self.root.handle_action(&Action::Render);
+    }
+
+    async fn settle(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        for _ in 0..500 {
+            self.pump().await;
+            if done(self) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let reqs: Vec<String> = self
+            .server
+            .requests()
+            .iter()
+            .map(|r| format!("{} {}?{}", r.method, r.path, r.query))
+            .collect();
+        panic!("timed out waiting for {what}\n{}\n{reqs:#?}", self.screen());
+    }
+
+    fn screen(&mut self) -> String {
+        render_to_string(120, 30, |f| self.root.draw(f, f.area()))
+    }
+
+    fn press(&mut self, key: Key) {
+        self.root.handle_action(&Action::Key(key));
+    }
+
+    fn type_text(&mut self, s: &str) {
+        for c in s.chars() {
+            self.press(Key::new(KeyCode::Char(c)));
+        }
+    }
+
+    async fn open(&mut self, cmd: &str, row: &str) {
+        self.ctl.handle(CtlMsg::Command(cmd.into())).await;
+        let row = row.to_owned();
+        self.settle("the table rows", move |h| h.screen().contains(&row))
+            .await;
+    }
+
+    fn requests(&self, method: Method) -> Vec<RecordedRequest> {
+        self.server
+            .requests()
+            .into_iter()
+            .filter(|r| r.method == method)
+            .collect()
+    }
+}
+
+fn enter() -> Key {
+    Key::new(KeyCode::Enter)
+}
+
+// --------------------------------------------------------------------- tests
+
+#[tokio::test]
+async fn ctrl_d_opens_a_dialog_and_enter_enter_deletes_with_options() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the delete dialog", |h| h.root.has_dialog()).await;
+    let s = h.screen();
+    assert!(s.contains("Delete pod default/web-1"), "{s}");
+    assert!(s.contains("Propagation") && s.contains("Force"), "{s}");
+    assert!(h.requests(Method::DELETE).is_empty(), "nothing before OK");
+
+    h.press(enter()); // propagation -> force
+    h.press(enter()); // last field: submit
+    h.settle("the DELETE request", |h| {
+        !h.requests(Method::DELETE).is_empty()
+    })
+    .await;
+    let del = &h.requests(Method::DELETE)[0];
+    assert_eq!(del.path, "/api/v1/namespaces/default/pods/web-1");
+    assert_eq!(del.json_body().unwrap()["propagationPolicy"], "Background");
+    h.settle("the flash", |h| {
+        h.screen().contains("Deleted pods default/web-1")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn escape_cancels_without_a_request() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("dialog", |h| h.root.has_dialog()).await;
+    h.press(Key::new(KeyCode::Esc));
+    h.pump().await;
+    assert!(!h.root.has_dialog());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.pump().await;
+    assert!(h.requests(Method::DELETE).is_empty());
+}
+
+#[tokio::test]
+async fn read_only_mode_blocks_mutating_keys_with_a_flash() {
+    let mut h = harness(true, &[], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the read-only flash", |h| h.screen().contains("read-only"))
+        .await;
+    assert!(!h.root.has_dialog());
+    assert!(h.requests(Method::DELETE).is_empty());
+    // And the hints do not advertise mutating keys.
+    assert!(!h.screen().contains("<ctrl-d>"));
+}
+
+#[tokio::test]
+async fn rbac_denied_action_explains_why() {
+    let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the denial", |h| {
+        h.screen().contains("you cannot delete pods")
+    })
+    .await;
+    assert!(!h.root.has_dialog());
+    assert!(h.requests(Method::DELETE).is_empty());
+}
+
+#[tokio::test]
+async fn footer_hints_come_from_the_available_actions() {
+    let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.settle("hints", |h| h.screen().contains("<e> edit")).await;
+    let s = h.screen();
+    assert!(
+        !s.contains("<ctrl-d>"),
+        "denied actions are not advertised\n{s}"
+    );
+}
+
+#[tokio::test]
+async fn scale_dialog_is_prefilled_and_patches_the_scale_subresource() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("deploy", "web").await;
+    h.press(Key::new(KeyCode::Char('s')));
+    h.settle("scale dialog", |h| h.root.has_dialog()).await;
+    let s = h.screen();
+    assert!(s.contains("Scale deployment default/web"), "{s}");
+    assert!(
+        s.contains("Replicas: 2"),
+        "prefilled with the current count\n{s}"
+    );
+    h.press(Key::new(KeyCode::Backspace));
+    h.type_text("5");
+    h.press(enter());
+    h.settle("scale patch", |h| {
+        h.requests(Method::PATCH)
+            .iter()
+            .any(|r| r.path.ends_with("/scale"))
+    })
+    .await;
+    let r = h
+        .requests(Method::PATCH)
+        .into_iter()
+        .find(|r| r.path.ends_with("/scale"))
+        .unwrap();
+    assert_eq!(
+        r.path,
+        "/apis/apps/v1/namespaces/default/deployments/web/scale"
+    );
+    assert_eq!(r.json_body().unwrap(), json!({"spec":{"replicas":5}}));
+}
+
+#[tokio::test]
+async fn deleting_a_node_requires_typing_its_name() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("no", "n1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("options", |h| h.root.has_dialog()).await;
+    h.press(enter());
+    h.press(enter());
+    h.settle("type-name dialog", |h| h.screen().contains("to confirm"))
+        .await;
+    assert!(h.requests(Method::DELETE).is_empty());
+    // A wrong name does not confirm.
+    h.type_text("n2");
+    h.press(enter());
+    h.pump().await;
+    assert!(h.screen().contains("does not match"));
+    assert!(h.requests(Method::DELETE).is_empty());
+    h.press(Key::new(KeyCode::Backspace));
+    h.type_text("1");
+    h.press(enter());
+    h.settle("DELETE node", |h| !h.requests(Method::DELETE).is_empty())
+        .await;
+    assert_eq!(h.requests(Method::DELETE)[0].path, "/api/v1/nodes/n1");
+}
+
+#[tokio::test]
+async fn marked_pods_are_deleted_together_after_typing_the_count() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("po", "web-2").await;
+    h.press(Key::new(KeyCode::Char(' ')));
+    h.press(Key::new(KeyCode::Char('j')));
+    h.press(Key::new(KeyCode::Char(' ')));
+    h.press(Key::ctrl('d'));
+    h.settle("options", |h| h.root.has_dialog()).await;
+    assert!(h.screen().contains("2 pods"));
+    h.press(enter());
+    h.press(enter());
+    h.settle("type-name", |h| h.screen().contains("Type delete 2"))
+        .await;
+    h.type_text("delete 2");
+    h.press(enter());
+    h.settle("two DELETEs", |h| h.requests(Method::DELETE).len() == 2)
+        .await;
+    let mut paths: Vec<_> = h
+        .requests(Method::DELETE)
+        .into_iter()
+        .map(|r| r.path)
+        .collect();
+    paths.sort();
+    assert_eq!(
+        paths,
+        [
+            "/api/v1/namespaces/default/pods/web-1",
+            "/api/v1/namespaces/default/pods/web-2"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn y_and_d_still_open_yaml_and_describe() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::new(KeyCode::Char('y')));
+    h.settle("yaml view", |h| h.screen().contains("kind: Pod"))
+        .await;
+}
+
+#[tokio::test]
+async fn logs_and_decode_keys_reach_the_views_not_a_placeholder() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("po", "web-1").await;
+    // Footer hints advertise them.
+    h.settle("hints", |h| h.screen().contains("<l> logs")).await;
+    h.press(Key::new(KeyCode::Char('x')));
+    h.settle("the decode flash", |h| {
+        h.screen().contains("x decodes secrets only")
+    })
+    .await;
+    h.press(Key::new(KeyCode::Char('l')));
+    h.settle("the log view", |h| h.root.depth() == 2).await;
+    assert!(!h.screen().contains("not implemented"));
+}
+
+// ------------------------------------------------------------------- plugins
+
+#[derive(Default)]
+struct FakeRunner {
+    fg: Mutex<Vec<CommandSpec>>,
+    bg: Mutex<Vec<CommandSpec>>,
+}
+
+impl Runner for FakeRunner {
+    fn foreground(&self, spec: &CommandSpec) -> std::io::Result<Option<i32>> {
+        self.fg.lock().unwrap().push(spec.clone());
+        Ok(Some(0))
+    }
+    fn background(&self, spec: &CommandSpec) -> std::io::Result<Captured> {
+        self.bg.lock().unwrap().push(spec.clone());
+        Ok(Captured {
+            code: Some(0),
+            output: "plugin says hi\n".into(),
+        })
+    }
+}
+
+fn with_plugins(h: &mut Harness, yaml: &str) -> Arc<FakeRunner> {
+    let plugins: Plugins = serde_saphyr::from_str(yaml).unwrap();
+    let keys = builtin_keys();
+    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let (set, warnings) = PluginSet::from_config(&plugins, &keys);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let runner = Arc::new(FakeRunner::default());
+    h.ctl.set_runtime(Runtime {
+        suspend: Arc::new(InlineSuspend),
+        runner: runner.clone(),
+        plugins: Arc::new(set),
+        ..Runtime::default()
+    });
+    runner
+}
+
+#[tokio::test]
+async fn plugin_key_builds_the_expected_argv_without_spawning() {
+    let mut h = harness(false, &[], no_extra()).await;
+    let runner = with_plugins(
+        &mut h,
+        r"
+plugins:
+  who:
+    shortCut: Ctrl-T
+    description: who am i
+    scopes: [pods]
+    command: echo
+    args: [$NAMESPACE, $NAME, $COL-STATUS, $CONTEXT, $FILTER]
+  other:
+    shortCut: Ctrl-Y
+    scopes: [deployments]
+    command: echo
+",
+    );
+    h.open("po", "web-1").await;
+    h.settle("plugin hint", |h| h.screen().contains("who am i"))
+        .await;
+    h.press(Key::ctrl('y')); // other scope: ignored
+    h.press(Key::ctrl('t'));
+    h.settle("plugin run", |_| !runner.fg.lock().unwrap().is_empty())
+        .await;
+    let spec = runner.fg.lock().unwrap()[0].clone();
+    assert_eq!(spec.program, "echo");
+    assert_eq!(
+        spec.args,
+        ["default", "web-1", "Running", "default", "web-1"],
+        "FILTER falls back to the name"
+    );
+    assert_eq!(runner.fg.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn plugin_inputs_confirm_and_background_output_viewer() {
+    let mut h = harness(false, &[], no_extra()).await;
+    let runner = with_plugins(
+        &mut h,
+        r"
+plugins:
+  ask:
+    shortCut: Ctrl-T
+    scopes: [all]
+    background: true
+    command: tool
+    args: [--msg, $INPUT_MSG, $NAME]
+    inputs:
+      - {name: msg, type: string, default: hello, required: true}
+",
+    );
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('t'));
+    h.settle("input form", |h| h.screen().contains("Plugin ask"))
+        .await;
+    h.press(Key::new(KeyCode::Char('!')));
+    h.press(enter()); // single field: submit
+    h.settle("confirm", |h| h.screen().contains("Run plugin ask?"))
+        .await;
+    assert!(runner.bg.lock().unwrap().is_empty());
+    h.press(Key::new(KeyCode::Char('y')));
+    h.settle("viewer", |h| h.screen().contains("plugin says hi"))
+        .await;
+    assert_eq!(
+        runner.bg.lock().unwrap()[0].args,
+        ["--msg", "hello!", "web-1"]
+    );
+    assert!(runner.fg.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn dangerous_plugins_need_the_name_typed_and_hide_in_read_only() {
+    let yaml = r"
+plugins:
+  nuke:
+    shortCut: Ctrl-T
+    scopes: [pods]
+    dangerous: true
+    command: nuke
+    args: [$NAME]
+";
+    let mut h = harness(false, &[], no_extra()).await;
+    let runner = with_plugins(&mut h, yaml);
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('t'));
+    h.settle("type-name", |h| h.screen().contains("Type web-1"))
+        .await;
+    h.type_text("web-1");
+    h.press(enter());
+    h.settle("run", |_| !runner.fg.lock().unwrap().is_empty())
+        .await;
+    assert_eq!(runner.fg.lock().unwrap()[0].args, ["web-1"]);
+
+    let mut ro = harness(true, &[], no_extra()).await;
+    let runner = with_plugins(&mut ro, yaml);
+    ro.open("po", "web-1").await;
+    ro.press(Key::ctrl('t'));
+    ro.pump().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    ro.pump().await;
+    assert!(!ro.root.has_dialog());
+    assert!(runner.fg.lock().unwrap().is_empty());
+}
+
+// -------------------------------------------------------------------- editor
+
+#[cfg(unix)]
+mod editor {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn script(dir: &Path, body: &str) -> String {
+        let path = dir.join("editor.sh");
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn set_editor(h: &mut Harness, editor: String) {
+        h.ctl.set_runtime(Runtime {
+            suspend: Arc::new(InlineSuspend),
+            editor,
+            ..Runtime::default()
+        });
+    }
+
+    fn apply_requests(h: &Harness) -> Vec<RecordedRequest> {
+        h.requests(Method::PATCH)
+            .into_iter()
+            .filter(|r| !r.path.ends_with("/scale"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn edit_applies_the_change_with_server_side_apply() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(false, &[], no_extra()).await;
+        // `sed -i.bak` works with both GNU and BSD sed.
+        set_editor(
+            &mut h,
+            script(dir.path(), "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\""),
+        );
+        h.open("deploy", "web").await;
+        h.press(Key::new(KeyCode::Char('e')));
+        h.settle("apply request", |h| !apply_requests(h).is_empty())
+            .await;
+        let r = &apply_requests(&h)[0];
+        assert_eq!(r.path, "/apis/apps/v1/namespaces/default/deployments/web");
+        assert_eq!(
+            r.content_type.as_deref(),
+            Some("application/apply-patch+yaml")
+        );
+        assert_eq!(r.query_param("fieldManager"), Some("k9rs"));
+        let body = r.json_body().unwrap();
+        assert_eq!(body["spec"]["replicas"], 4);
+        assert_eq!(
+            body["metadata"]["resourceVersion"], "7",
+            "optimistic concurrency token is sent"
+        );
+        assert!(
+            body["spec"].get("template").is_none(),
+            "only the diff is applied"
+        );
+        h.settle("flash", |h| h.screen().contains("Edited")).await;
+    }
+
+    #[tokio::test]
+    async fn unchanged_edit_says_so_and_sends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(false, &[], no_extra()).await;
+        set_editor(&mut h, script(dir.path(), "true"));
+        h.open("deploy", "web").await;
+        h.press(Key::new(KeyCode::Char('e')));
+        h.settle("flash", |h| h.screen().contains("no changes"))
+            .await;
+        assert!(apply_requests(&h).is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_yaml_reopens_the_editor_with_the_error_as_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display();
+        let mut h = harness(false, &[], no_extra()).await;
+        // Run 0 saves broken YAML; run 1 records what it was shown, then fixes it.
+        let body = format!(
+            r#"n=$(cat "{d}/count" 2>/dev/null || echo 0)
+echo $((n+1)) > "{d}/count"
+cp "$1" "{d}/seen.$n"
+if [ "$n" = 0 ]; then
+  printf 'spec: [unclosed\n' > "$1"
+else
+  sed -i.bak 's/replicas: 2/replicas: 6/' "{d}/orig.yaml"
+  grep -v '^#' "{d}/orig.yaml" > "$1"
+fi"#
+        );
+        set_editor(&mut h, script(dir.path(), &body));
+        // The pristine text run 1 will "fix": the object as the editor first sees it.
+        let obj = deployment();
+        std::fs::write(
+            dir.path().join("orig.yaml"),
+            k9rs_kube::ops::edit_prepare(&obj),
+        )
+        .unwrap();
+        h.open("deploy", "web").await;
+        h.press(Key::new(KeyCode::Char('e')));
+        h.settle("apply request", |h| !apply_requests(h).is_empty())
+            .await;
+        let seen = std::fs::read_to_string(dir.path().join("seen.1")).unwrap();
+        assert!(seen.starts_with("# "), "error banner first:\n{seen}");
+        assert!(seen.contains("not valid YAML"), "{seen}");
+        assert!(
+            seen.contains("spec: [unclosed"),
+            "the user's text is kept:\n{seen}"
+        );
+        assert_eq!(
+            apply_requests(&h)[0].json_body().unwrap()["spec"]["replicas"],
+            6
+        );
+    }
+
+    fn conflict_reply(req: &RecordedRequest) -> Option<Reply> {
+        let is_apply = req.method == Method::PATCH && !req.path.ends_with("/scale");
+        if !is_apply || req.query_param("force") == Some("true") {
+            return None;
+        }
+        Some(Reply::Json(
+            409,
+            json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","code":409,
+                "reason":"Conflict","message":"Apply failed with 1 conflict",
+                "details":{"causes":[{"reason":"FieldManagerConflict",
+                    "message":"conflict with \"kubectl\" using apps/v1",
+                    "field":".spec.replicas"}]}}),
+        ))
+    }
+
+    #[tokio::test]
+    async fn field_conflicts_offer_force_and_force_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(false, &[], Box::new(conflict_reply)).await;
+        set_editor(
+            &mut h,
+            script(dir.path(), "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\""),
+        );
+        h.open("deploy", "web").await;
+        h.press(Key::new(KeyCode::Char('e')));
+        h.settle("conflict picker", |h| {
+            h.screen().contains("Field conflicts")
+        })
+        .await;
+        let s = h.screen();
+        assert!(s.contains(".spec.replicas (managed by kubectl)"), "{s}");
+        assert!(s.contains("Force") && s.contains("Re-edit") && s.contains("Cancel"));
+        // The default is "re-edit"; move up to "force" and accept.
+        h.press(Key::new(KeyCode::Char('k')));
+        h.press(enter());
+        h.settle("forced apply", |h| {
+            apply_requests(h)
+                .iter()
+                .any(|r| r.query_param("force") == Some("true"))
+        })
+        .await;
+        h.settle("flash", |h| h.screen().contains("Edited")).await;
+    }
+}

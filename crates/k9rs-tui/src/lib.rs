@@ -19,6 +19,7 @@ pub mod chrome;
 pub mod color;
 pub mod component;
 pub mod detail;
+pub mod dialog;
 pub mod home;
 pub mod input;
 pub mod jobs;
@@ -37,8 +38,12 @@ pub mod widgets;
 
 pub use app::App;
 pub use color::ColorMode;
-pub use component::{Component, KeyHint};
+pub use component::{Component, KeyHint, Selection};
 pub use detail::{DetailView, Highlighter};
+pub use dialog::{
+    ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog,
+    PickerDialog, TypeNameDialog,
+};
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};
 pub use log_view::{LogLine, LogStatus, LogView, LogViewConfig};

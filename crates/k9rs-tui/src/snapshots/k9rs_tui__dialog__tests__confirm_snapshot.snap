@@ -1,0 +1,14 @@
+---
+source: crates/k9rs-tui/src/dialog.rs
+expression: shot(&mut confirm())
+---
+
+
+
+
+          ┌ Delete ──────────────────────────────┐
+          │ Delete pod default/web-1?            │
+          │ propagation: background              │
+          │                                      │
+          │  Yes (y)    No (n)                   │
+          └──────────────────────────────────────┘

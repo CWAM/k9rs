@@ -8,7 +8,7 @@ use k9rs_filter::{FilterError, FilterSpec};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::component::{Component, KeyHint};
+use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 use crate::jobs::{Blocking, Executor, LatestWins};
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
@@ -16,18 +16,6 @@ use crate::theme::Theme;
 use crate::widgets::{
     CellHighlight, ResourceTable, RowRef, RowSource, SortDir, SortIndicator, TableState,
 };
-
-/// Prefix of the [`Action::Command`] a [`TableView`] emits on Enter:
-/// `drill <namespace/name>`. Use [`parse_drill`] to read it.
-// TODO(merge): replace with a dedicated `Action::Select(ObjectKey)` once core has one.
-pub const DRILL_COMMAND: &str = "drill";
-
-/// Parse a command produced by Enter on a row: returns the `ns/name` argument.
-pub fn parse_drill(command: &str) -> Option<&str> {
-    command
-        .strip_prefix(DRILL_COMMAND)
-        .and_then(|r| r.strip_prefix(' '))
-}
 
 /// Above this many rows, filtering and sorting run on a background job
 /// ([`LatestWins`]) instead of the render path.
@@ -268,6 +256,31 @@ impl TableView {
             .and_then(|k| self.store.get(k))
     }
 
+    /// Key of the row under the cursor.
+    pub fn selected_key(&self) -> Option<&ObjectKey> {
+        self.order.get(self.state.selected())
+    }
+
+    /// Marked rows that are currently visible, in display order.
+    pub fn marked_keys(&self) -> Vec<&ObjectKey> {
+        self.order
+            .iter()
+            .filter(|k| self.marks.contains(*k))
+            .collect()
+    }
+
+    /// `(column name, displayed text)` of the cursor row, for every column.
+    pub fn selected_cells(&self) -> Vec<(String, String)> {
+        let Some(row) = self.selected() else {
+            return Vec::new();
+        };
+        self.columns
+            .iter()
+            .zip(&row.cells)
+            .map(|(c, v)| (c.name.clone(), v.display(self.now)))
+            .collect()
+    }
+
     /// Marked rows (keys).
     pub fn marked(&self) -> &HashSet<ObjectKey> {
         &self.marks
@@ -422,9 +435,9 @@ impl TableView {
             ids::SORT_AGE => return self.set_sort_column("AGE"),
             ids::SORT_STATUS => return self.set_sort_column("STATUS"),
             ids::ENTER => {
-                return self.selected().map_or_else(Vec::new, |r| {
-                    vec![Action::Command(format!("{DRILL_COMMAND} {}", r.key))]
-                });
+                return self
+                    .selected_key()
+                    .map_or_else(Vec::new, |k| vec![Action::Select(k.clone())]);
             }
             _ => return Vec::new(),
         }
@@ -434,7 +447,10 @@ impl TableView {
     fn on_key(&mut self, key: Key) -> Vec<Action> {
         match self.matcher.feed(&self.keymap, key) {
             Lookup::Action(id) => self.do_action(&id),
-            Lookup::Pending | Lookup::None => Vec::new(),
+            Lookup::Pending => Vec::new(),
+            // Not ours: pass it up so the application can look it up in the
+            // action table (delete, scale, plugins, ...).
+            Lookup::None => vec![Action::Key(key)],
         }
     }
 
@@ -590,6 +606,15 @@ impl Component for TableView {
             }
         }
         vec![Action::Render]
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        Some(Selection {
+            key: self.selected_key().cloned(),
+            marked: self.marked_keys().into_iter().cloned().collect(),
+            columns: self.selected_cells(),
+            filter: self.filter_text.clone(),
+        })
     }
 
     fn title(&self) -> String {
@@ -835,8 +860,35 @@ mod tests {
         }));
         assert!(v.marked().is_empty());
         let out = v.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
-        assert_eq!(out, vec![Action::Command("drill default/job-x".into())]);
-        assert_eq!(parse_drill("drill default/job-x"), Some("default/job-x"));
+        let key = ObjectKey::new(gvr(), Some("default".into()), "job-x");
+        assert_eq!(out, vec![Action::Select(key.clone())]);
+        assert_eq!(v.selected_key(), Some(&key));
+    }
+
+    #[test]
+    fn selection_exposes_cursor_marks_and_cells() {
+        let mut v = view();
+        press(&mut v, ' ');
+        press(&mut v, 'j');
+        press(&mut v, ' ');
+        let sel = v.selection().unwrap();
+        assert_eq!(sel.key.as_ref().map(|k| k.name.as_str()), Some("db-0"));
+        let marked: Vec<_> = sel.marked.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(marked, ["api-1", "db-0"]);
+        assert!(sel.columns.contains(&("STATUS".into(), "Pending".into())));
+        assert!(sel.columns.contains(&("NODE".into(), "node-1".into())));
+    }
+
+    #[test]
+    fn unbound_keys_pass_up_but_bound_ones_do_not() {
+        let mut v = view();
+        let k = Key::ctrl('d');
+        // ctrl-d is half-page-down in this keymap: consumed.
+        assert_eq!(v.handle_action(&Action::Key(k)), vec![Action::Render]);
+        assert_eq!(
+            press(&mut v, 'x'),
+            vec![Action::Key(Key::new(KeyCode::Char('x')))]
+        );
     }
 
     #[test]

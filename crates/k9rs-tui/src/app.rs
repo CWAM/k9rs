@@ -19,8 +19,38 @@ pub const TICK_RATE: Duration = Duration::from_secs(1);
 /// Upper bound on redraws per second is `1 / RENDER_INTERVAL`.
 pub const RENDER_INTERVAL: Duration = Duration::from_millis(33);
 
+type SuspendJob = Box<dyn FnOnce() + Send>;
+
+/// Hands blocking work that needs the real terminal (an editor, a shell, a
+/// plugin) to the event loop. See [`App::suspender`].
+#[derive(Clone)]
+pub struct Suspender {
+    tx: UnboundedSender<SuspendJob>,
+}
+
+impl Suspender {
+    /// Run `f` with the terminal restored to cooked mode on the main screen and
+    /// terminal input paused, then re-enter the TUI and redraw everything
+    /// (also after a resize that happened meanwhile, k9s #4425). `None` if the
+    /// event loop is gone.
+    pub async fn run<R: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> Option<R> {
+        let (done, wait) = tokio::sync::oneshot::channel();
+        let job: SuspendJob = Box::new(move || {
+            // The receiver only disappears if the caller was cancelled.
+            let _ = done.send(f());
+        });
+        self.tx.send(job).ok()?;
+        wait.await.ok()
+    }
+}
+
 /// Owns the root component and drives the loop.
 pub struct App {
+    suspend_tx: UnboundedSender<SuspendJob>,
+    suspend_rx: UnboundedReceiver<SuspendJob>,
     root: Box<dyn Component>,
     tx: UnboundedSender<Action>,
     rx: UnboundedReceiver<Action>,
@@ -33,7 +63,10 @@ impl App {
     /// Create an app around a root component. The first frame is always drawn.
     pub fn new(root: Box<dyn Component>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
+        let (suspend_tx, suspend_rx) = mpsc::unbounded_channel();
         Self {
+            suspend_tx,
+            suspend_rx,
             root,
             tx,
             rx,
@@ -78,6 +111,13 @@ impl App {
         }
     }
 
+    /// A handle for running terminal-owning child processes (see [`Suspender`]).
+    pub fn suspender(&self) -> Suspender {
+        Suspender {
+            tx: self.suspend_tx.clone(),
+        }
+    }
+
     /// A sender for injecting actions from other tasks (e.g. kube deltas).
     pub fn action_sender(&self) -> UnboundedSender<Action> {
         self.tx.clone()
@@ -114,6 +154,24 @@ impl App {
         Ok(())
     }
 
+    /// Forget what is on screen after someone else wrote to it, adapting to a
+    /// resize that happened meanwhile.
+    ///
+    /// Deliberately not `Terminal::clear`: that asks the terminal for the cursor
+    /// position, and a lost reply would end the application.
+    fn redraw_from_scratch<B: Backend>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+    ) -> Result<(), B::Error> {
+        // Best effort: resizing also queries the cursor; `draw` retries it.
+        let _ = terminal.autoresize();
+        terminal.backend_mut().clear()?;
+        // Blank the "previous frame" so the next draw writes every cell.
+        terminal.swap_buffers();
+        self.dirty = true;
+        Ok(())
+    }
+
     /// Run until quit.
     pub async fn run<B>(&mut self, terminal: &mut Terminal<B>) -> io::Result<()>
     where
@@ -136,6 +194,19 @@ impl App {
                     None => break,
                 },
                 Some(a) = self.rx.recv() => self.update(&a),
+                Some(job) = self.suspend_rx.recv() => {
+                    // Stop reading the terminal before the child needs it.
+                    drop(events);
+                    let _ = crate::terminal::restore();
+                    // A panic in the job must not take the loop down.
+                    let _ = tokio::task::spawn_blocking(job).await;
+                    crate::terminal::enter(self.mouse)?;
+                    self.redraw_from_scratch(terminal)?;
+                    // Only now: anything above that queries the terminal must
+                    // not compete with a reader for the reply.
+                    events = EventStream::new();
+                    self.dirty = true;
+                }
                 _ = tick.tick() => self.update(&Action::Tick),
                 _ = render.tick() => self.render(terminal)?,
             }
@@ -159,6 +230,20 @@ mod tests {
         let queued = app.rx.try_recv().unwrap();
         app.update(&queued);
         assert!(app.should_quit());
+    }
+
+    #[test]
+    fn redraw_from_scratch_repaints_every_cell() {
+        use ratatui::backend::Backend as _;
+        let mut app = App::new(Box::new(Home::new()));
+        let mut term = Terminal::new(TestBackend::new(40, 6)).unwrap();
+        app.render(&mut term).unwrap();
+        let before = term.backend().buffer().clone();
+        // A child process wrote over the screen.
+        term.backend_mut().clear().unwrap();
+        app.redraw_from_scratch(&mut term).unwrap();
+        app.render(&mut term).unwrap();
+        assert_eq!(term.backend().buffer(), &before);
     }
 
     #[test]

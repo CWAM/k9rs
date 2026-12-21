@@ -1,0 +1,14 @@
+---
+source: crates/k9rs-tui/src/dialog.rs
+expression: shot(&mut d)
+---
+
+
+
+          ┌ Drain node ──────────────────────────┐
+          │ Evict every pod from node worker-1.  │
+          │                                      │
+          │ Type worker-1 to confirm:            │
+          │ worker                               │
+          │ Enter confirms, Esc cancels          │
+          └──────────────────────────────────────┘

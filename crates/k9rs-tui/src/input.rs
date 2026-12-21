@@ -4,7 +4,7 @@ use crossterm::event::{
     Event, KeyCode as CtCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
-use k9rs_core::{Action, Key, KeyCode};
+use k9rs_core::{Action, Key, KeyCode, MouseAction};
 
 /// Convert a crossterm key event. Release/repeat events (Windows) yield `None`.
 pub fn map_key(ev: KeyEvent) -> Option<Key> {
@@ -78,6 +78,14 @@ pub fn map_event(ev: &Event) -> Option<Action> {
             }
         }
         Event::Resize(w, h) => Some(Action::Resize(*w, *h)),
+        Event::Paste(text) => Some(Action::Paste(text.clone())),
+        Event::Mouse(m) => map_mouse(*m).map(|m| {
+            Action::Mouse(match m {
+                MouseInput::Click { col, row } => MouseAction::Click { col, row },
+                MouseInput::ScrollUp => MouseAction::ScrollUp,
+                MouseInput::ScrollDown => MouseAction::ScrollDown,
+            })
+        }),
         _ => None,
     }
 }
@@ -90,6 +98,29 @@ mod tests {
     fn ctrl_c_quits() {
         let ev = Event::Key(KeyEvent::new(CtCode::Char('c'), KeyModifiers::CONTROL));
         assert_eq!(map_event(&ev), Some(Action::Quit));
+    }
+
+    #[test]
+    fn paste_and_mouse_become_actions() {
+        assert_eq!(
+            map_event(&Event::Paste("a\nb".into())),
+            Some(Action::Paste("a\nb".into()))
+        );
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 3,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert_eq!(
+            map_event(&Event::Mouse(click)),
+            Some(Action::Mouse(MouseAction::Click { col: 3, row: 4 }))
+        );
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            ..click
+        };
+        assert_eq!(map_event(&Event::Mouse(moved)), None);
     }
 
     #[test]

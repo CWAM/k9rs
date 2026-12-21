@@ -34,6 +34,13 @@ pub fn init() -> io::Result<Tui> {
 /// Like [`init`], optionally capturing the mouse (which disables native text
 /// selection in most terminals, so it is opt-in).
 pub fn init_with(mouse: bool) -> io::Result<Tui> {
+    enter(mouse)?;
+    Terminal::new(CrosstermBackend::new(io::stdout()))
+}
+
+/// Enter raw mode and the alternate screen (the terminal modes of [`init_with`]
+/// without building a new `Terminal`). Used to resume after a suspend.
+pub fn enter(mouse: bool) -> io::Result<()> {
     enable_raw_mode()?;
     let mut out = io::stdout();
     out.execute(EnterAlternateScreen)?;
@@ -41,7 +48,7 @@ pub fn init_with(mouse: bool) -> io::Result<Tui> {
     if mouse {
         out.execute(EnableMouseCapture)?;
     }
-    Terminal::new(CrosstermBackend::new(io::stdout()))
+    Ok(())
 }
 
 /// Leave the alternate screen and raw mode. Safe to call more than once.

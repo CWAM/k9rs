@@ -1,0 +1,15 @@
+---
+source: crates/k9rs-tui/src/dialog.rs
+expression: shot(&mut d)
+---
+
+
+          ┌ Scale ───────────────────────────────┐
+          │ deployment default/web               │
+          │                                      │
+          │ Replicas: 2                          │
+          │     Wait: [ ]                        │
+          │   Policy: < background >             │
+          │                                      │
+          │  OK    Cancel                        │
+          └──────────────────────────────────────┘

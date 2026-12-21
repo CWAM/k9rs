@@ -1,0 +1,1088 @@
+//! Mutating actions in the app: key → action table → dialogs → `k9rs_kube::ops`.
+//!
+//! The UI root forwards every key the table does not bind as
+//! [`CtlMsg::Key`](crate::msg::CtlMsg::Key) together with the table's selection.
+//! The controller turns that into a [`ViewCtx`] and calls
+//! [`ActionService::on_key`], which runs the whole flow on a background task:
+//!
+//! 1. resolve what is available for the view with
+//!    [`k9rs_resources::actions::available_actions`] (RBAC answers come from the
+//!    cached `AccessCache`; read-only mode is applied *there*, nowhere else);
+//! 2. find the action or plugin bound to the key; disabled actions explain why
+//!    in the flash line, mutating keys in read-only mode say so;
+//! 3. ask the user through modal dialogs ([`Io::ask`] sends a
+//!    [`UiCmd::Dialog`] and awaits the answer the root sends back as
+//!    [`CtlMsg::Dialog`](crate::msg::CtlMsg::Dialog));
+//! 4. call the matching `ops` function and report [`OpOutcome`]/[`OpError`] in the
+//!    flash line.
+//!
+//! Flows are plain `async fn`s over [`Io`], so tests drive them with a fake API
+//! server and answer dialogs programmatically.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use futures::future::{BoxFuture, join_all};
+use k9rs_core::{Action, Gvr, Key, ObjectKey};
+use k9rs_kube::AccessCache;
+use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResult, Propagation};
+use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
+use k9rs_resources::Descriptor;
+use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
+use k9rs_tui::keymap::{ids, normalize};
+use k9rs_tui::{
+    ConfirmDialog, Dialog, DialogValue, FieldKind, FieldSpec, InputDialog, KeyHint, KeySpec,
+    Keymap, Selection, TypeNameDialog,
+};
+use kube::Client;
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::oneshot;
+
+use crate::live::Store;
+use crate::msg::UiCmd;
+use crate::plugin_exec::{self, Runner, SystemRunner};
+
+// ------------------------------------------------------------------- keymap
+
+/// The key bindings of table views: the k9s preset minus the bindings that
+/// would shadow action keys (`ctrl-d` is *delete* in k9s, not half-page-down;
+/// `l` is *logs*, not "right").
+pub fn table_keymap() -> Keymap {
+    let mut over: HashMap<String, Vec<KeySpec>> = HashMap::new();
+    over.insert(ids::HALF_DOWN.to_owned(), Vec::new());
+    for (id, key) in [(ids::RIGHT, "right"), (ids::LEFT, "left")] {
+        if let Ok(spec) = key.parse() {
+            over.insert(id.to_owned(), vec![spec]);
+        }
+    }
+    Keymap::k9s().with_overrides(&over).0
+}
+
+/// Keys that plugins must not silently shadow: the table keymap plus the
+/// default keys of every action.
+pub fn builtin_keys() -> Vec<String> {
+    let mut keys = table_keymap().bound_keys();
+    keys.extend(Keymap::detail().bound_keys());
+    for a in ACTIONS {
+        keys.extend(a.default_keys.iter().map(|k| (*k).to_owned()));
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+fn single_key(spec: &str) -> Option<Key> {
+    let spec: KeySpec = spec.parse().ok()?;
+    match spec.keys() {
+        [k] => Some(normalize(*k)),
+        _ => None,
+    }
+}
+
+// --------------------------------------------------------------- suspending
+
+/// Runs blocking work that needs the real terminal (editor, shell, plugin).
+pub trait Suspend: Send + Sync {
+    /// Run `job` with the TUI suspended; completes when it has run.
+    fn run(&self, job: Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()>;
+}
+
+/// Suspends through the event loop ([`k9rs_tui::app::Suspender`]).
+pub struct TuiSuspend(pub k9rs_tui::app::Suspender);
+
+impl Suspend for TuiSuspend {
+    fn run(&self, job: Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> {
+        let s = self.0.clone();
+        Box::pin(async move {
+            let _ = s.run(job).await;
+        })
+    }
+}
+
+/// Runs the job right away without touching a terminal (tests, headless).
+pub struct InlineSuspend;
+
+impl Suspend for InlineSuspend {
+    fn run(&self, job: Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> {
+        job();
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// Run `f` with the terminal suspended and return its result.
+pub async fn suspended<R: Send + 'static>(
+    s: &dyn Suspend,
+    f: impl FnOnce() -> R + Send + 'static,
+) -> Option<R> {
+    let slot = Arc::new(Mutex::new(None));
+    let put = Arc::clone(&slot);
+    s.run(Box::new(move || {
+        *put.lock().unwrap_or_else(PoisonError::into_inner) = Some(f());
+    }))
+    .await;
+    slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+// ------------------------------------------------------------------ runtime
+
+/// Everything flows need from the environment besides the cluster.
+#[derive(Clone)]
+pub struct Runtime {
+    /// How to give the terminal to a child process.
+    pub suspend: Arc<dyn Suspend>,
+    /// How to start plugin processes.
+    pub runner: Arc<dyn Runner>,
+    /// The editor command line (`$KUBE_EDITOR`, `$EDITOR`, `vi`).
+    pub editor: String,
+    /// Loaded plugins.
+    pub plugins: Arc<PluginSet>,
+    /// Plugins that already got their one-time warning.
+    pub warned: Arc<Mutex<std::collections::HashSet<String>>>,
+}
+
+impl Default for Runtime {
+    fn default() -> Self {
+        Self {
+            suspend: Arc::new(InlineSuspend),
+            runner: Arc::new(SystemRunner),
+            editor: crate::editor::resolve_editor(|k| std::env::var(k).ok()),
+            plugins: Arc::new(PluginSet::default()),
+            warned: Arc::default(),
+        }
+    }
+}
+
+// --------------------------------------------------------------------- io
+
+type Waiting = HashMap<u64, oneshot::Sender<Option<DialogValue>>>;
+
+/// Matches dialog answers (sent by the root) to the flows waiting for them.
+#[derive(Default)]
+pub struct DialogBroker {
+    inner: Mutex<(u64, Waiting)>,
+}
+
+impl DialogBroker {
+    fn register(&self) -> (u64, oneshot::Receiver<Option<DialogValue>>) {
+        let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.0 += 1;
+        let token = g.0;
+        let (tx, rx) = oneshot::channel();
+        g.1.insert(token, tx);
+        (token, rx)
+    }
+
+    fn cancel_all(&self) {
+        // Dropping the senders wakes the waiting flows with "cancelled".
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .clear();
+    }
+
+    /// Deliver the answer of dialog `token`. Unknown tokens are ignored.
+    pub fn resolve(&self, token: u64, value: Option<DialogValue>) {
+        let tx = self
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .1
+            .remove(&token);
+        if let Some(tx) = tx {
+            let _ = tx.send(value);
+        }
+    }
+}
+
+/// Channels a flow talks through.
+#[derive(Clone)]
+pub struct Io {
+    ui: UnboundedSender<UiCmd>,
+    actions: UnboundedSender<Action>,
+    broker: Arc<DialogBroker>,
+    /// Session counter, bumped by [`Io::reset`].
+    epoch: Arc<AtomicU64>,
+    /// The session this `Io` belongs to.
+    born: u64,
+}
+
+/// First line of `s`, with a count of the rest: the flash line is one line.
+pub fn one_line(s: &str) -> String {
+    let mut lines = s.lines();
+    let first = lines.next().unwrap_or_default().to_owned();
+    match lines.count() {
+        0 => first,
+        n => format!("{first} (+{n} more)"),
+    }
+}
+
+impl Io {
+    /// A new `Io`.
+    pub fn new(ui: UnboundedSender<UiCmd>, actions: UnboundedSender<Action>) -> Self {
+        Self {
+            ui,
+            actions,
+            broker: Arc::default(),
+            epoch: Arc::default(),
+            born: 0,
+        }
+    }
+
+    /// A handle for a new flow, tied to the current cluster session.
+    fn for_flow(&self) -> Self {
+        Self {
+            born: self.epoch.load(Ordering::SeqCst),
+            ..self.clone()
+        }
+    }
+
+    /// The cluster session changed: cancel open dialogs, and make flows started
+    /// before now unable to get a confirmation (their client is the old one).
+    pub fn reset(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.broker.cancel_all();
+    }
+
+    fn stale(&self) -> bool {
+        self.born != self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// Show `dialog` and wait for the answer; `None` when cancelled.
+    pub async fn ask(&self, dialog: impl Dialog + 'static) -> Option<DialogValue> {
+        if self.stale() {
+            return None;
+        }
+        let (token, rx) = self.broker.register();
+        let _ = self.ui.send(UiCmd::Dialog {
+            token,
+            dialog: Box::new(dialog),
+        });
+        let _ = self.actions.send(Action::Render);
+        rx.await.ok().flatten().filter(|_| !self.stale())
+    }
+
+    /// Answer a dialog (called by the controller).
+    pub fn answer(&self, token: u64, value: Option<DialogValue>) {
+        self.broker.resolve(token, value);
+    }
+
+    /// Informational flash.
+    pub fn status(&self, s: impl AsRef<str>) {
+        let _ = self.actions.send(Action::Status(one_line(s.as_ref())));
+    }
+
+    /// Error flash.
+    pub fn error(&self, s: impl AsRef<str>) {
+        let _ = self.actions.send(Action::Error(one_line(s.as_ref())));
+    }
+
+    /// Send a UI command and ask for a redraw.
+    pub fn ui(&self, c: UiCmd) {
+        let _ = self.ui.send(c);
+        let _ = self.actions.send(Action::Render);
+    }
+
+    /// Flash the result of an operation.
+    pub fn report(&self, r: &OpResult) {
+        match r {
+            Ok(o) => self.status(outcome_text(o)),
+            Err(e) => self.error(e.to_string()),
+        }
+    }
+
+    /// Flash the results of one operation per target.
+    pub fn report_many(&self, results: &[(String, OpResult)]) {
+        if let [(_, r)] = results {
+            return self.report(r);
+        }
+        let failed: Vec<String> = results
+            .iter()
+            .filter_map(|(t, r)| r.as_ref().err().map(|e| format!("{t}: {e}")))
+            .collect();
+        let ok = results.len() - failed.len();
+        if failed.is_empty() {
+            let first = results
+                .iter()
+                .find_map(|(_, r)| r.as_ref().ok())
+                .map(outcome_text)
+                .unwrap_or_default();
+            self.status(format!("{ok}/{} done; {first}", results.len()));
+        } else {
+            self.error(format!(
+                "{ok}/{} done; {}",
+                results.len(),
+                failed.join("; ")
+            ));
+        }
+    }
+}
+
+fn outcome_text(o: &OpOutcome) -> String {
+    if o.warnings.is_empty() {
+        o.message.clone()
+    } else {
+        format!("{} (warning: {})", o.message, o.warnings.join("; "))
+    }
+}
+
+// ----------------------------------------------------------------- view ctx
+
+/// What the controller knows about the view a key was pressed in.
+#[derive(Clone)]
+pub struct ViewCtx {
+    /// The unique GVR of the TUI view (hints are addressed by it).
+    pub view_gvr: Gvr,
+    /// The resource the rows are objects of.
+    pub gvr: Gvr,
+    /// How the resource renders; `None` for server-table fallbacks.
+    pub descriptor: Option<Arc<Descriptor>>,
+    /// Namespace of the view's scope, `None` for all namespaces / cluster scope.
+    pub scope_ns: Option<String>,
+    /// The objects the view shows.
+    pub store: Arc<Mutex<Store>>,
+    /// API client.
+    pub client: Client,
+    /// RBAC cache.
+    pub access: Arc<AccessCache>,
+    /// `--readonly`.
+    pub read_only: bool,
+    /// Singular name from discovery (plugin scopes).
+    pub singular: String,
+    /// Short names from discovery plus user aliases (plugin scopes).
+    pub short_names: Vec<String>,
+    /// Context facts for plugin variables.
+    pub cluster: ClusterInfo,
+    /// False for contexts/aliases/help tables and container lists.
+    pub plain: bool,
+}
+
+impl ViewCtx {
+    fn object(&self, ns: Option<&str>, name: &str) -> Option<Arc<Value>> {
+        let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        st.get(&(ns.map(str::to_owned), name.to_owned())).cloned()
+    }
+
+    fn scope_ctx(&self) -> ScopeCtx<'_> {
+        // The `Display` of a GVR is the `gvr_string` plugin scopes use.
+        ScopeCtx {
+            resource_plural: &self.gvr.resource,
+            resource_singular: &self.singular,
+            short_names: &self.short_names,
+            gvr_string: "",
+            is_container_view: false,
+        }
+    }
+}
+
+/// `(verb, gvr, namespace)` of one RBAC question.
+type Question = (String, Gvr, Option<String>);
+
+/// [`available_actions`] with real (async, cached) RBAC answers.
+pub async fn resolve_actions(
+    desc: &Descriptor,
+    ns: Option<&str>,
+    read_only: bool,
+    access: &AccessCache,
+) -> Vec<(ActionDef, ActionState)> {
+    let asked: RefCell<Vec<Question>> = RefCell::new(Vec::new());
+    let _ = available_actions(desc, ns, read_only, |v, g, n| {
+        asked
+            .borrow_mut()
+            .push((v.to_owned(), g.clone(), n.map(str::to_owned)));
+        true
+    });
+    let mut asked = asked.into_inner();
+    asked.sort();
+    asked.dedup();
+    let answers = join_all(
+        asked
+            .iter()
+            .map(|(v, g, n)| access.can_i(v, g, n.as_deref())),
+    )
+    .await;
+    let table: HashMap<Question, bool> = asked.into_iter().zip(answers).collect();
+    available_actions(desc, ns, read_only, |v, g, n| {
+        table
+            .get(&(v.to_owned(), g.clone(), n.map(str::to_owned)))
+            .copied()
+            .unwrap_or(true)
+    })
+}
+
+/// What a key is bound to in a view.
+#[derive(Debug, Clone)]
+enum Bound {
+    Action(ActionDef, ActionState),
+    Plugin(String),
+}
+
+/// Actions that have a flow in this module.
+const IMPLEMENTED: &[&str] = &[
+    // Read-only views; the UI root routes their keys itself.
+    "decode",
+    "logs",
+    "logs_previous",
+    "delete",
+    "kill",
+    "scale",
+    "restart",
+    "set_image",
+    "rollback",
+    "trigger",
+    "suspend",
+    "cordon",
+    "uncordon",
+    "drain",
+    "edit",
+];
+
+fn bindings(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<(Key, Bound)> {
+    let gvr = ctx.gvr.to_string();
+    let mut sc = ctx.scope_ctx();
+    sc.gvr_string = &gvr;
+    let mut out: Vec<(Key, Bound)> = Vec::new();
+    // Plugins first: `plugins_for` only returns the ones that may bind here
+    // (non-overriding built-in clashes are already dropped).
+    for e in rt.plugins.plugins_for(&sc, ctx.read_only) {
+        if let Some(k) = single_key(e.shortcut.as_str()) {
+            out.push((k, Bound::Plugin(e.name.clone())));
+        }
+    }
+    for (def, state) in acts {
+        for k in def.default_keys {
+            if let Some(k) = single_key(k) {
+                out.push((k, Bound::Action(*def, state.clone())));
+            }
+        }
+    }
+    out
+}
+
+fn lookup(binds: &[(Key, Bound)], key: Key) -> Option<&Bound> {
+    let key = normalize(key);
+    binds.iter().find(|(k, _)| *k == key).map(|(_, b)| b)
+}
+
+// ------------------------------------------------------------------ service
+
+/// Owned by the controller: runs flows on background tasks.
+pub struct ActionService {
+    io: Io,
+    rt: Runtime,
+}
+
+impl ActionService {
+    /// A service talking through `ui` and `actions`.
+    pub fn new(ui: UnboundedSender<UiCmd>, actions: UnboundedSender<Action>, rt: Runtime) -> Self {
+        Self {
+            io: Io::new(ui, actions),
+            rt,
+        }
+    }
+
+    /// Replace the runtime (terminal suspender, plugins, editor).
+    pub fn set_runtime(&mut self, rt: Runtime) {
+        self.rt = rt;
+    }
+
+    /// Deliver a dialog answer to the flow waiting for it.
+    pub fn answer(&self, token: u64, value: Option<DialogValue>) {
+        self.io.answer(token, value);
+    }
+
+    /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
+    pub fn on_key(&self, ctx: ViewCtx, key: Key, sel: Selection) {
+        let (io, rt) = (self.io.for_flow(), self.rt.clone());
+        tokio::spawn(async move { dispatch(&ctx, &rt, &io, key, &sel).await });
+    }
+
+    /// Forget flows of the previous cluster session (context switch).
+    pub fn reset(&self) {
+        self.io.reset();
+    }
+
+    /// Recompute the footer hints of `ctx`'s view.
+    pub fn refresh_hints(&self, ctx: ViewCtx) {
+        let (io, rt) = (self.io.clone(), self.rt.clone());
+        tokio::spawn(async move {
+            let Some(desc) = ctx.descriptor.clone().filter(|_| ctx.plain) else {
+                return;
+            };
+            let acts = resolve_actions(&desc, ctx.scope_ctx_ns(), ctx.read_only, &ctx.access).await;
+            let hints = hints_for(&ctx, &rt, &acts);
+            io.ui(UiCmd::Hints {
+                view: ctx.view_gvr.clone(),
+                hints,
+            });
+        });
+    }
+}
+
+impl ViewCtx {
+    fn scope_ctx_ns(&self) -> Option<&str> {
+        self.scope_ns.as_deref()
+    }
+}
+
+/// Footer hints: enabled, implemented actions then plugins.
+fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
+    let mut hints: Vec<KeyHint> = acts
+        .iter()
+        .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
+        .filter_map(|(a, _)| {
+            let key = a.default_keys.first()?;
+            Some(KeyHint::new(key, a.label.to_lowercase()))
+        })
+        .collect();
+    let gvr = ctx.gvr.to_string();
+    let mut sc = ctx.scope_ctx();
+    sc.gvr_string = &gvr;
+    for e in rt.plugins.plugins_for(&sc, ctx.read_only) {
+        let desc = if e.plugin.description.is_empty() {
+            e.name.clone()
+        } else {
+            e.plugin.description.clone()
+        };
+        hints.push(KeyHint::new(e.shortcut.as_str().to_lowercase(), desc));
+    }
+    hints
+}
+
+async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selection) {
+    let (Some(desc), true, Some(row)) = (&ctx.descriptor, ctx.plain, &sel.key) else {
+        return;
+    };
+    let ns = row.namespace.as_deref();
+    let acts = resolve_actions(desc, ns, ctx.read_only, &ctx.access).await;
+    let binds = bindings(ctx, rt, &acts);
+    match lookup(&binds, key) {
+        Some(Bound::Plugin(name)) => {
+            plugin_exec::run_plugin(ctx, rt, io, name, sel).await;
+        }
+        Some(Bound::Action(def, ActionState::Enabled)) => run_action(ctx, rt, io, def, sel).await,
+        Some(Bound::Action(
+            def,
+            ActionState::Disabled(DisabledReason::Forbidden { verb, resource }),
+        )) => {
+            io.error(format!(
+                "{} is not allowed: you cannot {verb} {resource}",
+                def.label
+            ));
+        }
+        None if ctx.read_only => {
+            // Was it a mutating action? Ask the table again without read-only.
+            let all = resolve_actions(desc, ns, false, &ctx.access).await;
+            let binds = bindings(ctx, rt, &all);
+            if let Some(Bound::Action(def, _)) = lookup(&binds, key)
+                && def.mutating
+            {
+                io.error(format!("read-only mode: {} is disabled", def.label));
+            }
+        }
+        None => {}
+    }
+}
+
+// -------------------------------------------------------------------- flows
+
+/// One object an action applies to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    /// Namespace (`None` for cluster-scoped kinds).
+    pub ns: Option<String>,
+    /// Name.
+    pub name: String,
+}
+
+impl Target {
+    fn of(k: &ObjectKey) -> Self {
+        Self {
+            ns: k.namespace.clone(),
+            name: k.name.clone(),
+        }
+    }
+
+    fn label(&self) -> String {
+        match &self.ns {
+            Some(ns) => format!("{ns}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+fn targets(sel: &Selection, multi: bool) -> Vec<Target> {
+    if multi && !sel.marked.is_empty() {
+        return sel.marked.iter().map(Target::of).collect();
+    }
+    sel.key.iter().map(Target::of).collect()
+}
+
+fn describe_targets(gvr: &Gvr, ts: &[Target]) -> Vec<String> {
+    let kind = gvr.resource.trim_end_matches('s');
+    let mut lines = vec![match ts {
+        [t] => format!("{kind} {}", t.label()),
+        _ => format!("{} {}", ts.len(), gvr.resource),
+    }];
+    if ts.len() > 1 {
+        lines.extend(ts.iter().take(6).map(|t| format!("  {}", t.label())));
+        if ts.len() > 6 {
+            lines.push(format!("  … and {} more", ts.len() - 6));
+        }
+    }
+    lines
+}
+
+async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: &Selection) {
+    let multi = matches!(
+        def.id,
+        "delete" | "kill" | "restart" | "cordon" | "uncordon" | "trigger"
+    );
+    let ts = targets(sel, multi);
+    let Some(first) = ts.first() else { return };
+    match def.id {
+        "delete" => delete(ctx, io, ts).await,
+        "kill" => simple_confirm(ctx, io, def, &ts, "grace period 0").await,
+        "restart" | "trigger" | "cordon" | "uncordon" => {
+            simple_confirm(ctx, io, def, &ts, "").await;
+        }
+        "scale" => scale(ctx, io, first).await,
+        "set_image" => set_image(ctx, io, first).await,
+        "rollback" => rollback(ctx, io, first).await,
+        "suspend" => suspend(ctx, io, first).await,
+        "drain" => drain(ctx, io, first).await,
+        "edit" => {
+            let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {
+                return io.error(format!("{} is gone", first.label()));
+            };
+            crate::editor::edit_object(
+                &ctx.client,
+                rt,
+                io,
+                &ctx.gvr,
+                first.ns.as_deref(),
+                (*obj).clone(),
+            )
+            .await;
+        }
+        // Opened by the root as `CtlMsg::Select`; nothing to run here.
+        "yaml" | "describe" | "decode" | "logs" | "logs_previous" => {}
+        _ => io.status(format!("{} is not implemented yet", def.label)),
+    }
+}
+
+/// Resources whose deletion needs the name typed back.
+fn needs_type_name(gvr: &Gvr, count: usize) -> bool {
+    count > 1
+        || matches!(
+            gvr.resource.as_str(),
+            "namespaces" | "nodes" | "customresourcedefinitions"
+        )
+}
+
+fn parse_propagation(s: Option<&str>) -> Propagation {
+    match s {
+        Some("foreground") => Propagation::Foreground,
+        Some("orphan") => Propagation::Orphan,
+        _ => Propagation::Background,
+    }
+}
+
+async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
+    let lines = describe_targets(&ctx.gvr, &ts);
+    let form = InputDialog::new(
+        format!("Delete {}", lines[0]),
+        vec![
+            FieldSpec::new(
+                "propagation",
+                "Propagation",
+                FieldKind::Dropdown(vec![
+                    "background".into(),
+                    "foreground".into(),
+                    "orphan".into(),
+                ]),
+            )
+            .default_value("background"),
+            FieldSpec::new("force", "Force (grace period 0)", FieldKind::Bool),
+        ],
+    )
+    .with_lines(lines[1..].to_vec());
+    let Some(v) = io.ask(form).await else { return };
+    let opts = DeleteOpts {
+        propagation: parse_propagation(v.field("propagation")),
+        grace_period: None,
+        force: v.field("force") == Some("true"),
+    };
+    if needs_type_name(&ctx.gvr, ts.len()) {
+        let expected = match ts.as_slice() {
+            [t] => t.name.clone(),
+            _ => format!("delete {}", ts.len()),
+        };
+        let d = TypeNameDialog::new(
+            format!("Confirm delete of {}", lines[0]),
+            vec!["This cannot be undone.".to_owned()],
+            expected,
+        );
+        if io.ask(d).await.is_none() {
+            return;
+        }
+    }
+    let mut results = Vec::new();
+    for t in &ts {
+        let r = ops::delete(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, opts).await;
+        results.push((t.label(), r));
+    }
+    io.report_many(&results);
+}
+
+async fn simple_confirm(ctx: &ViewCtx, io: &Io, def: &ActionDef, ts: &[Target], note: &str) {
+    let mut lines = describe_targets(&ctx.gvr, ts);
+    if !note.is_empty() {
+        lines.push(note.to_owned());
+    }
+    let d = ConfirmDialog::new(def.label, lines);
+    if io.ask(d).await.is_none() {
+        return;
+    }
+    let mut results = Vec::new();
+    for t in ts {
+        let ns = t.ns.as_deref();
+        let r = match def.id {
+            "kill" => ops::kill(&ctx.client, ns.unwrap_or_default(), &t.name).await,
+            "restart" => ops::restart(&ctx.client, &ctx.gvr, ns, &t.name).await,
+            "trigger" => ops::cronjob_trigger(&ctx.client, ns.unwrap_or_default(), &t.name).await,
+            "cordon" => ops::cordon(&ctx.client, &t.name).await,
+            _ => ops::uncordon(&ctx.client, &t.name).await,
+        };
+        results.push((t.label(), r));
+    }
+    io.report_many(&results);
+}
+
+fn replicas_of(obj: &Value) -> i64 {
+    obj.pointer("/spec/replicas")
+        .and_then(Value::as_i64)
+        .unwrap_or(1)
+}
+
+async fn scale(ctx: &ViewCtx, io: &Io, t: &Target) {
+    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
+        return io.error(format!("{} is gone", t.label()));
+    };
+    let form = InputDialog::new(
+        format!(
+            "Scale {} {}",
+            ctx.gvr.resource.trim_end_matches('s'),
+            t.label()
+        ),
+        vec![
+            FieldSpec::new("replicas", "Replicas", FieldKind::Integer { min: Some(0) })
+                .default_value(replicas_of(&obj).to_string())
+                .required(),
+        ],
+    );
+    let Some(v) = io.ask(form).await else { return };
+    let Some(n) = v.field("replicas").and_then(|s| s.parse::<i32>().ok()) else {
+        return io.error("replicas must be a whole number");
+    };
+    let r = ops::scale(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, n).await;
+    io.report(&r);
+}
+
+/// `(container name, image)` of every container of a pod or workload.
+pub fn containers_of(obj: &Value) -> Vec<(String, String)> {
+    let spec = [
+        "/spec",
+        "/spec/template/spec",
+        "/spec/jobTemplate/spec/template/spec",
+    ]
+    .iter()
+    .find_map(|p| obj.pointer(&format!("{p}/containers")).map(|_| *p))
+    .unwrap_or("/spec");
+    let mut out = Vec::new();
+    for key in ["initContainers", "containers"] {
+        if let Some(cs) = obj
+            .pointer(&format!("{spec}/{key}"))
+            .and_then(Value::as_array)
+        {
+            for c in cs {
+                let name = c.get("name").and_then(Value::as_str).unwrap_or_default();
+                let image = c.get("image").and_then(Value::as_str).unwrap_or_default();
+                out.push((name.to_owned(), image.to_owned()));
+            }
+        }
+    }
+    out
+}
+
+async fn set_image(ctx: &ViewCtx, io: &Io, t: &Target) {
+    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
+        return io.error(format!("{} is gone", t.label()));
+    };
+    let cs = containers_of(&obj);
+    let Some((first_name, first_image)) = cs.first().cloned() else {
+        return io.error("no containers found");
+    };
+    let _ = first_name;
+    let form = InputDialog::new(
+        format!("Set image of {}", t.label()),
+        vec![
+            FieldSpec::new(
+                "container",
+                "Container",
+                FieldKind::Dropdown(cs.iter().map(|(n, _)| n.clone()).collect()),
+            ),
+            FieldSpec::new("image", "Image", FieldKind::Text)
+                .default_value(first_image)
+                .required(),
+        ],
+    )
+    .with_lines(
+        cs.iter()
+            .map(|(n, i)| format!("{n}: {i}"))
+            .collect::<Vec<_>>(),
+    );
+    let Some(v) = io.ask(form).await else { return };
+    let (Some(c), Some(image)) = (v.field("container"), v.field("image")) else {
+        return;
+    };
+    let r = ops::set_image(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, c, image).await;
+    io.report(&r);
+}
+
+async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
+    let ns = t.ns.clone().unwrap_or_default();
+    let r = if ctx.gvr.resource == "deployments" {
+        let form = InputDialog::new(
+            format!("Roll back deployment {}", t.label()),
+            vec![
+                FieldSpec::new(
+                    "revision",
+                    "Revision (0 = previous)",
+                    FieldKind::Integer { min: Some(0) },
+                )
+                .default_value("0")
+                .required(),
+            ],
+        );
+        let Some(v) = io.ask(form).await else { return };
+        let rev = v
+            .field("revision")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        ops::undo_deployment(&ctx.client, &ns, &t.name, rev).await
+    } else {
+        let d = ConfirmDialog::new(
+            "Rollback",
+            vec![format!(
+                "Roll the owning deployment back to the revision of replicaset {}?",
+                t.label()
+            )],
+        );
+        if io.ask(d).await.is_none() {
+            return;
+        }
+        ops::rollback_replicaset(&ctx.client, &ns, &t.name).await
+    };
+    io.report(&r);
+}
+
+async fn suspend(ctx: &ViewCtx, io: &Io, t: &Target) {
+    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
+        return io.error(format!("{} is gone", t.label()));
+    };
+    let now = obj
+        .pointer("/spec/suspend")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let r = ops::cronjob_suspend(
+        &ctx.client,
+        t.ns.as_deref().unwrap_or_default(),
+        &t.name,
+        !now,
+    )
+    .await;
+    io.report(&r);
+}
+
+/// One-line progress text of a drain.
+pub fn drain_progress(ev: &DrainEvent) -> String {
+    match ev {
+        DrainEvent::Cordoned => "drain: node cordoned".into(),
+        DrainEvent::Planned { evict, skipped } => {
+            format!("drain: evicting {evict} pod(s), skipping {skipped}")
+        }
+        DrainEvent::Skipped { pod, reason } => format!("drain: skipped {pod} ({reason})"),
+        DrainEvent::Evicting(p) => format!("drain: evicting {p}"),
+        DrainEvent::Retrying(p) => {
+            format!("drain: {p} is protected by a PodDisruptionBudget; retrying")
+        }
+        DrainEvent::Evicted(p) => format!("drain: waiting for {p} to terminate"),
+        DrainEvent::Gone(p) => format!("drain: {p} is gone"),
+        DrainEvent::Failed { pod, error } => format!("drain: {pod} failed: {error}"),
+        DrainEvent::Done => "drain: done".into(),
+    }
+}
+
+async fn drain(ctx: &ViewCtx, io: &Io, t: &Target) {
+    let form = InputDialog::new(
+        format!("Drain node {}", t.name),
+        vec![
+            FieldSpec::new("ignore_daemonsets", "Ignore DaemonSets", FieldKind::Bool)
+                .default_value("true"),
+            FieldSpec::new(
+                "delete_emptydir_data",
+                "Delete emptyDir data",
+                FieldKind::Bool,
+            ),
+            FieldSpec::new("force", "Force (unmanaged pods)", FieldKind::Bool),
+            FieldSpec::new(
+                "grace",
+                "Grace period (s, blank = pod's)",
+                FieldKind::Integer { min: Some(0) },
+            ),
+            FieldSpec::new(
+                "timeout",
+                "Timeout (s)",
+                FieldKind::Integer { min: Some(1) },
+            )
+            .default_value("300")
+            .required(),
+        ],
+    );
+    let Some(v) = io.ask(form).await else { return };
+    let opts = DrainOpts {
+        ignore_daemonsets: v.field("ignore_daemonsets") == Some("true"),
+        delete_emptydir_data: v.field("delete_emptydir_data") == Some("true"),
+        force: v.field("force") == Some("true"),
+        grace_period: v.field("grace").and_then(|s| s.parse().ok()),
+        timeout: v
+            .field("timeout")
+            .and_then(|s| s.parse().ok())
+            .map(Duration::from_secs),
+        ..DrainOpts::default()
+    };
+    let d = TypeNameDialog::new(
+        "Drain node",
+        vec![format!("Evict every pod from node {}.", t.name)],
+        t.name.clone(),
+    );
+    if io.ask(d).await.is_none() {
+        return;
+    }
+    let (tx, mut rx) = unbounded_channel::<DrainEvent>();
+    let progress = io.clone();
+    let fwd = tokio::spawn(async move {
+        while let Some(ev) = rx.recv().await {
+            match ev {
+                DrainEvent::Failed { .. } => progress.error(drain_progress(&ev)),
+                _ => progress.status(drain_progress(&ev)),
+            }
+        }
+    });
+    let r = ops::drain(&ctx.client, &t.name, &opts, Some(&tx)).await;
+    drop(tx);
+    let _ = fwd.await;
+    io.report(&r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_keymap_frees_delete_and_logs_keys() {
+        let m = table_keymap();
+        let ctrl_d = [Key::ctrl('d')];
+        assert_eq!(m.lookup(&ctrl_d), k9rs_tui::keymap::Lookup::None);
+        let l = [Key::new(k9rs_core::KeyCode::Char('l'))];
+        assert_eq!(m.lookup(&l), k9rs_tui::keymap::Lookup::None);
+        // Navigation still works.
+        assert!(matches!(
+            m.lookup(&[Key::new(k9rs_core::KeyCode::Char('j'))]),
+            k9rs_tui::keymap::Lookup::Action(_)
+        ));
+    }
+
+    #[test]
+    fn every_default_action_key_parses_to_one_key() {
+        for a in ACTIONS {
+            for k in a.default_keys {
+                assert!(single_key(k).is_some(), "{} key {k}", a.id);
+            }
+        }
+        assert_eq!(
+            single_key("shift-f"),
+            Some(Key::new(k9rs_core::KeyCode::Char('F')))
+        );
+    }
+
+    #[test]
+    fn no_action_key_is_shadowed_by_the_table_keymap() {
+        let m = table_keymap();
+        for a in ACTIONS {
+            for k in a.default_keys {
+                let Some(key) = single_key(k) else { continue };
+                // y/d are handled by the root directly; everything else must
+                // reach the controller.
+                assert_eq!(
+                    m.lookup(&[key]),
+                    k9rs_tui::keymap::Lookup::None,
+                    "{} ({k}) is bound in the table keymap",
+                    a.id
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_reset_cancels_dialogs_of_older_flows() {
+        let (ui, mut ui_rx) = unbounded_channel();
+        let (act, _act_rx) = unbounded_channel();
+        let io = Io::new(ui, act);
+        let flow = io.for_flow();
+        let waiting = tokio::spawn({
+            let flow = flow.clone();
+            async move { flow.ask(ConfirmDialog::new("t", vec![])).await }
+        });
+        assert!(matches!(ui_rx.recv().await, Some(UiCmd::Dialog { .. })));
+        io.reset();
+        assert_eq!(waiting.await.ok(), Some(None));
+        // A late question from the old flow is not even shown.
+        assert_eq!(flow.ask(ConfirmDialog::new("t", vec![])).await, None);
+        assert!(ui_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_line_keeps_the_first_line() {
+        assert_eq!(one_line("a\nb\nc"), "a (+2 more)");
+        assert_eq!(one_line("a"), "a");
+    }
+
+    #[test]
+    fn containers_found_in_pods_workloads_and_cronjobs() {
+        let pod = serde_json::json!({"spec":{"containers":[{"name":"a","image":"x:1"}]}});
+        assert_eq!(containers_of(&pod), [("a".into(), "x:1".into())]);
+        let dep = serde_json::json!({"spec":{"template":{"spec":{
+            "initContainers":[{"name":"i","image":"b"}],"containers":[{"name":"m","image":"c"}]}}}});
+        assert_eq!(
+            containers_of(&dep),
+            [("i".into(), "b".into()), ("m".into(), "c".into())]
+        );
+        let cj = serde_json::json!({"spec":{"jobTemplate":{"spec":{"template":{"spec":{
+            "containers":[{"name":"j","image":"d"}]}}}}}});
+        assert_eq!(containers_of(&cj), [("j".into(), "d".into())]);
+    }
+
+    #[test]
+    fn type_name_rules() {
+        assert!(needs_type_name(&Gvr::namespaces(), 1));
+        assert!(needs_type_name(&Gvr::nodes(), 1));
+        assert!(needs_type_name(&Gvr::pods(), 2));
+        assert!(!needs_type_name(&Gvr::pods(), 1));
+    }
+}

@@ -4,7 +4,7 @@ use k9rs_core::Action;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use crate::component::{Component, KeyHint};
+use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 
 /// Holds boxed components; only the top one is drawn and receives input.
@@ -101,6 +101,10 @@ impl Component for ViewStack {
 
     fn title(&self) -> String {
         self.views.last().map_or_else(String::new, |v| v.title())
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        self.views.last().and_then(|v| v.selection())
     }
 }
 

@@ -18,6 +18,36 @@ struct AccessKey {
     namespace: Option<String>,
 }
 
+/// Split `pods/exec` into `("pods", Some("exec"))`. The API server matches
+/// `resource` and `subresource` separately, so `resource: "pods/exec"` would be
+/// checked against a resource that does not exist and never match a rule.
+fn split_subresource(resource: &str) -> (&str, Option<&str>) {
+    match resource.split_once('/') {
+        Some((r, sub)) => (r, Some(sub)),
+        None => (resource, None),
+    }
+}
+
+/// The `SelfSubjectAccessReview` asking whether `verb` on `gvr` is allowed.
+fn review_for(verb: &str, gvr: &Gvr, namespace: Option<&str>) -> SelfSubjectAccessReview {
+    let (resource, subresource) = split_subresource(&gvr.resource);
+    SelfSubjectAccessReview {
+        spec: SelfSubjectAccessReviewSpec {
+            resource_attributes: Some(ResourceAttributes {
+                verb: Some(verb.to_owned()),
+                group: Some(gvr.group.clone()),
+                version: Some(gvr.version.clone()),
+                resource: Some(resource.to_owned()),
+                subresource: subresource.map(str::to_owned),
+                namespace: namespace.map(str::to_owned),
+                ..ResourceAttributes::default()
+            }),
+            non_resource_attributes: None,
+        },
+        ..SelfSubjectAccessReview::default()
+    }
+}
+
 /// Answers "can I `verb` `gvr` in `namespace`?" and caches the answers.
 ///
 /// Entries expire after the TTL (default 5 min). Call
@@ -61,20 +91,7 @@ impl AccessCache {
         {
             return allowed;
         }
-        let review = SelfSubjectAccessReview {
-            spec: SelfSubjectAccessReviewSpec {
-                resource_attributes: Some(ResourceAttributes {
-                    verb: Some(verb.to_owned()),
-                    group: Some(gvr.group.clone()),
-                    version: Some(gvr.version.clone()),
-                    resource: Some(gvr.resource.clone()),
-                    namespace: namespace.map(str::to_owned),
-                    ..ResourceAttributes::default()
-                }),
-                non_resource_attributes: None,
-            },
-            ..SelfSubjectAccessReview::default()
-        };
+        let review = review_for(verb, gvr, namespace);
         let api: Api<SelfSubjectAccessReview> = Api::all(self.client.clone());
         match api.create(&PostParams::default(), &review).await {
             Ok(resp) => {
@@ -96,5 +113,39 @@ impl AccessCache {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AccessKey, (bool, Instant)>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subresources_are_split_for_the_review() {
+        let gvr = Gvr::pods().with_resource("pods/exec");
+        let attrs = review_for("create", &gvr, Some("ns"))
+            .spec
+            .resource_attributes
+            .unwrap();
+        assert_eq!(attrs.resource.as_deref(), Some("pods"));
+        assert_eq!(attrs.subresource.as_deref(), Some("exec"));
+        assert_eq!(attrs.verb.as_deref(), Some("create"));
+        assert_eq!(attrs.namespace.as_deref(), Some("ns"));
+        assert_eq!(attrs.group.as_deref(), Some(""));
+        assert_eq!(attrs.version.as_deref(), Some("v1"));
+    }
+
+    #[test]
+    fn plain_resources_have_no_subresource() {
+        let attrs = review_for("list", &Gvr::pods(), None)
+            .spec
+            .resource_attributes
+            .unwrap();
+        assert_eq!(attrs.resource.as_deref(), Some("pods"));
+        assert_eq!(attrs.subresource, None);
+        assert_eq!(
+            split_subresource("deployments/scale"),
+            ("deployments", Some("scale"))
+        );
     }
 }
