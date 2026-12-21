@@ -753,6 +753,13 @@ impl AppController {
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
             ("Enter", "drill down"),
             ("y / d", "YAML / describe the selected row"),
+            (
+                "l / p",
+                "logs / previous logs (pods, containers, workloads)",
+            ),
+            ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
+            ("x", "decode a secret (again to toggle back)"),
+            ("c", "copy the name (table) or the text (detail view)"),
             ("/", "filter (regex, !inverse, -l selector)"),
             ("Esc / q", "back / quit at the top"),
         ]

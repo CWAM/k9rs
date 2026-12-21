@@ -137,8 +137,11 @@ impl Root {
 
     fn push(&mut self, entry: Entry, view: Box<dyn Component>) {
         if self.fresh {
+            // The header (session info, connection badge) outlives the views.
+            let header = self.shell.header.clone();
             self.shell =
                 Shell::new(self.table_map.clone(), self.theme.clone()).with_options(self.chrome);
+            self.shell.header = header;
             self.entries.clear();
             self.fresh = false;
         }
