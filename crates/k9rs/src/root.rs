@@ -1,19 +1,26 @@
 //! [`Root`]: the TUI root component. Wraps the tui [`Shell`], applies
-//! controller UI commands, and turns row-level keys into controller messages.
+//! controller UI commands, shows modal dialogs and turns row-level keys into
+//! controller messages.
 //!
-//! The tui's table does not expose its cursor, so `y`/`d` are implemented by
-//! forwarding `Enter` to the shell and rewriting the `drill …` command the
-//! table answers with into a [`CtlMsg::Select`] carrying the intent.
+//! The table emits [`Action::Select`] on Enter and passes every key it does not
+//! bind up as [`Action::Key`]; `y`/`d` become [`CtlMsg::Select`] with an intent
+//! and everything else (delete, scale, plugins, ...) becomes [`CtlMsg::Key`]
+//! carrying the table's [`Selection`], so the controller can look it up in the
+//! action table. While a dialog is open it owns every key and paste.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
-use k9rs_core::{Action, Key, KeyCode};
-use k9rs_tui::table_view::parse_drill;
-use k9rs_tui::{Component, DetailView, Keymap, Shell, TableView, Theme};
+use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
+use k9rs_tui::input::MouseInput;
+use k9rs_tui::{
+    Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, Shell, TableView, Theme,
+};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::actions;
 use crate::msg::{CtlMsg, Intent, UiCmd};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,10 +29,18 @@ enum Kind {
     Detail,
 }
 
+/// Per-view bookkeeping parallel to the shell's view stack.
+struct ViewMeta {
+    kind: Kind,
+    /// The unique view GVR of a table (hints are addressed by it).
+    gvr: Option<Gvr>,
+    hints: Vec<KeyHint>,
+}
+
 /// See the module docs.
 pub struct Root {
     shell: Shell,
-    kinds: Vec<Kind>,
+    views: Vec<ViewMeta>,
     fresh: bool,
     ctl: UnboundedSender<CtlMsg>,
     ui_rx: UnboundedReceiver<UiCmd>,
@@ -33,7 +48,8 @@ pub struct Root {
     detail_map: Arc<Keymap>,
     theme: Theme,
     mouse: bool,
-    intent: Option<Intent>,
+    /// Open dialogs; the front one is shown and owns the keyboard.
+    modals: VecDeque<(u64, Box<dyn Dialog>)>,
 }
 
 impl Root {
@@ -44,7 +60,7 @@ impl Root {
         theme: Theme,
         mouse: bool,
     ) -> Self {
-        let table_map = Arc::new(Keymap::k9s());
+        let table_map = Arc::new(actions::table_keymap());
         let detail_map = Arc::new(Keymap::detail());
         let mut shell = Shell::new(table_map.clone(), theme.clone());
         shell.push(Box::new(DetailView::new(
@@ -54,7 +70,11 @@ impl Root {
         )));
         Self {
             shell,
-            kinds: vec![Kind::Detail],
+            views: vec![ViewMeta {
+                kind: Kind::Detail,
+                gvr: None,
+                hints: Vec::new(),
+            }],
             fresh: false,
             ctl,
             ui_rx,
@@ -62,7 +82,7 @@ impl Root {
             detail_map,
             theme,
             mouse,
-            intent: None,
+            modals: VecDeque::new(),
         }
     }
 
@@ -71,31 +91,45 @@ impl Root {
         self.shell.depth()
     }
 
-    fn push(&mut self, kind: Kind, view: Box<dyn Component>) {
+    /// Is a dialog open?
+    pub fn has_dialog(&self) -> bool {
+        !self.modals.is_empty()
+    }
+
+    fn push(&mut self, kind: Kind, gvr: Option<Gvr>, view: Box<dyn Component>) {
         if self.fresh {
             self.shell = Shell::new(self.table_map.clone(), self.theme.clone());
-            self.kinds.clear();
+            self.views.clear();
             self.fresh = false;
         }
         self.shell.push(view);
-        self.kinds.push(kind);
+        self.views.push(ViewMeta {
+            kind,
+            gvr,
+            hints: Vec::new(),
+        });
+        self.sync_hints();
+    }
+
+    fn sync_hints(&mut self) {
+        let hints = self.views.last().map(|v| v.hints.clone());
+        self.shell.set_extra_hints(hints.unwrap_or_default());
     }
 
     fn drain_ui(&mut self) {
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
                 UiCmd::PushTable { gvr, title } => {
-                    let mut v = TableView::new(gvr, self.table_map.clone())
+                    let v = TableView::new(gvr.clone(), self.table_map.clone())
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse);
                     let _ = &title; // TODO(phase-1): TableView titles are fixed to the resource name.
-                    v = v.with_mouse(self.mouse);
-                    self.push(Kind::Table, Box::new(v));
+                    self.push(Kind::Table, Some(gvr), Box::new(v));
                 }
                 UiCmd::PushDetail { title, text } => {
                     let v = DetailView::new(title, &text, self.detail_map.clone())
                         .with_theme(self.theme.clone());
-                    self.push(Kind::Detail, Box::new(v));
+                    self.push(Kind::Detail, None, Box::new(v));
                 }
                 UiCmd::SetDetailText(text) => {
                     // The shell owns the view; replace it in place (keeps depth).
@@ -108,71 +142,122 @@ impl Root {
                 UiCmd::Header(h) => self.shell.header.info = h,
                 UiCmd::Rbac(r) => self.shell.header.info.rbac = r,
                 UiCmd::Completions(w) => self.shell.prompt_mut().set_completions(w),
+                UiCmd::Dialog { token, mut dialog } => {
+                    dialog.set_theme(&self.theme);
+                    self.modals.push_back((token, dialog));
+                }
+                UiCmd::Hints { view, hints } => {
+                    if let Some(m) = self
+                        .views
+                        .iter_mut()
+                        .find(|m| m.gvr.as_ref() == Some(&view))
+                    {
+                        m.hints = hints;
+                    }
+                    self.sync_hints();
+                }
             }
         }
     }
 
     fn sync_depth(&mut self) {
         let depth = self.shell.depth();
-        if !self.fresh && depth < self.kinds.len() {
-            self.kinds.truncate(depth);
+        if !self.fresh && depth < self.views.len() {
+            self.views.truncate(depth);
+            self.sync_hints();
             let _ = self.ctl.send(CtlMsg::Depth(depth));
         }
     }
 
-    /// Route shell follow-ups: drill/commands go to the controller.
+    /// Route shell follow-ups: selections, commands and unbound keys go to the controller.
     fn process(&mut self, out: Vec<Action>) -> Vec<Action> {
-        let intent = self.intent.take().unwrap_or(Intent::Drill);
         let mut keep = Vec::new();
         for a in out {
             match a {
                 Action::Command(c) => {
-                    let msg = match parse_drill(&c) {
-                        Some(key) => CtlMsg::Select {
-                            key: key.to_owned(),
-                            intent,
-                        },
-                        None => CtlMsg::Command(c),
-                    };
-                    let _ = self.ctl.send(msg);
+                    let _ = self.ctl.send(CtlMsg::Command(c));
                 }
+                Action::Select(key) => {
+                    let _ = self.ctl.send(CtlMsg::Select {
+                        key: key.to_string(),
+                        intent: Intent::Drill,
+                    });
+                }
+                Action::Key(k) => keep.extend(self.unhandled_key(k)),
                 other => keep.push(other),
             }
         }
         keep
     }
 
+    /// A key the top view did not bind.
+    fn unhandled_key(&mut self, k: Key) -> Vec<Action> {
+        if self.views.last().map(|v| v.kind) != Some(Kind::Table) {
+            return Vec::new();
+        }
+        let selection = self.shell.selection().unwrap_or_default();
+        let plain = !k.ctrl && !k.alt;
+        let intent = match k.code {
+            KeyCode::Char('y') if plain => Some(Intent::Yaml),
+            KeyCode::Char('d') if plain => Some(Intent::Describe),
+            _ => None,
+        };
+        let msg = match (intent, &selection.key) {
+            (Some(intent), Some(key)) => CtlMsg::Select {
+                key: key.to_string(),
+                intent,
+            },
+            (Some(_), None) => return Vec::new(),
+            (None, _) => CtlMsg::Key { key: k, selection },
+        };
+        let _ = self.ctl.send(msg);
+        Vec::new()
+    }
+
+    fn dialog_key(&mut self, k: Key) -> Vec<Action> {
+        let Some((token, dialog)) = self.modals.front_mut() else {
+            return Vec::new();
+        };
+        let token = *token;
+        let value = match dialog.handle_key(&k) {
+            DialogEvent::Pending => return vec![Action::Render],
+            DialogEvent::Cancel => None,
+            DialogEvent::Submit(v) => Some(v),
+        };
+        self.modals.pop_front();
+        let _ = self.ctl.send(CtlMsg::Dialog { token, value });
+        vec![Action::Render]
+    }
+
     fn on_key(&mut self, k: Key) -> Vec<Action> {
+        if self.has_dialog() {
+            return self.dialog_key(k);
+        }
         let plain = !k.ctrl && !k.alt;
         if self.shell.prompt().is_active() || !plain {
             let out = self.shell.handle_action(&Action::Key(k));
             return self.process(out);
         }
-        let top = self.kinds.last().copied().unwrap_or(Kind::Table);
-        let forward = |me: &mut Self, key: Key, intent: Option<Intent>| {
-            me.intent = intent;
-            let out = me.shell.handle_action(&Action::Key(key));
-            me.process(out)
-        };
+        let top = self.views.last().map_or(Kind::Table, |v| v.kind);
         match (top, k.code) {
-            (Kind::Table, KeyCode::Char('y')) => {
-                forward(self, Key::new(KeyCode::Enter), Some(Intent::Yaml))
-            }
-            (Kind::Table, KeyCode::Char('d')) => {
-                forward(self, Key::new(KeyCode::Enter), Some(Intent::Describe))
-            }
             (_, KeyCode::Char('q')) => {
                 if self.shell.depth() <= 1 {
                     vec![Action::Quit]
                 } else {
-                    forward(self, Key::new(KeyCode::Esc), None)
+                    let out = self
+                        .shell
+                        .handle_action(&Action::Key(Key::new(KeyCode::Esc)));
+                    self.process(out)
                 }
             }
             (Kind::Detail, KeyCode::Char('m')) => {
                 let _ = self.ctl.send(CtlMsg::ToggleManaged);
                 Vec::new()
             }
-            _ => forward(self, k, None),
+            _ => {
+                let out = self.shell.handle_action(&Action::Key(k));
+                self.process(out)
+            }
         }
     }
 }
@@ -182,7 +267,15 @@ impl Component for Root {
         self.drain_ui();
         let out = match action {
             Action::Key(k) => self.on_key(*k),
-            Action::Paste(t) => self.shell.handle_paste(t),
+            Action::Paste(t) => self.handle_paste(t),
+            Action::Mouse(m) => {
+                let ev = match *m {
+                    MouseAction::Click { col, row } => MouseInput::Click { col, row },
+                    MouseAction::ScrollUp => MouseInput::ScrollUp,
+                    MouseAction::ScrollDown => MouseInput::ScrollDown,
+                };
+                self.handle_mouse(&ev)
+            }
             other => {
                 let out = self.shell.handle_action(other);
                 self.process(out)
@@ -195,13 +288,23 @@ impl Component for Root {
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         self.drain_ui();
         self.shell.draw(frame, area);
+        if let Some((_, dialog)) = self.modals.front_mut() {
+            dialog.draw(frame, area);
+        }
     }
 
     fn handle_paste(&mut self, text: &str) -> Vec<Action> {
+        if let Some((_, dialog)) = self.modals.front_mut() {
+            dialog.handle_paste(text);
+            return vec![Action::Render];
+        }
         self.shell.handle_paste(text)
     }
 
-    fn handle_mouse(&mut self, event: &k9rs_tui::input::MouseInput) -> Vec<Action> {
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        if self.has_dialog() {
+            return Vec::new();
+        }
         self.shell.handle_mouse(event)
     }
 

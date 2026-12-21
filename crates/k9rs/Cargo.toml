@@ -23,6 +23,7 @@ k9rs-core.workspace = true
 k9rs-config.workspace = true
 k9rs-filter.workspace = true
 k9rs-kube.workspace = true
+k9rs-plugin.workspace = true
 k9rs-resources.workspace = true
 k9rs-tui.workspace = true
 clap.workspace = true
@@ -35,6 +36,7 @@ ratatui.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -42,7 +44,6 @@ tracing-appender.workspace = true
 
 [dev-dependencies]
 k9rs-testkit.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.cargo-machete]

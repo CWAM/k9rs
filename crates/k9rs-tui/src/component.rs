@@ -27,7 +27,7 @@ impl KeyHint {
 
 /// What a view has selected: the cursor row, marked rows and the row's cells.
 /// Returned by [`Component::selection`] so the application can run actions on it.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Selection {
     /// The row under the cursor.
     pub key: Option<ObjectKey>,

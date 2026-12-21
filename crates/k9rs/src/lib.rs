@@ -15,13 +15,16 @@
     clippy::match_same_arms
 )]
 
+pub mod actions;
 pub mod cli;
 pub mod cluster;
 pub mod command;
 pub mod controller;
 pub mod drill;
+pub mod editor;
 pub mod import_ui;
 pub mod live;
 pub mod msg;
+pub mod plugin_exec;
 pub mod root;
 pub mod startup;

@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::theme::Theme;
 
 /// What a key press did to a dialog.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogEvent {
     /// Still open.
     Pending,
@@ -30,7 +30,7 @@ pub enum DialogEvent {
 }
 
 /// The answer of a dialog.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogValue {
     /// A confirmation (yes / typed name matched).
     Confirmed,
@@ -52,11 +52,13 @@ impl DialogValue {
 }
 
 /// A modal dialog.
-pub trait Dialog: Send {
+pub trait Dialog: Send + std::fmt::Debug {
     /// Handle a key press.
     fn handle_key(&mut self, key: &Key) -> DialogEvent;
     /// Handle bracketed-paste text. Only a focused text field takes it.
     fn handle_paste(&mut self, _text: &str) {}
+    /// Adopt the application theme (the constructor used the default one).
+    fn set_theme(&mut self, theme: &Theme);
     /// Draw centred in `area` (over whatever is below).
     fn draw(&mut self, frame: &mut Frame, area: Rect);
 }
@@ -242,6 +244,10 @@ impl Dialog for ConfirmDialog {
         }
     }
 
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
+    }
+
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let mut lines = text_lines(&self.lines, &self.theme);
         lines.push(Line::default());
@@ -318,6 +324,10 @@ impl Dialog for TypeNameDialog {
     fn handle_paste(&mut self, text: &str) {
         self.field.paste(text);
         self.mismatch = false;
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
@@ -634,6 +644,10 @@ impl Dialog for InputDialog {
         }
     }
 
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
+    }
+
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let t = &self.theme;
         let label_w = self
@@ -754,6 +768,10 @@ impl Dialog for PickerDialog {
             _ => {}
         }
         DialogEvent::Pending
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {

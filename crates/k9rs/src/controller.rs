@@ -18,6 +18,7 @@ use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::actions::{ActionService, Runtime, ViewCtx};
 use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::drill::{self, Drill, RowFilter};
@@ -101,6 +102,10 @@ enum ViewKind {
 
 struct ViewState {
     kind: ViewKind,
+    /// The unique GVR of the TUI view.
+    view_gvr: Gvr,
+    /// Namespace of the watch scope (`None` = all namespaces or cluster scope).
+    scope_ns: Option<String>,
     special: Special,
     /// The real resource (for tables).
     gvr: Gvr,
@@ -130,8 +135,10 @@ pub struct AppController {
     namespace: Scope,
     next_id: u64,
     show_managed: bool,
-    /// Mutation guard for future actions.
+    /// Mutation guard.
     pub state: AppState,
+    /// Runs actions and plugins.
+    svc: ActionService,
 }
 
 fn kind_label(g: &Gvr) -> String {
@@ -151,6 +158,7 @@ impl AppController {
             _ => Scope::AllNamespaces,
         };
         let state = cfg.state;
+        let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
         Self {
             cfg,
             ui,
@@ -161,7 +169,13 @@ impl AppController {
             next_id: 1,
             show_managed: false,
             state,
+            svc,
         }
+    }
+
+    /// Give actions access to the terminal, plugins and the editor.
+    pub fn set_runtime(&mut self, rt: Runtime) {
+        self.svc.set_runtime(rt);
     }
 
     fn ui(&self, c: UiCmd) {
@@ -212,6 +226,12 @@ impl AppController {
             CtlMsg::Command(c) => self.command(&c).await,
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
             CtlMsg::Depth(n) => self.views.truncate(n.max(1)),
+            CtlMsg::Key { key, selection } => {
+                if let Some(ctx) = self.view_ctx() {
+                    self.svc.on_key(ctx, key, selection);
+                }
+            }
+            CtlMsg::Dialog { token, value } => self.svc.answer(token, value),
             CtlMsg::ToggleManaged => {
                 self.show_managed = !self.show_managed;
                 if let Some((obj, intent)) = self.views.last().and_then(|v| v.detail.clone()) {
@@ -582,6 +602,11 @@ impl AppController {
         let task = tokio::spawn(live::run(args));
         self.views.push(ViewState {
             kind: ViewKind::Table,
+            view_gvr: vg.clone(),
+            scope_ns: match &scope {
+                Scope::Namespace(n) => Some(n.clone()),
+                _ => None,
+            },
             special: Special::None,
             gvr: data_gvr.clone(),
             containers_of,
@@ -596,6 +621,63 @@ impl AppController {
         }
         self.send_header(Rbac::Unknown);
         self.check_rbac(&data_gvr, &scope);
+        if let Some(ctx) = self.view_ctx() {
+            self.svc.refresh_hints(ctx);
+        }
+    }
+
+    /// What the action layer needs to know about the top table.
+    fn view_ctx(&self) -> Option<ViewCtx> {
+        let live = self.live.as_ref()?;
+        let top = self.views.last()?;
+        if !matches!(top.kind, ViewKind::Table) {
+            return None;
+        }
+        let plain = top.special == Special::None && top.containers_of.is_none();
+        let info = live.discovery.get(&top.gvr);
+        let mut short_names = info.map(|i| i.short_names.clone()).unwrap_or_default();
+        for (alias, target) in &self.cfg.aliases {
+            if self.resolve(target).as_ref() == Some(&top.gvr) {
+                short_names.push(alias.clone());
+            }
+        }
+        let user = self
+            .cfg
+            .kubeconfigs
+            .context(&live.context)
+            .and_then(|c| c.user);
+        let sources = self.cfg.kubeconfigs.sources();
+        let kubeconfig = (!sources.is_empty()).then(|| {
+            sources
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(":")
+        });
+        Some(ViewCtx {
+            view_gvr: top.view_gvr.clone(),
+            gvr: top.gvr.clone(),
+            descriptor: if plain {
+                self.descriptor(&top.gvr)
+            } else {
+                None
+            },
+            scope_ns: top.scope_ns.clone(),
+            store: top.store.clone(),
+            client: live.session.client().clone(),
+            access: live.access.clone(),
+            read_only: self.state.read_only,
+            singular: info.map(|i| i.singular.clone()).unwrap_or_default(),
+            short_names,
+            cluster: k9rs_plugin::ClusterInfo {
+                context: Some(live.context.clone()),
+                cluster: Some(live.cluster.clone()),
+                user,
+                groups: None,
+                kubeconfig,
+            },
+            plain,
+        })
     }
 
     // -------------------------------------------------------- static tables
@@ -621,6 +703,8 @@ impl AppController {
             .collect();
         self.views.push(ViewState {
             kind: ViewKind::Table,
+            view_gvr: vg.clone(),
+            scope_ns: None,
             special,
             gvr: vg.clone(),
             containers_of: None,
@@ -844,6 +928,8 @@ impl AppController {
                 );
                 self.views.push(ViewState {
                     kind: ViewKind::Detail,
+                    view_gvr: gvr.clone(),
+                    scope_ns: None,
                     special: Special::None,
                     gvr,
                     containers_of: None,

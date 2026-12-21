@@ -13,6 +13,7 @@ use k9rs_kube::Kubeconfigs;
 use k9rs_resources::{Registry, UserColumns};
 use k9rs_tui::{App, Theme, terminal};
 
+use crate::actions::{self, Runtime, TuiSuspend};
 use crate::cli::{Cli, ImportArgs};
 use crate::command::NsArg;
 use crate::controller::{AppController, AppState, ControllerConfig};
@@ -111,6 +112,13 @@ pub async fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .map(|d| UserFiles::load(d).value)
         .unwrap_or_default();
+    let builtin = actions::builtin_keys();
+    let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
+    let (plugin_set, plugin_warnings) =
+        k9rs_plugin::PluginSet::from_config(&files.plugins, &builtin);
+    for w in plugin_warnings {
+        tracing::warn!("plugin: {w:?}");
+    }
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
         tracing::warn!("{w}");
@@ -156,7 +164,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
     let root = Root::new(ctl_tx.clone(), ui_rx, Theme::default(), mouse);
     let mut app = App::new(Box::new(root)).with_mouse(mouse);
-    let controller = AppController::new(ccfg, ui_tx, app.action_sender());
+    let mut controller = AppController::new(ccfg, ui_tx, app.action_sender());
+    controller.set_runtime(Runtime {
+        suspend: std::sync::Arc::new(TuiSuspend(app.suspender())),
+        plugins: std::sync::Arc::new(plugin_set),
+        ..Runtime::default()
+    });
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
     let result = app.run(&mut tui).await;

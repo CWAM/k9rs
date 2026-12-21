@@ -182,8 +182,10 @@ impl Component for Shell {
         } else {
             self.flash.draw(frame, status, &self.theme);
         }
-        let mut hints = self.stack.hints();
-        hints.extend(self.extra_hints.iter().cloned());
+        // View-specific action and plugin keys first: they are what the footer
+        // drops last on narrow terminals.
+        let mut hints = self.extra_hints.clone();
+        hints.extend(self.stack.hints());
         hints.extend([
             KeyHint::new(first_key(&self.keymap, ids::COMMAND), "cmd"),
             KeyHint::new(first_key(&self.keymap, ids::FILTER), "filter"),
