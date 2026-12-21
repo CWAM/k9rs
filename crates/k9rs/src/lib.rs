@@ -1,0 +1,27 @@
+//! The k9rs application: CLI, startup, the controller that joins the data
+//! plane (`k9rs-kube`), rendering (`k9rs-resources`) and the UI (`k9rs-tui`).
+//!
+//! Data flow: `Root` (UI) → [`msg::CtlMsg`] → [`controller::AppController`]
+//! → per-view [`live`] task → `Action::{SetColumns, TableDelta}` → `Root`.
+
+#![allow(
+    clippy::struct_excessive_bools,
+    clippy::too_many_lines,
+    clippy::needless_pass_by_value,
+    clippy::unused_async,
+    clippy::unused_self,
+    clippy::format_push_string,
+    clippy::duration_suboptimal_units,
+    clippy::match_same_arms
+)]
+
+pub mod cli;
+pub mod cluster;
+pub mod command;
+pub mod controller;
+pub mod drill;
+pub mod import_ui;
+pub mod live;
+pub mod msg;
+pub mod root;
+pub mod startup;

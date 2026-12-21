@@ -1,0 +1,120 @@
+//! Command-line interface.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand};
+
+/// A Kubernetes terminal UI.
+#[derive(Debug, Parser)]
+#[command(version, about)]
+pub struct Cli {
+    /// Panic right after the terminal is set up, to test terminal restoration.
+    #[arg(long, hide = true)]
+    pub debug_panic: bool,
+    /// Log file path (default: `k9rs.log` in the XDG state dir).
+    #[arg(long, value_name = "FILE")]
+    pub log_file: Option<PathBuf>,
+    /// Kubeconfig context to use.
+    #[arg(long)]
+    pub context: Option<String>,
+    /// Namespace to start in.
+    #[arg(short, long)]
+    pub namespace: Option<String>,
+    /// Start with all namespaces.
+    #[arg(short = 'A', long)]
+    pub all_namespaces: bool,
+    /// Resource (or full `:command`) to open first.
+    #[arg(short, long, value_name = "RESOURCE")]
+    pub command: Option<String>,
+    /// Refuse every mutating action.
+    #[arg(long)]
+    pub readonly: bool,
+    /// Kubeconfig file or glob (repeatable; replaces the configured list).
+    #[arg(long, value_name = "PATH")]
+    pub kubeconfig: Vec<String>,
+    /// Hide the header.
+    #[arg(long)]
+    pub headless: bool,
+    /// Hide the logo.
+    #[arg(long)]
+    pub logoless: bool,
+    /// Refresh rate in seconds.
+    #[arg(short, long)]
+    pub refresh: Option<f32>,
+    /// Do not offer the first-run import of k9s configuration.
+    #[arg(long)]
+    pub no_import: bool,
+    /// Subcommand.
+    #[command(subcommand)]
+    pub cmd: Option<Cmd>,
+}
+
+/// Subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Cmd {
+    /// Configuration management.
+    Config {
+        /// Config subcommand.
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+}
+
+/// `k9rs config …`
+#[derive(Debug, Subcommand)]
+pub enum ConfigCmd {
+    /// Discover k9s config and kubeconfigs and import them.
+    Import(ImportArgs),
+}
+
+/// Flags of `k9rs config import`.
+#[derive(Debug, Args)]
+pub struct ImportArgs {
+    /// Import everything importable without asking.
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Re-import over existing files.
+    #[arg(long)]
+    pub update: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_k9s_style_flags() {
+        let c = Cli::try_parse_from([
+            "k9rs",
+            "--context",
+            "x",
+            "-n",
+            "kube-system",
+            "-c",
+            "deploy",
+            "--readonly",
+            "--kubeconfig",
+            "/a",
+            "--kubeconfig",
+            "/b",
+            "--no-import",
+        ])
+        .unwrap();
+        assert_eq!(c.context.as_deref(), Some("x"));
+        assert_eq!(c.namespace.as_deref(), Some("kube-system"));
+        assert_eq!(c.command.as_deref(), Some("deploy"));
+        assert!(c.readonly && c.no_import);
+        assert_eq!(c.kubeconfig, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn config_import_subcommand() {
+        let c = Cli::try_parse_from(["k9rs", "config", "import", "--yes"]).unwrap();
+        assert!(matches!(
+            c.cmd,
+            Some(Cmd::Config {
+                cmd: ConfigCmd::Import(ImportArgs { yes: true, .. })
+            })
+        ));
+    }
+}

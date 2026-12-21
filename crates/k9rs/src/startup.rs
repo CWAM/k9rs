@@ -1,0 +1,166 @@
+//! Startup: config, first-run import, kubeconfig discovery, wiring and the main loop.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use color_eyre::eyre::{Result, WrapErr};
+use k9rs_config::import::{self, ImportPlan};
+use k9rs_config::state::StateFile;
+use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
+use k9rs_core::Gvr;
+use k9rs_kube::Kubeconfigs;
+use k9rs_resources::{Registry, UserColumns};
+use k9rs_tui::{App, Theme, terminal};
+
+use crate::cli::{Cli, ImportArgs};
+use crate::command::NsArg;
+use crate::controller::{AppController, AppState, ControllerConfig};
+use crate::import_ui::{Decision, ImportPreview, Outcome};
+use crate::msg::CtlMsg;
+use crate::root::Root;
+
+/// Discover and plan an import from the real environment.
+pub fn plan(env: &Env) -> ImportPlan {
+    import::plan_import(&import::discover(env))
+}
+
+fn report(r: &import::ImportReport) {
+    eprintln!(
+        "imported {} item(s), skipped {}, failed {}",
+        r.applied.len(),
+        r.skipped.len(),
+        r.failed.len()
+    );
+    for (i, why) in &r.failed {
+        eprintln!("  failed #{i}: {why}");
+    }
+}
+
+/// `k9rs config import`: non-interactive with `--yes`, otherwise the preview screen.
+pub async fn config_import(args: &ImportArgs) -> Result<()> {
+    let env = Env::from_process();
+    let plan = plan(&env);
+    if plan.items.is_empty() {
+        eprintln!("nothing to import");
+        return Ok(());
+    }
+    if args.yes {
+        report(&import::apply_import(&plan, &plan.default_selection()));
+        return Ok(());
+    }
+    interactive_import(&plan).await
+}
+
+async fn interactive_import(plan: &ImportPlan) -> Result<()> {
+    let outcome: Outcome = Rc::new(RefCell::new(None));
+    let mut tui = terminal::init().wrap_err("cannot initialise the terminal")?;
+    let mut app = App::new(Box::new(ImportPreview::new(plan, outcome.clone())));
+    let result = app.run(&mut tui).await;
+    terminal::restore().wrap_err("cannot restore the terminal")?;
+    result.wrap_err("import preview failed")?;
+    let decision = outcome.borrow().clone();
+    if let Some(Decision::Import(sel)) = decision {
+        report(&import::apply_import(plan, &sel));
+    }
+    Ok(())
+}
+
+fn user_views(files: &UserFiles) -> Vec<UserColumns> {
+    files
+        .views
+        .views
+        .iter()
+        .filter(|(k, _)| !k.contains('@'))
+        .filter_map(|(k, v)| {
+            Some(UserColumns {
+                gvr: k.parse::<Gvr>().ok()?,
+                columns: v.columns.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Run the application.
+pub async fn run(cli: Cli) -> Result<()> {
+    let env = Env::from_process();
+    let mut loaded = K9rsConfig::load(&env);
+    if loaded.first_run && !cli.no_import {
+        let p = plan(&env);
+        if !p.items.is_empty() {
+            interactive_import(&p).await?;
+            loaded = K9rsConfig::load(&env);
+        }
+    }
+    for w in &loaded.warnings {
+        tracing::warn!("config: {w:?}");
+    }
+    let mut config = loaded.config;
+    config.apply_cli(&CliOverrides {
+        read_only: cli.readonly.then_some(true),
+        refresh_rate: cli.refresh,
+        headless: cli.headless.then_some(true),
+        logoless: cli.logoless.then_some(true),
+        default_view: cli.command.clone(),
+        kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
+        ..CliOverrides::default()
+    });
+
+    let config_dir = paths::config_dir_in(&env);
+    let files = config_dir
+        .as_deref()
+        .map(|d| UserFiles::load(d).value)
+        .unwrap_or_default();
+    let mut registry = Registry::builtin();
+    for w in registry.merge_user_views(&user_views(&files)) {
+        tracing::warn!("{w}");
+    }
+
+    let kubeconfigs = if config.k9rs.kubeconfigs.is_empty() {
+        Kubeconfigs::from_env()
+    } else {
+        Kubeconfigs::load(&config.k9rs.kubeconfigs)
+    }
+    .wrap_err("cannot load kubeconfig")?;
+
+    let namespace = if cli.all_namespaces {
+        Some(NsArg::All)
+    } else {
+        cli.namespace.clone().map(NsArg::Named)
+    };
+    let mut ccfg = ControllerConfig::new(kubeconfigs);
+    ccfg.context = cli.context.clone();
+    ccfg.namespace = namespace;
+    if !config.default_view.is_empty() {
+        ccfg.initial_command.clone_from(&config.default_view);
+    }
+    ccfg.state = AppState {
+        read_only: config.read_only,
+    };
+    ccfg.state_path = StateFile::path_in(&env);
+    ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
+    ccfg.aliases = files
+        .aliases
+        .aliases
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<BTreeMap<_, _>>();
+    ccfg.registry = registry;
+    ccfg.metrics_interval =
+        std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1)));
+
+    let mouse = config.ui.enable_mouse;
+    let mut tui = terminal::init_with(mouse).wrap_err("cannot initialise the terminal")?;
+    assert!(!cli.debug_panic, "--debug-panic: simulated crash");
+    let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
+    let root = Root::new(ctl_tx.clone(), ui_rx, Theme::default(), mouse);
+    let mut app = App::new(Box::new(root)).with_mouse(mouse);
+    let controller = AppController::new(ccfg, ui_tx, app.action_sender());
+    let task = tokio::spawn(controller.run(ctl_rx));
+    let _ = ctl_tx.send(CtlMsg::Start);
+    let result = app.run(&mut tui).await;
+    task.abort();
+    terminal::restore().wrap_err("cannot restore the terminal")?;
+    result.wrap_err("event loop failed")
+}

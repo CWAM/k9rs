@@ -1,0 +1,952 @@
+//! [`AppController`]: owns the cluster session and everything derived from it,
+//! turns commands and selections into views, and feeds the TUI.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use k9rs_config::state::StateFile;
+use k9rs_core::{
+    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, ObjectKey, Row, Scope,
+};
+use k9rs_kube::{
+    AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
+    MetricsClient, MetricsConfig, MetricsTarget,
+};
+use k9rs_resources::{Descriptor, Registry};
+use k9rs_tui::chrome::{HeaderInfo, Rbac};
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+
+use crate::cluster;
+use crate::command::{self, Command, NsArg, ResourceCmd};
+use crate::drill::{self, Drill, RowFilter};
+use crate::live::{self, LiveArgs, Store, TaskGuard};
+use crate::msg::{CtlMsg, Intent, UiCmd};
+
+/// Read-only switch and friends that mutating actions must check (none exist yet).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AppState {
+    /// Refuse every mutating action (`--readonly`, `k9s.readOnly`).
+    pub read_only: bool,
+}
+
+/// Static configuration of a controller.
+#[derive(Clone)]
+pub struct ControllerConfig {
+    /// Loaded kubeconfigs.
+    pub kubeconfigs: Arc<Kubeconfigs>,
+    /// `--context`.
+    pub context: Option<String>,
+    /// `-n` / `-A`.
+    pub namespace: Option<NsArg>,
+    /// View to open first (`-c`, `default_view`), default `pods`.
+    pub initial_command: String,
+    /// Mutation guard.
+    pub state: AppState,
+    /// `state.yaml` location (namespace persistence); `None` disables.
+    pub state_path: Option<PathBuf>,
+    /// Discovery cache directory; `None` disables the on-disk cache.
+    pub cache_dir: Option<PathBuf>,
+    /// User aliases (`aliases.yaml`): alias → resource.
+    pub aliases: BTreeMap<String, String>,
+    /// Descriptors.
+    pub registry: Registry,
+    /// Metrics poll interval.
+    pub metrics_interval: std::time::Duration,
+    /// Connection timeout.
+    pub connect: ConnectOptions,
+}
+
+impl ControllerConfig {
+    /// Defaults around a set of kubeconfigs.
+    pub fn new(kubeconfigs: Kubeconfigs) -> Self {
+        Self {
+            kubeconfigs: Arc::new(kubeconfigs),
+            context: None,
+            namespace: None,
+            initial_command: "pods".into(),
+            state: AppState::default(),
+            state_path: None,
+            cache_dir: None,
+            aliases: BTreeMap::new(),
+            registry: Registry::builtin(),
+            metrics_interval: std::time::Duration::from_secs(10),
+            connect: ConnectOptions::default(),
+        }
+    }
+}
+
+struct Live {
+    session: ClusterSession,
+    discovery: Arc<Discovery>,
+    metrics: MetricsClient,
+    access: Arc<AccessCache>,
+    context: String,
+    cluster: String,
+    watcher: Option<DiscoveryWatcher>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Special {
+    None,
+    Contexts,
+    Aliases,
+}
+
+enum ViewKind {
+    Table,
+    Detail,
+}
+
+struct ViewState {
+    kind: ViewKind,
+    special: Special,
+    /// The real resource (for tables).
+    gvr: Gvr,
+    /// Container views: the pod they show.
+    containers_of: Option<(String, String)>,
+    /// Table-fallback kind (no descriptor).
+    table_fallback: bool,
+    store: Arc<Mutex<Store>>,
+    /// Detail views: the object shown and whether `managedFields` is kept.
+    detail: Option<(Value, Intent)>,
+    _task: Option<TaskGuard>,
+}
+
+/// The unique GVR a TUI view listens on, so two views of the same kind never
+/// see each other's deltas.
+pub fn view_gvr(id: u64, real: &Gvr) -> Gvr {
+    Gvr::new("k9rs.view", id.to_string(), real.resource.clone())
+}
+
+/// See the module docs.
+pub struct AppController {
+    cfg: ControllerConfig,
+    ui: UnboundedSender<UiCmd>,
+    actions: UnboundedSender<Action>,
+    live: Option<Live>,
+    views: Vec<ViewState>,
+    namespace: Scope,
+    next_id: u64,
+    show_managed: bool,
+    /// Mutation guard for future actions.
+    pub state: AppState,
+}
+
+fn kind_label(g: &Gvr) -> String {
+    g.resource.clone()
+}
+
+impl AppController {
+    /// A controller that is not connected yet; send [`CtlMsg::Start`] or call
+    /// [`AppController::attach`].
+    pub fn new(
+        cfg: ControllerConfig,
+        ui: UnboundedSender<UiCmd>,
+        actions: UnboundedSender<Action>,
+    ) -> Self {
+        let namespace = match &cfg.namespace {
+            Some(NsArg::Named(n)) => Scope::Namespace(n.clone()),
+            _ => Scope::AllNamespaces,
+        };
+        let state = cfg.state;
+        Self {
+            cfg,
+            ui,
+            actions,
+            live: None,
+            views: Vec::new(),
+            namespace,
+            next_id: 1,
+            show_managed: false,
+            state,
+        }
+    }
+
+    fn ui(&self, c: UiCmd) {
+        let _ = self.ui.send(c);
+        let _ = self.actions.send(Action::Render);
+    }
+
+    fn act(&self, a: Action) {
+        let _ = self.actions.send(a);
+    }
+
+    fn err(&self, msg: impl Into<String>) {
+        self.act(Action::Error(msg.into()));
+    }
+
+    /// Process messages until the channel closes.
+    pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
+        loop {
+            let changed = async {
+                match self.live.as_mut().and_then(|l| l.watcher.as_mut()) {
+                    Some(w) => w.rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                m = rx.recv() => match m {
+                    Some(m) => self.handle(m).await,
+                    None => break,
+                },
+                Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
+            }
+        }
+    }
+
+    async fn on_discovery_changed(&mut self, group: &str) {
+        let Some(live) = &mut self.live else { return };
+        let mut d = (*live.discovery).clone();
+        if d.refresh_group(live.session.client(), group).await.is_ok() {
+            live.discovery = Arc::new(d);
+            self.send_completions();
+        }
+    }
+
+    /// Handle one message.
+    pub async fn handle(&mut self, msg: CtlMsg) {
+        match msg {
+            CtlMsg::Start => self.start().await,
+            CtlMsg::Command(c) => self.command(&c).await,
+            CtlMsg::Select { key, intent } => self.select(&key, intent).await,
+            CtlMsg::Depth(n) => self.views.truncate(n.max(1)),
+            CtlMsg::ToggleManaged => {
+                self.show_managed = !self.show_managed;
+                if let Some((obj, intent)) = self.views.last().and_then(|v| v.detail.clone()) {
+                    let text = self.detail_text(&obj, intent, &[]);
+                    self.ui(UiCmd::SetDetailText(text));
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ connecting
+
+    async fn start(&mut self) {
+        let ctx = self.cfg.context.clone();
+        match self.connect(ctx.as_deref()).await {
+            Ok(()) => self.open_initial().await,
+            Err(e) => self.connect_failed(&e),
+        }
+    }
+
+    async fn open_initial(&mut self) {
+        let first = self.cfg.initial_command.clone();
+        self.command(&first).await;
+        if self.views.is_empty() {
+            self.command("pods").await;
+        }
+    }
+
+    async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
+        self.act(Action::ConnState(ConnState::Connecting));
+        let session =
+            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.cfg.connect)
+                .await
+                .map_err(|e| e.to_string())?;
+        self.attach(session, true).await
+    }
+
+    /// Use an existing session (tests pass a mock client). Runs discovery.
+    pub async fn attach(&mut self, session: ClusterSession, watch: bool) -> Result<(), String> {
+        let client = session.client().clone();
+        let context = session.context_name().unwrap_or("default").to_owned();
+        let key = self
+            .cfg
+            .kubeconfigs
+            .context(&context)
+            .map_or_else(|| context.clone(), |c| c.cluster);
+        let discovery = match &self.cfg.cache_dir {
+            Some(dir) => {
+                Discovery::load_or_fetch(
+                    &client,
+                    dir,
+                    &context,
+                    std::time::Duration::from_secs(600),
+                )
+                .await
+            }
+            None => Discovery::fetch(&client).await,
+        }
+        .map_err(|e| e.to_string())?;
+        let watcher = watch.then(|| Discovery::watch_changes(session.reflectors()));
+        let metrics = MetricsClient::new(
+            client.clone(),
+            MetricsConfig {
+                interval: self.cfg.metrics_interval,
+            },
+        );
+        let access = Arc::new(AccessCache::new(client));
+        // Active namespace: CLI > persisted > context default.
+        if self.cfg.namespace.is_none() {
+            self.namespace = self
+                .persisted_namespace(&key, &context)
+                .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()));
+        }
+        self.live = Some(Live {
+            session,
+            discovery: Arc::new(discovery),
+            metrics,
+            access,
+            context,
+            cluster: key,
+            watcher,
+        });
+        self.send_completions();
+        self.act(Action::ConnState(ConnState::Live));
+        self.send_header(Rbac::Unknown);
+        Ok(())
+    }
+
+    fn connect_failed(&mut self, error: &str) {
+        self.act(Action::ConnState(ConnState::Failed(error.to_owned())));
+        self.err(format!("cannot connect: {error}"));
+        self.live = None;
+        self.views.clear();
+        self.ui(UiCmd::ResetAll);
+        self.push_contexts();
+    }
+
+    fn state_key(&self, cluster: &str, context: &str) -> String {
+        format!("{cluster}/{context}")
+    }
+
+    fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Scope> {
+        let path = self.cfg.state_path.as_ref()?;
+        let st = StateFile::load(path).ok()?;
+        let ns = &st
+            .contexts
+            .get(&self.state_key(cluster, context))?
+            .namespace;
+        match ns.as_str() {
+            "" => None,
+            "all" => Some(Scope::AllNamespaces),
+            n => Some(Scope::Namespace(n.to_owned())),
+        }
+    }
+
+    fn persist_namespace(&self) {
+        let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
+            return;
+        };
+        let mut st = StateFile::load(path).unwrap_or_default();
+        let ns = match &self.namespace {
+            Scope::Namespace(n) => n.clone(),
+            _ => "all".to_owned(),
+        };
+        st.contexts
+            .entry(self.state_key(&live.cluster, &live.context))
+            .or_default()
+            .namespace = ns;
+        let write = || -> Result<(), String> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            let text = serde_saphyr::to_string(&st).map_err(|e| e.to_string())?;
+            std::fs::write(path, text).map_err(|e| e.to_string())
+        };
+        if let Err(e) = write() {
+            tracing::warn!(error = %e, "cannot persist namespace");
+        }
+    }
+
+    fn ns_label(&self) -> String {
+        match &self.namespace {
+            Scope::Namespace(n) => n.clone(),
+            _ => "all".to_owned(),
+        }
+    }
+
+    fn header(&self) -> HeaderInfo {
+        match &self.live {
+            Some(l) => HeaderInfo {
+                context: l.context.clone(),
+                cluster: l.cluster.clone(),
+                k8s_version: l
+                    .session
+                    .server_version()
+                    .map(|v| v.git_version.clone())
+                    .unwrap_or_default(),
+                namespace: self.ns_label(),
+                rbac: Rbac::Unknown,
+            },
+            None => HeaderInfo::default(),
+        }
+    }
+
+    fn send_header(&self, rbac: Rbac) {
+        let mut h = self.header();
+        h.rbac = rbac;
+        self.ui(UiCmd::Header(h));
+    }
+
+    /// Check `list` on the top table's resource in the background and update the badge.
+    fn check_rbac(&self, gvr: &Gvr, scope: &Scope) {
+        let Some(l) = &self.live else { return };
+        let access = l.access.clone();
+        let (gvr, ns) = (
+            gvr.clone(),
+            match scope {
+                Scope::Namespace(n) => Some(n.clone()),
+                _ => None,
+            },
+        );
+        let (ui, actions) = (self.ui.clone(), self.actions.clone());
+        tokio::spawn(async move {
+            let ok = access.can_i("list", &gvr, ns.as_deref()).await;
+            let _ = ui.send(UiCmd::Rbac(if ok { Rbac::Allowed } else { Rbac::Denied }));
+            let _ = actions.send(Action::Render);
+        });
+    }
+
+    fn send_completions(&self) {
+        let Some(l) = &self.live else { return };
+        let mut words: Vec<String> = l
+            .discovery
+            .iter()
+            .flat_map(|(g, i)| {
+                std::iter::once(g.resource.clone()).chain(i.short_names.iter().cloned())
+            })
+            .chain(self.cfg.aliases.keys().cloned())
+            .chain(["ctx", "ns", "q", "help", "aliases", "crd"].map(str::to_owned))
+            .collect();
+        words.sort();
+        words.dedup();
+        self.ui(UiCmd::Completions(words));
+    }
+
+    // -------------------------------------------------------------- commands
+
+    async fn command(&mut self, line: &str) {
+        let Some(cmd) = command::parse(line) else {
+            return;
+        };
+        match cmd {
+            Command::Quit => self.act(Action::Quit),
+            Command::Help => self.push_help(),
+            Command::Aliases => self.push_aliases(),
+            Command::Crd => {
+                self.open_alias("customresourcedefinitions", None, None, None, None)
+                    .await;
+            }
+            Command::Ctx(None) => self.push_contexts(),
+            Command::Ctx(Some(name)) => Box::pin(self.switch_context(&name, None)).await,
+            Command::Ns(None) => {
+                self.open_alias("namespaces", None, None, None, None).await;
+            }
+            Command::Ns(Some(ns)) => self.set_namespace(ns).await,
+            Command::Resource(r) => self.resource_command(r).await,
+        }
+    }
+
+    async fn resource_command(&mut self, r: ResourceCmd) {
+        if let Some(ctx) = r.context.clone() {
+            let mut again = r;
+            again.context = None;
+            self.switch_context(&ctx, Some(again)).await;
+            return;
+        }
+        self.open_resource_cmd(r).await;
+    }
+
+    async fn open_resource_cmd(&mut self, r: ResourceCmd) {
+        let ns = r.namespace.clone();
+        let filter = r
+            .selector
+            .clone()
+            .map_or(RowFilter::None, RowFilter::Labels);
+        self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone())
+            .await;
+    }
+
+    fn resolve(&self, input: &str) -> Option<Gvr> {
+        let live = self.live.as_ref()?;
+        if let Some(target) = self.cfg.aliases.get(input)
+            && let Some(g) = live.discovery.resolve(target)
+        {
+            return Some(g);
+        }
+        live.discovery.resolve(input)
+    }
+
+    async fn open_alias(
+        &mut self,
+        alias: &str,
+        ns: Option<NsArg>,
+        filter: Option<RowFilter>,
+        containers_of: Option<(String, String)>,
+        text_filter: Option<String>,
+    ) {
+        if self.live.is_none() {
+            self.err("not connected; use :ctx to pick a context");
+            return;
+        }
+        let Some(gvr) = self.resolve(alias) else {
+            self.err(format!("unknown resource {alias:?} (try :aliases)"));
+            return;
+        };
+        let scope = self.scope_for(&gvr, ns);
+        self.open_table(
+            gvr,
+            scope,
+            filter.unwrap_or_default(),
+            containers_of,
+            text_filter,
+        );
+    }
+
+    fn namespaced(&self, gvr: &Gvr) -> bool {
+        self.live
+            .as_ref()
+            .and_then(|l| l.discovery.get(gvr).map(|i| i.namespaced))
+            .or_else(|| self.cfg.registry.get(gvr).map(|d| d.namespaced))
+            .unwrap_or(true)
+    }
+
+    fn scope_for(&self, gvr: &Gvr, ns: Option<NsArg>) -> Scope {
+        if !self.namespaced(gvr) {
+            return Scope::Cluster;
+        }
+        match ns {
+            Some(NsArg::All) => Scope::AllNamespaces,
+            Some(NsArg::Named(n)) => Scope::Namespace(n),
+            None => self.namespace.clone(),
+        }
+    }
+
+    fn descriptor(&self, gvr: &Gvr) -> Option<Arc<Descriptor>> {
+        let reg = &self.cfg.registry;
+        reg.get(gvr)
+            .or_else(|| {
+                reg.iter()
+                    .find(|d| d.gvr.group == gvr.group && d.gvr.resource == gvr.resource)
+            })
+            .map(|d| Arc::new(d.clone()))
+    }
+
+    fn open_table(
+        &mut self,
+        gvr: Gvr,
+        scope: Scope,
+        filter: RowFilter,
+        containers_of: Option<(String, String)>,
+        text_filter: Option<String>,
+    ) {
+        let Some(live) = &self.live else { return };
+        let (desc, data_gvr) = if containers_of.is_some() {
+            (self.descriptor(&Registry::containers_gvr()), Gvr::pods())
+        } else {
+            (self.descriptor(&gvr), gvr.clone())
+        };
+        let id = self.next_id;
+        self.next_id += 1;
+        let vg = view_gvr(id, &gvr);
+        let namespaced = self.namespaced(&data_gvr);
+        let store = Arc::new(Mutex::new(Store::new()));
+        let mgr = live.session.reflectors();
+        let sub = if desc.is_some() {
+            mgr.subscribe(&data_gvr, &scope)
+        } else {
+            mgr.subscribe_metadata(&data_gvr, &scope)
+        };
+        let metrics = desc.as_ref().filter(|d| d.uses_metrics()).map(|_| {
+            let target = match (data_gvr.resource.as_str(), &scope) {
+                ("nodes", _) => MetricsTarget::Nodes,
+                (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
+                _ => MetricsTarget::Pods(None),
+            };
+            live.metrics.subscribe(target)
+        });
+        let title = match (&containers_of, &scope) {
+            (Some((_, pod)), _) => format!("containers({pod})"),
+            (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
+            _ => kind_label(&gvr),
+        };
+        let fallback = desc.is_none();
+        let args = LiveArgs {
+            view_gvr: vg.clone(),
+            data_gvr: data_gvr.clone(),
+            scope: scope.clone(),
+            namespaced,
+            desc,
+            filter,
+            containers_of: containers_of.clone(),
+            sub,
+            metrics,
+            store: store.clone(),
+            tx: self.actions.clone(),
+            client: live.session.client().clone(),
+        };
+        let task = tokio::spawn(live::run(args));
+        self.views.push(ViewState {
+            kind: ViewKind::Table,
+            special: Special::None,
+            gvr: data_gvr.clone(),
+            containers_of,
+            table_fallback: fallback,
+            store,
+            detail: None,
+            _task: Some(TaskGuard(task)),
+        });
+        self.ui(UiCmd::PushTable { gvr: vg, title });
+        if let Some(f) = text_filter {
+            self.act(Action::SetFilter(f));
+        }
+        self.send_header(Rbac::Unknown);
+        self.check_rbac(&data_gvr, &scope);
+    }
+
+    // -------------------------------------------------------- static tables
+
+    fn push_static(
+        &mut self,
+        title: &str,
+        special: Special,
+        cols: Vec<ColumnSpec>,
+        rows: Vec<(String, Vec<String>)>,
+    ) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let vg = view_gvr(id, &Gvr::new("k9rs.local", "v1", title));
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .map(|(name, cells)| Row {
+                key: ObjectKey::new(vg.clone(), None, name),
+                cells: cells.into_iter().map(CellValue::Text).collect(),
+                health: Health::Unknown,
+                labels: BTreeMap::new(),
+            })
+            .collect();
+        self.views.push(ViewState {
+            kind: ViewKind::Table,
+            special,
+            gvr: vg.clone(),
+            containers_of: None,
+            table_fallback: false,
+            store: Arc::new(Mutex::new(Store::new())),
+            detail: None,
+            _task: None,
+        });
+        self.ui(UiCmd::PushTable {
+            gvr: vg.clone(),
+            title: title.to_owned(),
+        });
+        self.act(Action::SetColumns(vg.clone(), cols));
+        self.act(Action::TableDelta(vg, Delta::Reset(rows)));
+    }
+
+    fn push_contexts(&mut self) {
+        let cur = self.live.as_ref().map(|l| l.context.clone());
+        let rows = self
+            .cfg
+            .kubeconfigs
+            .contexts()
+            .into_iter()
+            .map(|c| {
+                let mark = if cur.as_deref() == Some(&c.name) {
+                    "*"
+                } else {
+                    ""
+                };
+                (
+                    c.name.clone(),
+                    vec![
+                        format!("{}{mark}", c.name),
+                        c.cluster,
+                        c.user.unwrap_or_default(),
+                        c.namespace.unwrap_or_default(),
+                        c.server.unwrap_or_default(),
+                    ],
+                )
+            })
+            .collect();
+        let cols = ["NAME", "CLUSTER", "USER", "NAMESPACE", "SERVER"]
+            .map(ColumnSpec::text)
+            .to_vec();
+        self.push_static("contexts", Special::Contexts, cols, rows);
+    }
+
+    fn push_aliases(&mut self) {
+        let Some(l) = &self.live else {
+            self.err("not connected");
+            return;
+        };
+        let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+        for (g, i) in l.discovery.iter().filter(|(_, i)| i.preferred) {
+            let mut names = vec![
+                g.resource.clone(),
+                i.singular.clone(),
+                i.kind.to_lowercase(),
+            ];
+            names.extend(i.short_names.iter().cloned());
+            names.sort();
+            names.dedup();
+            rows.push((g.resource.clone(), vec![names.join(","), g.to_string()]));
+        }
+        for (a, t) in &self.cfg.aliases {
+            rows.push((a.clone(), vec![a.clone(), t.clone()]));
+        }
+        rows.sort();
+        let cols = ["ALIASES", "RESOURCE"].map(ColumnSpec::text).to_vec();
+        self.push_static("aliases", Special::Aliases, cols, rows);
+    }
+
+    fn push_help(&mut self) {
+        let rows = [
+            (
+                ":pods [ns] [-l sel] [/filter] [@ctx]",
+                "open a resource list",
+            ),
+            (":ctx [name]", "list or switch contexts"),
+            (":ns [name|all]", "list or switch namespaces"),
+            (":aliases / :crd / :q", "aliases, CRDs, quit"),
+            ("Enter", "drill down"),
+            ("y / d", "YAML / describe the selected row"),
+            ("/", "filter (regex, !inverse, -l selector)"),
+            ("Esc / q", "back / quit at the top"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), vec![k.to_owned(), v.to_owned()]))
+        .collect();
+        let cols = ["KEY", "ACTION"].map(ColumnSpec::text).to_vec();
+        self.push_static("help", Special::None, cols, rows);
+    }
+
+    // ------------------------------------------------------- ctx / ns switch
+
+    async fn switch_context(&mut self, name: &str, then: Option<ResourceCmd>) {
+        if self.cfg.kubeconfigs.context(name).is_none() {
+            self.err(format!("context {name:?} not found"));
+            return;
+        }
+        // Drop the old session cleanly: views (and their watches) first.
+        self.views.clear();
+        self.live = None;
+        self.cfg.namespace = None;
+        self.ui(UiCmd::ResetAll);
+        self.ui(UiCmd::Header(HeaderInfo {
+            context: name.to_owned(),
+            ..HeaderInfo::default()
+        }));
+        match self.connect(Some(name)).await {
+            Ok(()) => match then {
+                Some(r) => self.open_resource_cmd(r).await,
+                None => Box::pin(self.open_initial()).await,
+            },
+            Err(e) => self.connect_failed(&e),
+        }
+    }
+
+    async fn set_namespace(&mut self, ns: NsArg) {
+        self.namespace = match ns {
+            NsArg::All => Scope::AllNamespaces,
+            NsArg::Named(n) => Scope::Namespace(n),
+        };
+        self.persist_namespace();
+        self.send_header(Rbac::Unknown);
+        self.act(Action::Status(format!("namespace: {}", self.ns_label())));
+        self.reopen_top().await;
+    }
+
+    /// Replace the top namespaced table by the same kind in the (new) namespace.
+    async fn reopen_top(&mut self) {
+        let [top] = self.views.as_slice() else { return };
+        if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
+            return;
+        }
+        let (gvr, containers) = (top.gvr.clone(), top.containers_of.clone());
+        if containers.is_some() || !self.namespaced(&gvr) {
+            return;
+        }
+        self.views.clear();
+        self.ui(UiCmd::ResetAll);
+        let scope = self.namespace.clone();
+        self.open_table(gvr, scope, RowFilter::None, None, None);
+    }
+
+    // ------------------------------------------------------------- selection
+
+    async fn select(&mut self, key: &str, intent: Intent) {
+        let Some(top) = self.views.last() else { return };
+        if !matches!(top.kind, ViewKind::Table) {
+            return;
+        }
+        let name_part = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
+        match top.special {
+            Special::Contexts => {
+                if intent == Intent::Drill {
+                    Box::pin(self.switch_context(key, None)).await;
+                }
+                return;
+            }
+            Special::Aliases => {
+                if intent == Intent::Drill {
+                    self.open_alias(&name_part, None, None, None, None).await;
+                }
+                return;
+            }
+            Special::None => {}
+        }
+        let (ns, name) = match key.split_once('/') {
+            Some((ns, n)) => (Some(ns.to_owned()), n.to_owned()),
+            None => (None, key.to_owned()),
+        };
+        let gvr = top.gvr.clone();
+        let fallback = top.table_fallback;
+        let lookup = |s: &ViewState| -> Option<Arc<Value>> {
+            let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
+            match &s.containers_of {
+                // Container rows resolve to their pod.
+                Some((pns, pname)) => st.get(&(Some(pns.clone()), pname.clone())).cloned(),
+                None => st.get(&(ns.clone(), name.clone())).cloned(),
+            }
+        };
+        let Some(obj) = top.store_lookup(&lookup) else {
+            self.err(format!("{key} is gone"));
+            return;
+        };
+        let obj = if fallback {
+            match self.live.as_ref() {
+                Some(l) => {
+                    match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name)
+                        .await
+                    {
+                        Ok(o) => Arc::new(o),
+                        Err(e) => {
+                            self.err(e);
+                            return;
+                        }
+                    }
+                }
+                None => obj,
+            }
+        } else {
+            obj
+        };
+        match intent {
+            Intent::Yaml | Intent::Describe => {
+                let events = if intent == Intent::Describe {
+                    self.events_for(&gvr, &obj).await
+                } else {
+                    Vec::new()
+                };
+                let text = self.detail_text(&obj, intent, &events);
+                let title = format!(
+                    "{} {}",
+                    if intent == Intent::Yaml {
+                        "yaml"
+                    } else {
+                        "describe"
+                    },
+                    key
+                );
+                self.views.push(ViewState {
+                    kind: ViewKind::Detail,
+                    special: Special::None,
+                    gvr,
+                    containers_of: None,
+                    table_fallback: false,
+                    store: Arc::default(),
+                    detail: Some(((*obj).clone(), intent)),
+                    _task: None,
+                });
+                self.ui(UiCmd::PushDetail { title, text });
+            }
+            Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
+        }
+    }
+
+    async fn do_drill(&mut self, gvr: &Gvr, obj: &Value, _ns: Option<String>) {
+        match drill::drill(gvr, obj) {
+            Some(Drill::Containers { namespace, name }) => {
+                self.open_table(
+                    Registry::containers_gvr(),
+                    Scope::Namespace(namespace.clone()),
+                    RowFilter::None,
+                    Some((namespace, name)),
+                    None,
+                );
+            }
+            Some(Drill::Kind {
+                show,
+                namespace,
+                filter,
+            }) => {
+                let ns = namespace.map(NsArg::Named).or(Some(NsArg::All));
+                self.open_alias(&show, ns, Some(filter), None, None).await;
+            }
+            Some(Drill::Namespace(n)) => {
+                self.namespace = Scope::Namespace(n);
+                self.persist_namespace();
+                self.views.clear();
+                self.ui(UiCmd::ResetAll);
+                self.open_alias("pods", None, None, None, None).await;
+            }
+            Some(Drill::CustomResources(g)) => {
+                let scope = self.scope_for(&g, None);
+                self.open_table(g, scope, RowFilter::None, None, None);
+            }
+            None => self.act(Action::Status("nothing to drill into".into())),
+        }
+    }
+
+    async fn events_for(&self, gvr: &Gvr, obj: &Value) -> Vec<Value> {
+        let Some(l) = &self.live else {
+            return Vec::new();
+        };
+        let kind = l.discovery.get(gvr).map(|i| i.kind.clone());
+        let ns = obj.pointer("/metadata/namespace").and_then(Value::as_str);
+        let name = obj
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        match cluster::fetch_events(l.session.client(), kind.as_deref(), ns, name).await {
+            Ok(mut e) => {
+                e.sort_by_key(|ev| {
+                    ev.pointer("/lastTimestamp")
+                        .or_else(|| ev.pointer("/eventTime"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned()
+                });
+                e
+            }
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn detail_text(&self, obj: &Value, intent: Intent, events: &[Value]) -> String {
+        let mut obj = obj.clone();
+        if !self.show_managed
+            && let Some(m) = obj.pointer_mut("/metadata").and_then(Value::as_object_mut)
+        {
+            m.remove("managedFields");
+        }
+        let mut text = serde_saphyr::to_string(&obj).unwrap_or_else(|e| format!("# {e}"));
+        if intent == Intent::Describe {
+            text.push_str("\nEvents:\n");
+            if events.is_empty() {
+                text.push_str("  <none>\n");
+            }
+            for e in events {
+                let g = |p: &str| e.pointer(p).and_then(Value::as_str).unwrap_or("");
+                text.push_str(&format!(
+                    "  {:<8} {:<20} {:<24} {}\n",
+                    g("/type"),
+                    g("/reason"),
+                    g("/source/component"),
+                    g("/message")
+                ));
+            }
+        }
+        text
+    }
+}
+
+impl ViewState {
+    fn store_lookup(&self, f: &dyn Fn(&ViewState) -> Option<Arc<Value>>) -> Option<Arc<Value>> {
+        f(self)
+    }
+}
