@@ -1,1 +1,41 @@
-//! placeholder
+//! Domain types shared by every k9rs crate.
+//!
+//! This crate performs **no I/O** and has **no UI dependencies**. It defines the
+//! contracts between the data plane (`k9rs-kube`), the rendering layer
+//! (`k9rs-resources`), the UI (`k9rs-tui`) and the application (`k9rs`):
+//!
+//! | Module | Contract |
+//! |---|---|
+//! | [`gvr`] | [`Gvr`] resource identity and [`Scope`] |
+//! | [`object`] | [`ObjectKey`] identity of one object |
+//! | [`quantity`] | [`Quantity`] Kubernetes quantity (stub, completed in wave 2) |
+//! | [`value`] | [`CellValue`] typed table cell with a total order |
+//! | [`table`] | [`ColumnSpec`], [`Row`], [`Health`], [`Delta`] |
+//! | [`event`] | [`WatchEvent`] raw per-subscription stream, [`ConnState`] |
+//! | [`action`] | [`Action`] terminal-agnostic TEA messages |
+//! | [`error`] | [`Error`] |
+//!
+//! `serde_json` is a dependency on purpose: raw Kubernetes objects travel from
+//! `k9rs-kube` to `k9rs-resources` as [`serde_json::Value`], so neither side needs
+//! the other's types.
+
+pub mod action;
+pub mod error;
+pub mod event;
+pub mod gvr;
+pub mod object;
+pub mod quantity;
+pub mod table;
+pub mod value;
+
+pub use action::{Action, Key, KeyCode};
+pub use error::Error;
+pub use event::{ConnState, WatchEvent};
+pub use gvr::{Gvr, Scope};
+pub use object::ObjectKey;
+pub use quantity::Quantity;
+pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row};
+pub use value::CellValue;
+
+/// Re-exported time types so downstream crates agree on one time library.
+pub use jiff::{SignedDuration, Timestamp};
