@@ -665,7 +665,10 @@ mod tests {
     fn c_on_nodes_copies_in_read_only_mode_like_k9s() {
         let (ctl_tx, mut rx) = unbounded_channel();
         let (ui_tx, ui_rx) = unbounded_channel();
-        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false).with_read_only(true);
+        let copies = Copies::default();
+        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false)
+            .with_read_only(true)
+            .with_clipboard(Box::new(copies.clone()));
         let gvr = Gvr::new("k9rs.view", "1", "nodes");
         ui_tx
             .send(UiCmd::PushTable {
@@ -674,8 +677,19 @@ mod tests {
             })
             .unwrap();
         root.handle_action(&Action::Render);
-        // Nothing selected: copy does nothing, and cordon is not asked for.
+        root.handle_action(&Action::SetColumns(
+            gvr.clone(),
+            vec![ColumnSpec::text("NAME")],
+        ));
+        let row = Row {
+            key: ObjectKey::new(gvr.clone(), None, "n1"),
+            cells: vec![CellValue::Text("n1".into())],
+            health: Health::Ok,
+            labels: BTreeMap::new(),
+        };
+        root.handle_action(&Action::TableDelta(gvr, Delta::Reset(vec![row])));
         root.handle_action(&key('c'));
+        assert_eq!(*copies.0.lock().unwrap(), ["n1"]);
         assert!(ctl_msgs(&mut rx).is_empty());
     }
 
