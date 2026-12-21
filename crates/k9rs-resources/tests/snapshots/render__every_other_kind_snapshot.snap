@@ -1,0 +1,269 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: out
+---
+===== apiextensions.k8s.io/v1/customresourcedefinitions
+--- widgets.example.com [Warn]
+ NAME                   widgets
+ GROUP                  example.com
+ KIND                   Widget
+ VERSIONS               v1,v1beta1!
+ SCOPE                  Namespaced
+*ALIASES                wd
+*LABELS                 
+*VALID                  widgets.example.com[v1beta1] is deprecated
+ AGE                    26h
+===== apps/v1/daemonsets
+--- default/agent [Ok]
+ NAME                   agent
+ DESIRED                3
+ CURRENT                3
+ READY                  3
+ UP-TO-DATE             3
+ AVAILABLE              3
+*LABELS                 app=agent
+*VALID                  
+ AGE                    26h
+===== apps/v1/replicasets
+--- default/web-abc [Error]
+ NAME                   web-abc
+ DESIRED                2
+ CURRENT                2
+ READY                  1
+*CONTAINERS             web
+*IMAGES                 img/web:1
+*SELECTOR               app=web
+*VALID                  mismatch desired(2) vs ready(1)
+ AGE                    26h
+===== apps/v1/statefulsets
+--- default/db [Error]
+ NAME                   db
+ READY                  2/3
+*SELECTOR               app=db
+ SERVICE                db
+*CONTAINERS             db
+*IMAGES                 img/db:1
+*LABELS                 app=db
+*VALID                  desired 3 replicas got 2 available
+ AGE                    26h
+===== autoscaling/v2/horizontalpodautoscalers
+--- default/web [Error]
+ NAME                   web
+ REFERENCE              Deployment/web
+ TARGETS                91%/80%
+ MINPODS                2
+ MAXPODS                5
+ REPLICAS               5
+*VALID                  at max replicas (5/5)
+ AGE                    26h
+===== batch/v1/cronjobs
+--- default/nightly [Unknown]
+ NAME                   nightly
+ SCHEDULE               0 2 * * *
+ SUSPEND                true
+ ACTIVE                 1
+ LAST_SCHEDULE          10h
+*SELECTOR               
+*CONTAINERS             c
+*IMAGES                 img/c:1
+*LABELS                 app=nightly
+*VALID                  
+ AGE                    26h
+===== discovery.k8s.io/v1/endpointslices
+--- default/web-abc [Unknown]
+ NAME                   web-abc
+ ADDRESSTYPE            IPv4
+ PORTS                  8080
+ ENDPOINTS              10.0.0.5
+ AGE                    26h
+===== networking.k8s.io/v1/ingresses
+--- default/site [Unknown]
+ NAME                   site
+ CLASS                  nginx
+ HOSTS                  a.example.com,b.example.com
+ ADDRESS                lb.example.com
+ PORTS                  80, 443
+ AGE                    26h
+===== networking.k8s.io/v1/networkpolicies
+--- default/np [Unknown]
+ NAME                   np
+ POD-SELECTOR           app=db
+*ING-SELECTOR           app=web
+*ING-PORTS              TCP:5432
+*ING-BLOCK              10.0.0.0/8
+*EGR-SELECTOR           
+*EGR-PORTS              
+*EGR-BLOCK              
+*LABELS                 app=np
+*VALID                  
+ AGE                    26h
+===== policy/v1/poddisruptionbudgets
+--- default/pdb [Error]
+ NAME                   pdb
+ MIN-AVAILABLE          2
+ MAX-UNAVAILABLE        n/a
+ ALLOWED-DISRUPTIONS    0
+ CURRENT                1
+ DESIRED                2
+ EXPECTED               3
+*LABELS                 app=pdb
+*VALID                  expected 2 but got 1
+ AGE                    26h
+===== rbac.authorization.k8s.io/v1/clusterrolebindings
+--- admins [Unknown]
+ NAME                   admins
+ CLUSTERROLE            cluster-admin
+ SUBJECT-KIND           Group
+ SUBJECTS               ops
+*LABELS                 
+ AGE                    26h
+===== rbac.authorization.k8s.io/v1/rolebindings
+--- default/rb [Unknown]
+ NAME                   rb
+ ROLE                   reader
+ KIND                   SvcAcct
+ SUBJECTS               web,api
+*LABELS                 app=rb
+*VALID                  
+ AGE                    26h
+===== storage.k8s.io/v1/storageclasses
+--- fast [Unknown]
+ NAME                   fast (default)
+ PROVISIONER            ebs.csi.aws.com
+ RECLAIMPOLICY          Delete
+ VOLUMEBINDINGMODE      WaitForFirstConsumer
+ ALLOWVOLUMEEXPANSION   true
+*LABELS                 
+*VALID                  
+ AGE                    26h
+===== v1/configmaps
+--- default/cfg [Unknown]
+ NAME                   cfg
+ DATA                   2
+*VALID                  
+ AGE                    26h
+===== v1/endpoints
+--- default/web [Unknown]
+ NAME                   web
+ ENDPOINTS              10.0.0.5:8080,10.0.0.6:8080
+ AGE                    26h
+--- default/empty [Unknown]
+ NAME                   empty
+ ENDPOINTS              <none>
+ AGE                    26h
+===== v1/namespaces
+--- default [Ok]
+ NAME                   default
+ STATUS                 Active
+*LABELS                 
+*VALID                  
+ AGE                    26h
+--- gone [Warn]
+ NAME                   gone
+ STATUS                 Terminating
+*LABELS                 
+*VALID                  
+ AGE                    26h
+===== v1/persistentvolumeclaims
+--- default/data [Ok]
+ NAME                   data
+ STATUS                 Bound
+ VOLUME                 pv-1
+ CAPACITY               10737418240
+ ACCESS MODES           RWO
+ STORAGECLASS           fast
+*LABELS                 app=data
+*VALID                  
+ AGE                    26h
+--- default/wait [Warn]
+ NAME                   wait
+ STATUS                 Pending
+ VOLUME                 
+ CAPACITY               
+ ACCESS MODES           
+ STORAGECLASS           fast
+*LABELS                 app=wait
+*VALID                  unexpected status Pending
+ AGE                    26h
+===== v1/persistentvolumes
+--- pv-1 [Ok]
+ NAME                   pv-1
+ CAPACITY               10737418240
+ ACCESS MODES           RWO
+ RECLAIM POLICY         Delete
+ STATUS                 Bound
+ CLAIM                  default/data
+ STORAGECLASS           fast
+ REASON                 
+*VOLUMEMODE             Filesystem
+*LABELS                 
+*VALID                  
+ AGE                    26h
+--- pv-2 [Error]
+ NAME                   pv-2
+ CAPACITY               1073741824
+ ACCESS MODES           RWX
+ RECLAIM POLICY         Retain
+ STATUS                 Failed
+ CLAIM                  
+ STORAGECLASS           slow
+ REASON                 RecycleFailed
+*VOLUMEMODE             <none>
+*LABELS                 
+*VALID                  failed to delete or recycle
+ AGE                    26h
+===== v1/secrets
+--- default/tls [Unknown]
+ NAME                   tls
+ TYPE                   kubernetes.io/tls
+ DATA                   2
+*VALID                  
+ AGE                    26h
+===== v1/serviceaccounts
+--- default/default [Unknown]
+ NAME                   default
+ SECRET                 1
+*LABELS                 app=default
+*VALID                  
+ AGE                    26h
+===== v1/services
+--- default/web [Unknown]
+ NAME                   web
+ TYPE                   ClusterIP
+ CLUSTER-IP             10.96.0.10
+ EXTERNAL-IP            
+*SELECTOR               app=web
+ PORTS                  http:80►0
+*LABELS                 app=web
+*VALID                  
+ AGE                    26h
+--- default/lb [Unknown]
+ NAME                   lb
+ TYPE                   LoadBalancer
+ CLUSTER-IP             10.96.0.11
+ EXTERNAL-IP            34.1.2.3
+*SELECTOR               
+ PORTS                  443►31443 53►31053╱UDP
+*LABELS                 app=lb
+*VALID                  
+ AGE                    26h
+--- default/pending-lb [Unknown]
+ NAME                   pending-lb
+ TYPE                   LoadBalancer
+ CLUSTER-IP             10.96.0.12
+ EXTERNAL-IP            <pending>
+*SELECTOR               
+ PORTS                  80►0
+*LABELS                 app=pending-lb
+*VALID                  
+ AGE                    26h
+--- default/headless [Unknown]
+ NAME                   headless
+ TYPE                   ClusterIP
+ CLUSTER-IP             
+ EXTERNAL-IP            
+*SELECTOR               
+ PORTS                  
+*LABELS                 app=headless
+*VALID                  
+ AGE                    26h

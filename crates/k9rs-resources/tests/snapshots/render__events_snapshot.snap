@@ -1,0 +1,28 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: "render_kind(&Gvr::events(), &ev, true)"
+---
+--- default/web.1 [Ok]
+ NAMESPACE              default
+ LAST SEEN              25h
+ TYPE                   Normal
+ REASON                 Scheduled
+ OBJECT                 pod/web
+*SUBOBJECT              
+*SOURCE                 default-scheduler
+ MESSAGE                Successfully assigned default/web to node-1
+ FIRST SEEN             26h
+ COUNT                  1
+*NAME                   web.1
+--- default/api.2 [Error]
+ NAMESPACE              default
+ LAST SEEN              3h
+ TYPE                   Warning
+ REASON                 BackOff
+ OBJECT                 pod/api
+*SUBOBJECT              spec.containers{api}
+*SOURCE                 kubelet
+ MESSAGE                Back-off restarting failed container
+ FIRST SEEN             26h
+ COUNT                  42
+*NAME                   api.2

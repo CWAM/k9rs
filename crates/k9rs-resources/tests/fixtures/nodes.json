@@ -1,0 +1,167 @@
+[
+ {
+  "apiVersion": "v1",
+  "kind": "Node",
+  "metadata": {
+   "name": "node-1",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "kubernetes.io/hostname": "node-1",
+    "node-role.kubernetes.io/control-plane": ""
+   }
+  },
+  "spec": {
+   "taints": [
+    {
+     "key": "a",
+     "effect": "NoSchedule"
+    }
+   ]
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "MemoryPressure",
+     "status": "False"
+    },
+    {
+     "type": "Ready",
+     "status": "True"
+    }
+   ],
+   "addresses": [
+    {
+     "type": "InternalIP",
+     "address": "10.1.0.1"
+    },
+    {
+     "type": "Hostname",
+     "address": "node-1"
+    }
+   ],
+   "allocatable": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "pods": "110",
+    "nvidia.com/gpu": "2"
+   },
+   "capacity": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "nvidia.com/gpu": "2"
+   },
+   "nodeInfo": {
+    "architecture": "amd64",
+    "kubeletVersion": "v1.31.2",
+    "osImage": "Ubuntu 24.04",
+    "kernelVersion": "6.8.0"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Node",
+  "metadata": {
+   "name": "node-2",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "kubernetes.io/hostname": "node-2",
+    "node-role.kubernetes.io/worker": ""
+   }
+  },
+  "spec": {},
+  "status": {
+   "conditions": [
+    {
+     "type": "MemoryPressure",
+     "status": "False"
+    },
+    {
+     "type": "Ready",
+     "status": "Unknown"
+    }
+   ],
+   "addresses": [
+    {
+     "type": "InternalIP",
+     "address": "10.1.0.2"
+    },
+    {
+     "type": "Hostname",
+     "address": "node-2"
+    }
+   ],
+   "allocatable": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "pods": "110",
+    "nvidia.com/gpu": "2"
+   },
+   "capacity": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "nvidia.com/gpu": "2"
+   },
+   "nodeInfo": {
+    "architecture": "amd64",
+    "kubeletVersion": "v1.31.2",
+    "osImage": "Ubuntu 24.04",
+    "kernelVersion": "6.8.0"
+   }
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Node",
+  "metadata": {
+   "name": "node-3",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "kubernetes.io/hostname": "node-3",
+    "node-role.kubernetes.io/worker": ""
+   }
+  },
+  "spec": {
+   "unschedulable": true
+  },
+  "status": {
+   "conditions": [
+    {
+     "type": "MemoryPressure",
+     "status": "False"
+    },
+    {
+     "type": "Ready",
+     "status": "True"
+    }
+   ],
+   "addresses": [
+    {
+     "type": "InternalIP",
+     "address": "10.1.0.3"
+    },
+    {
+     "type": "Hostname",
+     "address": "node-3"
+    }
+   ],
+   "allocatable": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "pods": "110",
+    "nvidia.com/gpu": "2"
+   },
+   "capacity": {
+    "cpu": "4",
+    "memory": "16Gi",
+    "nvidia.com/gpu": "2"
+   },
+   "nodeInfo": {
+    "architecture": "amd64",
+    "kubeletVersion": "v1.31.2",
+    "osImage": "Ubuntu 24.04",
+    "kernelVersion": "6.8.0"
+   }
+  }
+ }
+]

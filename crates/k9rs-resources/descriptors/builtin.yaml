@@ -1,0 +1,437 @@
+# Built-in resource descriptors (ADR-0002). Same syntax as user views.yaml columns.
+# Column order, wide flags and metrics columns follow k9s `internal/render/*.go`.
+# Types: text (default), int, quantity, age, duration, percent, bool.
+# Cluster-scoped kinds set `namespaced: false`. The VS (vulnerability) column is
+# intentionally omitted (TODO(phase-5): image scanning).
+
+- gvr: v1/pods
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: PF, fn: port_forward }
+    - { name: READY, fn: pod_ready }
+    - { name: STATUS, fn: pod_status, color: status }
+    - { name: RESTARTS, fn: pod_restarts, type: int }
+    - { name: LAST RESTART, fn: pod_last_restart, type: age, wide: true }
+    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
+    - { name: CPU/RL, fn: cpu_req_lim, wide: true, align: right }
+    - { name: "%CPU/R", fn: cpu_pct_of_request, type: percent, metrics: true }
+    - { name: "%CPU/L", fn: cpu_pct_of_limit, type: percent, metrics: true }
+    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
+    - { name: MEM/RL, fn: mem_req_lim, wide: true, align: right }
+    - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
+    - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
+    - { name: GPU/RL, fn: gpu_req_lim, wide: true, align: right }
+    - { name: IP, fn: pod_ip }
+    - { name: NODE, fn: pod_node }
+    - { name: SERVICE-ACCOUNT, fn: pod_service_account, wide: true }
+    - { name: NOMINATED NODE, fn: pod_nominated_node, wide: true }
+    - { name: READINESS GATES, fn: pod_readiness_gates, wide: true }
+    - { name: QOS, fn: pod_qos, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: pod_health
+  default_sort: AGE:desc
+  capabilities: [logs, exec, attach, port_forward, delete, describe, edit, yaml, debug]
+  enter: { show: containers }
+
+# Sub-view: one row per (init) container of a pod. Objects come from
+# `Registry::container_objects(&pod)`.
+- gvr: v1/containers
+  columns:
+    - { name: IDX, fn: container_idx }
+    - { name: NAME, path: .metadata.name }
+    - { name: PF, fn: port_forward }
+    - { name: IMAGE, path: .container.image }
+    - { name: READY, fn: container_ready, type: bool }
+    - { name: STATE, fn: container_state }
+    - { name: RESTARTS, fn: container_restarts, type: int }
+    - { name: PROBES(L:R:S), fn: container_probes }
+    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
+    - { name: CPU/RL, fn: cpu_req_lim, align: right }
+    - { name: "%CPU/R", fn: cpu_pct_of_request, type: percent, metrics: true }
+    - { name: "%CPU/L", fn: cpu_pct_of_limit, type: percent, metrics: true }
+    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
+    - { name: MEM/RL, fn: mem_req_lim, align: right }
+    - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
+    - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
+    - { name: GPU/RL, fn: gpu_req_lim, align: right }
+    - { name: PORTS, fn: container_ports }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: container_health
+  capabilities: [logs, exec, attach, port_forward]
+
+- gvr: apps/v1/deployments
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, fn: deployment_ready, align: right }
+    - { name: UP-TO-DATE, path: .status.updatedReplicas, type: int, default: 0 }
+    - { name: AVAILABLE, path: .status.availableReplicas, type: int, default: 0 }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: deployment_health
+  capabilities: [scale, restart, rollback, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: apps/v1/statefulsets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, fn: sts_ready }
+    - { name: SELECTOR, fn: selector, wide: true }
+    - { name: SERVICE, fn: sts_service }
+    - { name: CONTAINERS, fn: containers, wide: true }
+    - { name: IMAGES, fn: images, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: sts_health
+  capabilities: [scale, restart, rollback, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: apps/v1/daemonsets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: DESIRED, path: .status.desiredNumberScheduled, type: int, default: 0 }
+    - { name: CURRENT, path: .status.currentNumberScheduled, type: int, default: 0 }
+    - { name: READY, path: .status.numberReady, type: int, default: 0 }
+    - { name: UP-TO-DATE, path: .status.updatedNumberScheduled, type: int, default: 0 }
+    - { name: AVAILABLE, path: .status.numberAvailable, type: int, default: 0 }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ds_health
+  capabilities: [restart, rollback, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: apps/v1/replicasets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: DESIRED, path: .spec.replicas, type: int, default: 0 }
+    - { name: CURRENT, path: .status.replicas, type: int, default: 0 }
+    - { name: READY, path: .status.readyReplicas, type: int, default: 0 }
+    - { name: CONTAINERS, fn: containers, wide: true }
+    - { name: IMAGES, fn: images, wide: true }
+    - { name: SELECTOR, fn: selector, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: rs_health
+  capabilities: [scale, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: batch/v1/jobs
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: COMPLETIONS, fn: job_completions }
+    - { name: DURATION, fn: job_duration, type: duration }
+    - { name: SELECTOR, fn: selector, wide: true }
+    - { name: CONTAINERS, fn: job_containers, wide: true }
+    - { name: IMAGES, fn: job_images, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: job_health
+  capabilities: [logs, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: batch/v1/cronjobs
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: SCHEDULE, path: .spec.schedule }
+    - { name: SUSPEND, path: .spec.suspend, type: bool }
+    - { name: ACTIVE, fn: cronjob_active, type: int }
+    - { name: LAST_SCHEDULE, path: .status.lastScheduleTime, type: age }
+    - { name: SELECTOR, fn: selector, wide: true }
+    - { name: CONTAINERS, fn: containers, wide: true }
+    - { name: IMAGES, fn: images, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [trigger, suspend, delete, describe, edit, yaml]
+  enter: { show: jobs }
+
+- gvr: v1/services
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: TYPE, path: .spec.type }
+    - { name: CLUSTER-IP, fn: svc_cluster_ip }
+    - { name: EXTERNAL-IP, fn: svc_external_ip }
+    - { name: SELECTOR, fn: selector, wide: true }
+    - { name: PORTS, fn: svc_ports }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [port_forward, delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: networking.k8s.io/v1/ingresses
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: CLASS, fn: ingress_class }
+    - { name: HOSTS, fn: ingress_hosts }
+    - { name: ADDRESS, fn: ingress_address }
+    - { name: PORTS, fn: ingress_ports }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/configmaps
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: DATA, fn: data_count, type: int }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/secrets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: TYPE, path: .type }
+    - { name: DATA, fn: data_count, type: int }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [decode, delete, describe, edit, yaml]
+
+- gvr: v1/namespaces
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: STATUS, fn: phase, color: status }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ns_health
+  capabilities: [delete, describe, edit, yaml]
+  enter: { show: pods }
+
+- gvr: v1/nodes
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: STATUS, fn: node_status, color: status }
+    - { name: ROLE, fn: node_roles }
+    - { name: ARCH, path: .status.nodeInfo.architecture, wide: true }
+    - { name: TAINTS, fn: node_taints, type: int }
+    - { name: VERSION, path: .status.nodeInfo.kubeletVersion }
+    - { name: OS-IMAGE, path: .status.nodeInfo.osImage, wide: true }
+    - { name: KERNEL, path: .status.nodeInfo.kernelVersion, wide: true }
+    - { name: INTERNAL-IP, fn: node_internal_ip, wide: true }
+    - { name: EXTERNAL-IP, fn: node_external_ip, wide: true }
+    - { name: PODS, fn: node_pods, type: int }
+    - { name: CPU, fn: cpu_usage, type: quantity, metrics: true }
+    - { name: CPU/A, fn: node_cpu_allocatable, type: quantity, metrics: true }
+    - { name: "%CPU", fn: node_cpu_pct, type: percent, metrics: true }
+    - { name: MEM, fn: mem_usage, type: quantity, metrics: true }
+    - { name: MEM/A, fn: node_mem_allocatable, type: quantity, metrics: true }
+    - { name: "%MEM", fn: node_mem_pct, type: percent, metrics: true }
+    - { name: GPU/A, fn: node_gpu_allocatable, align: right, metrics: true }
+    - { name: GPU/C, fn: node_gpu_capacity, align: right, metrics: true }
+    - { name: SH-GPU/A, fn: node_gpu_shared_allocatable, align: right, metrics: true }
+    - { name: SH-GPU/C, fn: node_gpu_shared_capacity, align: right, metrics: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: node_health
+  capabilities: [cordon, drain, delete, describe, edit, yaml, debug]
+  enter: { show: pods }
+
+- gvr: v1/events
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: LAST SEEN, fn: event_last_seen, type: age }
+    - { name: TYPE, path: .type }
+    - { name: REASON, path: .reason }
+    - { name: OBJECT, fn: event_object }
+    - { name: SUBOBJECT, fn: event_subobject, wide: true }
+    - { name: SOURCE, fn: event_source, wide: true }
+    - { name: MESSAGE, fn: event_message }
+    - { name: FIRST SEEN, fn: event_first_seen, type: age }
+    - { name: COUNT, fn: event_count, type: int }
+    - { name: NAME, path: .metadata.name, wide: true }
+  health: event_health
+  default_sort: LAST SEEN:desc
+  capabilities: [delete, describe, yaml]
+
+- gvr: v1/persistentvolumes
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: CAPACITY, path: .spec.capacity.storage, type: quantity }
+    - { name: ACCESS MODES, fn: pv_access_modes }
+    - { name: RECLAIM POLICY, path: .spec.persistentVolumeReclaimPolicy }
+    - { name: STATUS, fn: phase, color: status }
+    - { name: CLAIM, fn: pv_claim }
+    - { name: STORAGECLASS, fn: storage_class }
+    - { name: REASON, path: .status.reason }
+    - { name: VOLUMEMODE, fn: pv_volume_mode, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: pv_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/persistentvolumeclaims
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: STATUS, fn: phase, color: status }
+    - { name: VOLUME, path: .spec.volumeName }
+    - { name: CAPACITY, fn: pvc_capacity, type: quantity }
+    - { name: ACCESS MODES, fn: pvc_access_modes }
+    - { name: STORAGECLASS, fn: storage_class }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: pvc_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: storage.k8s.io/v1/storageclasses
+  namespaced: false
+  columns:
+    - { name: NAME, fn: sc_name }
+    - { name: PROVISIONER, path: .provisioner }
+    - { name: RECLAIMPOLICY, path: .reclaimPolicy }
+    - { name: VOLUMEBINDINGMODE, path: .volumeBindingMode }
+    - { name: ALLOWVOLUMEEXPANSION, fn: sc_allow_expansion, type: bool }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/serviceaccounts
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: SECRET, fn: sa_secrets, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: rbac.authorization.k8s.io/v1/roles
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: rbac.authorization.k8s.io/v1/clusterroles
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: rbac.authorization.k8s.io/v1/rolebindings
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: ROLE, path: .roleRef.name }
+    - { name: KIND, fn: rbac_subject_kind }
+    - { name: SUBJECTS, fn: rbac_subjects }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: rbac.authorization.k8s.io/v1/clusterrolebindings
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: CLUSTERROLE, path: .roleRef.name }
+    - { name: SUBJECT-KIND, fn: rbac_subject_kind }
+    - { name: SUBJECTS, fn: rbac_subjects }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: autoscaling/v2/horizontalpodautoscalers
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: REFERENCE, fn: hpa_reference }
+    - { name: TARGETS, fn: hpa_targets }
+    - { name: MINPODS, path: .spec.minReplicas, type: int, default: 1 }
+    - { name: MAXPODS, path: .spec.maxReplicas, type: int, default: 0 }
+    - { name: REPLICAS, path: .status.currentReplicas, type: int, default: 0 }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: hpa_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: networking.k8s.io/v1/networkpolicies
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: POD-SELECTOR, fn: np_pod_selector }
+    - { name: ING-SELECTOR, fn: np_ingress_selector, wide: true }
+    - { name: ING-PORTS, fn: np_ingress_ports, wide: true }
+    - { name: ING-BLOCK, fn: np_ingress_block, wide: true }
+    - { name: EGR-SELECTOR, fn: np_egress_selector, wide: true }
+    - { name: EGR-PORTS, fn: np_egress_ports, wide: true }
+    - { name: EGR-BLOCK, fn: np_egress_block, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: policy/v1/poddisruptionbudgets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: MIN-AVAILABLE, fn: pdb_min_available, align: right }
+    - { name: MAX-UNAVAILABLE, fn: pdb_max_unavailable, align: right }
+    - { name: ALLOWED-DISRUPTIONS, path: .status.disruptionsAllowed, type: int, default: 0 }
+    - { name: CURRENT, path: .status.currentHealthy, type: int, default: 0 }
+    - { name: DESIRED, path: .status.desiredHealthy, type: int, default: 0 }
+    - { name: EXPECTED, path: .status.expectedPods, type: int, default: 0 }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: pdb_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/endpoints
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: ENDPOINTS, fn: ep_endpoints }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: discovery.k8s.io/v1/endpointslices
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: ADDRESSTYPE, path: .addressType }
+    - { name: PORTS, fn: eps_ports }
+    - { name: ENDPOINTS, fn: eps_endpoints }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: apiextensions.k8s.io/v1/customresourcedefinitions
+  namespaced: false
+  columns:
+    - { name: NAME, path: .spec.names.plural }
+    - { name: GROUP, path: .spec.group }
+    - { name: KIND, path: .spec.names.kind }
+    - { name: VERSIONS, fn: crd_versions }
+    - { name: SCOPE, path: .spec.scope }
+    - { name: ALIASES, fn: crd_aliases, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: crd_health
+  capabilities: [delete, describe, edit, yaml]

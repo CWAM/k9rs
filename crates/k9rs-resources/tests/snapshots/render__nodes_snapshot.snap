@@ -1,0 +1,79 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&m) })"
+---
+--- node-1 [Ok]
+ NAME                   node-1
+ STATUS                 Ready
+ ROLE                   control-plane
+*ARCH                   amd64
+ TAINTS                 1
+ VERSION                v1.31.2
+*OS-IMAGE               Ubuntu 24.04
+*KERNEL                 6.8.0
+*INTERNAL-IP            10.1.0.1
+*EXTERNAL-IP            <none>
+ PODS                   17
+ CPU                    1
+ CPU/A                  4
+ %CPU                   25%
+ MEM                    4294967296
+ MEM/A                  17179869184
+ %MEM                   25%
+ GPU/A                  2
+ GPU/C                  2
+ SH-GPU/A               n/a
+ SH-GPU/C               n/a
+*LABELS                 kubernetes.io/hostname=node-1,node-role.kubernetes.io/control-plane=
+*VALID                  
+ AGE                    26h
+--- node-2 [Error]
+ NAME                   node-2
+ STATUS                 NotReady
+ ROLE                   worker
+*ARCH                   amd64
+ TAINTS                 0
+ VERSION                v1.31.2
+*OS-IMAGE               Ubuntu 24.04
+*KERNEL                 6.8.0
+*INTERNAL-IP            10.1.0.2
+*EXTERNAL-IP            <none>
+ PODS                   
+ CPU                    
+ CPU/A                  4
+ %CPU                   
+ MEM                    
+ MEM/A                  17179869184
+ %MEM                   
+ GPU/A                  2
+ GPU/C                  2
+ SH-GPU/A               n/a
+ SH-GPU/C               n/a
+*LABELS                 kubernetes.io/hostname=node-2,node-role.kubernetes.io/worker=
+*VALID                  node is not ready
+ AGE                    26h
+--- node-3 [Warn]
+ NAME                   node-3
+ STATUS                 Ready,SchedulingDisabled
+ ROLE                   worker
+*ARCH                   amd64
+ TAINTS                 0
+ VERSION                v1.31.2
+*OS-IMAGE               Ubuntu 24.04
+*KERNEL                 6.8.0
+*INTERNAL-IP            10.1.0.3
+*EXTERNAL-IP            <none>
+ PODS                   
+ CPU                    
+ CPU/A                  4
+ %CPU                   
+ MEM                    
+ MEM/A                  17179869184
+ %MEM                   
+ GPU/A                  2
+ GPU/C                  2
+ SH-GPU/A               n/a
+ SH-GPU/C               n/a
+*LABELS                 kubernetes.io/hostname=node-3,node-role.kubernetes.io/worker=
+*VALID                  node is cordoned
+ AGE                    26h

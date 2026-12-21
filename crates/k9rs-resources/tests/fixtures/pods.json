@@ -1,0 +1,688 @@
+[
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "web-running",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "web-running"
+   }
+  },
+  "spec": {
+   "nodeName": "node-1",
+   "serviceAccountName": "web",
+   "containers": [
+    {
+     "name": "web",
+     "image": "img/web:1",
+     "resources": {
+      "requests": {
+       "cpu": "100m",
+       "memory": "128Mi"
+      },
+      "limits": {
+       "cpu": "200m",
+       "memory": "256Mi"
+      }
+     }
+    },
+    {
+     "name": "sidecar",
+     "image": "img/sidecar:1",
+     "resources": {
+      "requests": {
+       "cpu": "50m",
+       "memory": "64Mi"
+      }
+     }
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "podIP": "10.0.0.5",
+   "qosClass": "Burstable",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "True"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "True"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "web",
+     "ready": true,
+     "restartCount": 2,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true,
+     "lastState": {
+      "terminated": {
+       "exitCode": 1,
+       "reason": "Error",
+       "finishedAt": "2026-12-20T11:00:00Z"
+      }
+     }
+    },
+    {
+     "name": "sidecar",
+     "ready": true,
+     "restartCount": 0,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "web-pending",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "web-pending"
+   }
+  },
+  "spec": {
+   "containers": [
+    {
+     "name": "web",
+     "image": "img/web:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Pending",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "PodScheduled",
+     "status": "False",
+     "reason": "Unschedulable"
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "web-creating",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "web-creating"
+   }
+  },
+  "spec": {
+   "nodeName": "node-2",
+   "containers": [
+    {
+     "name": "web",
+     "image": "img/web:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Pending",
+   "podIP": "",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "False"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "False"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "web",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "waiting": {
+       "reason": "ContainerCreating"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "api-crashloop",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "api-crashloop"
+   }
+  },
+  "spec": {
+   "nodeName": "node-1",
+   "containers": [
+    {
+     "name": "api",
+     "image": "img/api:1",
+     "resources": {
+      "requests": {
+       "cpu": "250m",
+       "memory": "512Mi"
+      },
+      "limits": {
+       "cpu": "250m",
+       "memory": "512Mi"
+      }
+     }
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "podIP": "10.0.0.6",
+   "qosClass": "Guaranteed",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "False"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "False"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "api",
+     "ready": false,
+     "restartCount": 14,
+     "state": {
+      "waiting": {
+       "reason": "CrashLoopBackOff",
+       "message": "back-off"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false,
+     "lastState": {
+      "terminated": {
+       "exitCode": 137,
+       "reason": "OOMKilled",
+       "finishedAt": "2026-12-21T09:00:00Z"
+      }
+     }
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "web-terminating",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "web-terminating"
+   },
+   "deletionTimestamp": "2026-12-21T10:00:00Z"
+  },
+  "spec": {
+   "nodeName": "node-1",
+   "containers": [
+    {
+     "name": "web",
+     "image": "img/web:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "podIP": "10.0.0.7",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "True"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "True"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "web",
+     "ready": true,
+     "restartCount": 0,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "migrate-completed",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "migrate-completed"
+   }
+  },
+  "spec": {
+   "nodeName": "node-1",
+   "restartPolicy": "Never",
+   "containers": [
+    {
+     "name": "migrate",
+     "image": "img/migrate:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Succeeded",
+   "podIP": "10.0.0.8",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Ready",
+     "status": "False",
+     "reason": "PodCompleted"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "migrate",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "terminated": {
+       "exitCode": 0,
+       "reason": "Completed",
+       "startedAt": "2026-12-20T10:00:00Z",
+       "finishedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "db-init",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "db-init"
+   }
+  },
+  "spec": {
+   "nodeName": "node-2",
+   "initContainers": [
+    {
+     "name": "wait-db",
+     "image": "img/wait-db:1"
+    },
+    {
+     "name": "seed",
+     "image": "img/seed:1"
+    }
+   ],
+   "containers": [
+    {
+     "name": "db",
+     "image": "img/db:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Pending",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "False"
+    },
+    {
+     "type": "Ready",
+     "status": "False"
+    }
+   ],
+   "initContainerStatuses": [
+    {
+     "name": "wait-db",
+     "ready": true,
+     "restartCount": 0,
+     "state": {
+      "terminated": {
+       "exitCode": 0,
+       "reason": "Completed"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true
+    },
+    {
+     "name": "seed",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "db",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "waiting": {
+       "reason": "PodInitializing"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "db-initfail",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "db-initfail"
+   }
+  },
+  "spec": {
+   "nodeName": "node-2",
+   "initContainers": [
+    {
+     "name": "migrate",
+     "image": "img/migrate:1"
+    }
+   ],
+   "containers": [
+    {
+     "name": "db",
+     "image": "img/db:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Pending",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "False"
+    }
+   ],
+   "initContainerStatuses": [
+    {
+     "name": "migrate",
+     "ready": false,
+     "restartCount": 3,
+     "state": {
+      "terminated": {
+       "exitCode": 1,
+       "reason": "Error"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "db",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "waiting": {
+       "reason": "PodInitializing"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "lost",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "lost"
+   },
+   "deletionTimestamp": "2026-12-21T10:00:00Z"
+  },
+  "spec": {
+   "nodeName": "node-3",
+   "containers": [
+    {
+     "name": "web",
+     "image": "img/web:1"
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "reason": "NodeLost",
+   "qosClass": "BestEffort",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "False"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "False"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "web",
+     "ready": false,
+     "restartCount": 0,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": false
+    }
+   ]
+  }
+ },
+ {
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+   "name": "with-sidecar",
+   "namespace": "default",
+   "creationTimestamp": "2026-12-20T10:00:00Z",
+   "labels": {
+    "app": "with-sidecar"
+   }
+  },
+  "spec": {
+   "nodeName": "node-1",
+   "initContainers": [
+    {
+     "name": "proxy",
+     "image": "img/proxy:1",
+     "resources": {
+      "requests": {
+       "cpu": "10m"
+      }
+     },
+     "restartPolicy": "Always"
+    }
+   ],
+   "containers": [
+    {
+     "name": "app",
+     "image": "img/app:1",
+     "resources": {
+      "requests": {
+       "cpu": "90m"
+      }
+     }
+    }
+   ]
+  },
+  "status": {
+   "phase": "Running",
+   "qosClass": "Burstable",
+   "conditions": [
+    {
+     "type": "Initialized",
+     "status": "True"
+    },
+    {
+     "type": "Ready",
+     "status": "True"
+    },
+    {
+     "type": "ContainersReady",
+     "status": "True"
+    },
+    {
+     "type": "PodScheduled",
+     "status": "True"
+    }
+   ],
+   "initContainerStatuses": [
+    {
+     "name": "proxy",
+     "ready": true,
+     "restartCount": 1,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true
+    }
+   ],
+   "containerStatuses": [
+    {
+     "name": "app",
+     "ready": true,
+     "restartCount": 0,
+     "state": {
+      "running": {
+       "startedAt": "2026-12-20T10:00:00Z"
+      }
+     },
+     "image": "i",
+     "imageID": "i",
+     "started": true
+    }
+   ]
+  }
+ }
+]
