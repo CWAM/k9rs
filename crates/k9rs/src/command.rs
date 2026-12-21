@@ -3,6 +3,9 @@
 //! ```text
 //! command  := special | resource { arg }
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "ctx" [name] | "ns" [name]
+//! xray     := "xray" resource [namespace]
+//! diff     := "diff" resource "/" name side [side] ["-n" namespace]
+//! side     := namespace | "@" context
 //! arg      := "-l" selector | "-n" ns | "-A" | "/" filter… | "@" context | namespace
 //! ```
 //!
@@ -47,8 +50,80 @@ pub enum Command {
     Ctx(Option<String>),
     /// `:ns [name]`.
     Ns(Option<NsArg>),
+    /// `:xray <kind> [ns]`.
+    Xray {
+        /// Alias of the root kind.
+        kind: String,
+        /// Namespace override.
+        namespace: Option<NsArg>,
+    },
+    /// `:diff kind/name side [side]`.
+    Diff(DiffCmd),
+    /// A known command with bad arguments: the usage to show.
+    Invalid(String),
     /// Anything else: a resource list.
     Resource(ResourceCmd),
+}
+
+/// One side of a `:diff`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffSide {
+    /// A namespace of the current cluster.
+    Namespace(String),
+    /// `@context`.
+    Context(String),
+}
+
+/// A `:diff` request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffCmd {
+    /// Alias of the kind.
+    pub resource: String,
+    /// Object name.
+    pub name: String,
+    /// First (old) side; with no second side it is compared to the current
+    /// namespace.
+    pub left: DiffSide,
+    /// Second (new) side.
+    pub right: Option<DiffSide>,
+    /// `-n`: namespace to look in when comparing contexts.
+    pub namespace: Option<String>,
+}
+
+const DIFF_USAGE: &str = "usage: :diff <kind>/<name> <ns|@context> [<ns|@context>] [-n ns]";
+
+fn parse_diff(args: &[&str]) -> Command {
+    let usage = || Command::Invalid(DIFF_USAGE.to_owned());
+    let mut it = args.iter().copied();
+    let Some((resource, name)) = it.next().and_then(|t| t.rsplit_once('/')) else {
+        return usage();
+    };
+    let mut sides = Vec::new();
+    let mut namespace = None;
+    while let Some(t) = it.next() {
+        match t {
+            "-n" => namespace = it.next().map(str::to_owned),
+            t => match t.strip_prefix('@') {
+                Some("") => return usage(),
+                Some(ctx) => sides.push(DiffSide::Context(ctx.to_owned())),
+                None => sides.push(DiffSide::Namespace(t.to_owned())),
+            },
+        }
+    }
+    if resource.is_empty() || name.is_empty() || sides.is_empty() || sides.len() > 2 {
+        return usage();
+    }
+    let mut sides = sides.into_iter();
+    match sides.next() {
+        Some(left) => Command::Diff(DiffCmd {
+            resource: resource.to_owned(),
+            name: name.to_owned(),
+            left,
+            right: sides.next(),
+            namespace,
+        }),
+        None => usage(),
+    }
 }
 
 /// Parse a command line (without the leading `:`). `None` for empty input.
@@ -79,6 +154,16 @@ pub fn parse(input: &str) -> Option<Command> {
         }
     };
     match first {
+        "diff" => return Some(parse_diff(&rest)),
+        "xray" => {
+            return Some(match rest.first() {
+                Some(kind) => Command::Xray {
+                    kind: (*kind).to_owned(),
+                    namespace: rest.get(1).map(|s| ns_arg(s)),
+                },
+                None => Command::Invalid("usage: :xray <kind> [ns]".to_owned()),
+            });
+        }
         "q" | "quit" | "q!" | "exit" => return Some(Command::Quit),
         "help" | "?" => return Some(Command::Help),
         "aliases" | "alias" | "a" => return Some(Command::Aliases),
@@ -118,6 +203,46 @@ mod tests {
         match parse(s) {
             Some(Command::Resource(r)) => r,
             other => panic!("not a resource command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn xray_grammar() {
+        assert_eq!(
+            parse("xray deploy kube-system"),
+            Some(Command::Xray {
+                kind: "deploy".into(),
+                namespace: Some(NsArg::Named("kube-system".into())),
+            })
+        );
+        assert!(matches!(parse("xray"), Some(Command::Invalid(_))));
+    }
+
+    #[test]
+    fn diff_grammar() {
+        use DiffSide::{Context, Namespace};
+        let diff = |s: &str| match parse(s) {
+            Some(Command::Diff(d)) => d,
+            other => panic!("{s}: {other:?}"),
+        };
+        let d = diff("diff deploy/web staging prod");
+        assert_eq!((d.resource.as_str(), d.name.as_str()), ("deploy", "web"));
+        assert_eq!(d.left, Namespace("staging".into()));
+        assert_eq!(d.right, Some(Namespace("prod".into())));
+        // Context names may contain `/`, `:` and `@`.
+        let d = diff(":diff cm/app @admin@a @arn:aws:eks:x:cluster/b -n web");
+        assert_eq!(d.left, Context("admin@a".into()));
+        assert_eq!(d.right, Some(Context("arn:aws:eks:x:cluster/b".into())));
+        assert_eq!(d.namespace.as_deref(), Some("web"));
+        assert_eq!(diff("diff cm/app other").right, None);
+        for bad in [
+            "diff",
+            "diff web a b",
+            "diff cm/app",
+            "diff cm/app a b c",
+            "diff cm/ a",
+        ] {
+            assert!(matches!(parse(bad), Some(Command::Invalid(_))), "{bad}");
         }
     }
 

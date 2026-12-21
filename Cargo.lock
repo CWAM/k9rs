@@ -1691,6 +1691,7 @@ dependencies = [
  "k9rs-config",
  "k9rs-core",
  "k9rs-filter",
+ "k9rs-helm",
  "k9rs-kube",
  "k9rs-plugin",
  "k9rs-resources",

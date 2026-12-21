@@ -52,6 +52,7 @@ pub struct DetailView {
     current: Option<usize>,
     highlighter: Option<Box<dyn Highlighter>>,
     theme: Theme,
+    gutter: Vec<(char, String)>,
     keymap: Arc<Keymap>,
     matcher: KeyMatcher,
     height: usize,
@@ -71,6 +72,7 @@ impl DetailView {
             current: None,
             highlighter: None,
             theme: Theme::default(),
+            gutter: Vec::new(),
             keymap,
             matcher: KeyMatcher::new(),
             height: 0,
@@ -89,9 +91,18 @@ impl DetailView {
         self
     }
 
+    /// Show a diff gutter: one `(marker, line number)` per line of text. `+`,
+    /// `-` and `~` take the theme's ok, error and warn colours.
+    #[must_use]
+    pub fn with_gutter(mut self, gutter: Vec<(char, String)>) -> Self {
+        self.gutter = gutter;
+        self
+    }
+
     /// Replace the text (keeps the search query).
     pub fn set_text(&mut self, text: &str) {
         self.lines = text.lines().map(str::to_owned).collect();
+        self.gutter.clear();
         if let Some(h) = &self.highlighter {
             h.reset();
         }
@@ -216,7 +227,27 @@ impl DetailView {
             .take_while(|(_, (l, _))| *l == i)
             .map(|(k, (_, r))| (r.clone(), self.current == Some(start + k)))
             .collect();
-        overlay(base, &ranges, self.theme.match_, self.theme.match_current)
+        let mut spans = overlay(base, &ranges, self.theme.match_, self.theme.match_current);
+        if !self.gutter.is_empty() {
+            spans.insert(0, self.gutter_span(i));
+        }
+        spans
+    }
+
+    fn gutter_span(&self, i: usize) -> Span<'static> {
+        let width = self.gutter.iter().map(|(_, n)| n.len()).max().unwrap_or(0);
+        let (mark, no) = self
+            .gutter
+            .get(i)
+            .map_or((' ', ""), |(m, n)| (*m, n.as_str()));
+        let style = match mark {
+            '+' => self.theme.row_ok,
+            '-' => self.theme.row_error,
+            '~' => self.theme.row_warn,
+            _ => Style::default(),
+        };
+        let gap = if width == 0 { "" } else { " " };
+        Span::styled(format!("{mark}{gap}{no:>width$} "), style)
     }
 }
 
@@ -335,6 +366,16 @@ mod tests {
     use k9rs_core::{Key, KeyCode};
     use k9rs_testkit::render_to_string;
     use ratatui::style::Color;
+
+    #[test]
+    fn gutter_prefixes_and_colours_lines() {
+        let mut v = DetailView::new("d", "a: 1\nb: 2", Arc::new(Keymap::detail()))
+            .with_gutter(vec![('+', "1".into()), (' ', "2".into())]);
+        let screen = render_to_string(20, 2, |f| v.draw(f, f.area()));
+        assert!(screen.contains("+ 1 a: 1"), "{screen}");
+        assert!(screen.contains("  2 b: 2"), "{screen}");
+        assert_eq!(v.line_spans(0)[0].style, Theme::default().row_ok);
+    }
 
     const YAML: &str = "apiVersion: v1\nkind: Pod\nmetadata:\n  name: nginx\n  namespace: default\nspec:\n  containers:\n  - name: nginx\n    image: nginx:1.27\n  restartPolicy: Always\n";
 

@@ -32,6 +32,9 @@ use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::secret;
 use crate::theme_setup::{self, ThemeSource};
 
+mod extras;
+use extras::Extra;
+
 /// Read-only switch and friends that mutating actions must check (none exist yet).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AppState {
@@ -112,6 +115,7 @@ enum Special {
     None,
     Contexts,
     Aliases,
+    Helm,
     Help,
 }
 
@@ -119,6 +123,7 @@ enum ViewKind {
     Table,
     Detail,
     Log,
+    Tree,
 }
 
 struct ViewState {
@@ -141,6 +146,8 @@ struct ViewState {
     decoded: bool,
     /// Log views: the stream (dropped, and so stopped, with the view).
     log: Option<LogSession>,
+    /// Helm and diff state.
+    extra: Extra,
     _task: Option<TaskGuard>,
 }
 
@@ -283,7 +290,13 @@ impl AppController {
             CtlMsg::Command(c) => self.command(&c).await,
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
             CtlMsg::Depth(n) => self.views.truncate(n.max(1)),
+            CtlMsg::Node(key) => self.open_node(key).await,
+            CtlMsg::ToggleDiff => self.toggle_diff(),
+            CtlMsg::ToggleValues => self.toggle_values(),
             CtlMsg::Key { key, selection } => {
+                if self.extra_key(key, &selection).await {
+                    return;
+                }
                 if let Some(ctx) = self.view_ctx() {
                     match self.namespace_key(&ctx, key) {
                         Some(ns) => self.set_namespace(ns).await,
@@ -298,6 +311,7 @@ impl AppController {
             CtlMsg::CancelAction => self.svc.reset(),
             CtlMsg::ToggleManaged => {
                 self.show_managed = !self.show_managed;
+                self.clear_diff();
                 self.refresh_detail();
             }
             CtlMsg::ToggleDecode => {
@@ -306,6 +320,7 @@ impl AppController {
                 };
                 if top.detail.is_some() && secret::is_secret(&top.gvr) {
                     top.decoded = !top.decoded;
+                    self.clear_diff();
                     self.refresh_detail();
                 } else {
                     self.act(Action::Status("x decodes secrets only".into()));
@@ -536,7 +551,12 @@ impl AppController {
                 std::iter::once(g.resource.clone()).chain(i.short_names.iter().cloned())
             })
             .chain(self.cfg.aliases.keys().cloned())
-            .chain(["ctx", "ns", "q", "help", "aliases", "crd"].map(str::to_owned))
+            .chain(
+                [
+                    "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff",
+                ]
+                .map(str::to_owned),
+            )
             .collect();
         words.sort();
         words.dedup();
@@ -564,6 +584,9 @@ impl AppController {
             }
             Command::Ns(Some(ns)) => self.set_namespace(ns).await,
             Command::Resource(r) => self.resource_command(r).await,
+            Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
+            Command::Diff(d) => self.open_diff(d).await,
+            Command::Invalid(usage) => self.err(usage),
         }
     }
 
@@ -578,6 +601,10 @@ impl AppController {
     }
 
     async fn open_resource_cmd(&mut self, r: ResourceCmd) {
+        if crate::helm_view::is_helm_alias(&r.resource) {
+            self.open_helm(r);
+            return;
+        }
         let ns = r.namespace.clone();
         let filter = r
             .selector
@@ -727,6 +754,7 @@ impl AppController {
             detail: None,
             decoded: false,
             log: None,
+            extra: Extra::None,
             _task: Some(TaskGuard(task)),
         });
         self.ui(UiCmd::PushTable {
@@ -838,6 +866,7 @@ impl AppController {
             detail: None,
             decoded: false,
             log: None,
+            extra: Extra::None,
             _task: None,
         });
         self.ui(UiCmd::PushTable {
@@ -914,6 +943,10 @@ impl AppController {
             (":ns [name|all]", "list or switch namespaces"),
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
             ("Enter", "drill down"),
+            (":helm [ns]", "helm releases (Enter: history; v/m/n)"),
+            (":xray <kind> [ns] / shift-x", "relationship tree"),
+            (":diff kind/name ns|@ctx …", "compare two objects"),
+            ("shift-d (YAML)", "diff against last-applied"),
             ("y / d", "YAML / describe the selected row"),
             ("0 / 1-9", "all namespaces / favourite namespace"),
             (
@@ -1003,7 +1036,14 @@ impl AppController {
     /// namespaced resource table?
     fn namespace_key(&self, ctx: &ViewCtx, key: Key) -> Option<NsArg> {
         let top = self.views.last()?;
-        let namespaced = ctx.plain && self.namespaced(&top.gvr);
+        let releases = matches!(
+            top.extra,
+            Extra::Helm {
+                page: crate::helm_view::Page::Releases,
+                ..
+            }
+        );
+        let namespaced = (ctx.plain || releases) && self.namespaced(&top.gvr);
         if !namespaced || key.ctrl || key.alt || self.svc.override_keys(ctx).contains(&key) {
             return None;
         }
@@ -1024,6 +1064,28 @@ impl AppController {
     /// Replace the top namespaced table by the same kind in the (new) namespace.
     async fn reopen_top(&mut self) {
         let Some(top) = self.views.last() else { return };
+        if matches!(
+            top.extra,
+            Extra::Helm {
+                page: crate::helm_view::Page::Releases,
+                ..
+            }
+        ) {
+            if self.views.len() == 1 {
+                self.views.clear();
+                self.ui(UiCmd::ResetAll);
+            } else {
+                self.views.pop();
+                self.ui(UiCmd::PopView);
+            }
+            let scope = self.namespace.clone();
+            self.open_helm_table(
+                crate::helm_view::Page::Releases,
+                scope,
+                crate::helm_view::SharedHelm::default(),
+            );
+            return;
+        }
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
             return;
         }
@@ -1062,6 +1124,10 @@ impl AppController {
                 if intent == Intent::Drill {
                     self.open_alias(&name_part, None, None, None, None).await;
                 }
+                return;
+            }
+            Special::Helm => {
+                self.helm_select(key, intent).await;
                 return;
             }
             // Help rows are text, not objects.
@@ -1178,6 +1244,7 @@ impl AppController {
             detail: Some(detail),
             decoded,
             log: None,
+            extra: Extra::None,
             _task: None,
         });
         self.ui(UiCmd::PushDetail { title, text });
@@ -1292,6 +1359,7 @@ impl AppController {
             detail: None,
             decoded: false,
             log: Some(session),
+            extra: Extra::None,
             _task: None,
         });
         self.ui(UiCmd::PushLog(shared));

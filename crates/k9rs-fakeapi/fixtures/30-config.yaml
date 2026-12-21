@@ -31,3 +31,10 @@ data: {username: YWRtaW4=, password: czNjcjN0}
 apiVersion: v1
 kind: ServiceAccount
 metadata: {name: default, namespace: default, creationTimestamp: "-30d"}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: app-config, namespace: kube-system, creationTimestamp: "-3d"}
+data:
+  LOG_LEVEL: debug
+  FEATURE_FLAGS: "a,b,c"

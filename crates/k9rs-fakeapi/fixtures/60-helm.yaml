@@ -1,0 +1,33 @@
+# Helm v3 release secrets (data.release = base64(base64(gzip(JSON)))).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sh.helm.release.v1.shop.v1
+  namespace: default
+  creationTimestamp: "-9d"
+  labels: {owner: helm, name: shop, version: "1", status: superseded}
+type: helm.sh/release.v1
+data:
+  release: SDRzSUFBQUFBQUFDLzNXUlFXK0RNQXlGLzBxVVhRY0REdFdVNjNiWmVkVU9FOUprZ2FGUmd4TWxvVnFGK085TFRMZDJoMG9jNHFmUDl2TmprUVFUU2lWa09GZ25Id1hYd1VISFlvOER6Q1ptL1lRK2FFdEpyVk9sYWJEcHVjZ1FJYzZCQjh3dUlkaGpuL0VlUStlMWkxdUxmS01FR2lNNk96bURFWG1UamNpZCt3UFFVWnp0TEFicmhkNVFUYVBJbnNxV01td2d4SzhlbmJIbnRDQTFOVld6SzZxNnFKcDlWU24rUGpNNGFIK1ByRy9JTmFIZEFYemtLeWFNMEVNRUxtNFRLVGJtMy8yeUx1dXl5aG80OTNHVm15VG1zU2N3TXgrMlNKOXM2QTVlN0V6eGtseEFmOUtjN2lLZDVmM1AxYnF5SDB1REh1ODE2Z2xHOWtXanBtOVZsODJPMTAxQWVzQ1FNVmtVUlVzUDR0M092a01scmhjOFJVekJRd3I4YVl0bVFvcmxHU2JUMGxGVHI4VHJuOXpTYnh5cUpTRnlITnVvbG9MRGpzV0x2NUNzNVpLOUtYRjFsbjdhK2dQNzFyWHBYQUlBQUE9PQ==
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sh.helm.release.v1.shop.v2
+  namespace: default
+  creationTimestamp: "-8d"
+  labels: {owner: helm, name: shop, version: "2", status: deployed}
+type: helm.sh/release.v1
+data:
+  release: SDRzSUFBQUFBQUFDLzIxUjBXckRNQXo4RmVPOUxtbWF3VGJ5dXYzQnVqMk13QkNKa3ByYXNyR2RzaEx5NzVPZHJlMmdvSWZvZk5LZExyTWtNQ2diSWNQZU9ua3ZjaDhjZEJuc2NZQkp4NFFmMFFkbGlkR2FPMFdENWM5WmhnaHhDaXZYYVh2Q1BwRjdESjFYTHE0RDh0Mk5Ibm9VblRWT1k4U3NZeVBtdWQwZTZDQk9kaEtEOVVJUmI5UmEwU2lTbzdLbFJOWVE0dGRaZ0lmcXFuNHNxcHByVjFWTnJzOUVISlMveWR4eVhURVhwblo3OERIZllEQkNEeEZ5YzUxSHNYTCtYUyszWlYxV0NRUG5QaTV3QXRQYUkrZ3BIelpMenpaVUJ5OTJvaVMwNWRlQS9xaHl0ck4wTnVzL1Y4dVMvVmdhMUhocjhDRUZibURNdm1oVTlOMndpYWNzWjREVWdDSFJaRkVVTGQySk56djVEaHR4dVdBVGtZTUhEbnl6Um1PUVlua0NvMXM2S09vYjhYcUdXL3FMbzJsSmlCVEh1cXFsNExETDRLKy93TlpTbTcwMTR1S01mOXJ5QXhlYzVvRmFBZ0FB
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sh.helm.release.v1.broken.v1
+  namespace: default
+  creationTimestamp: "-9d"
+  labels: {owner: helm, name: broken, version: "1", status: failed}
+type: helm.sh/release.v1
+data:
+  release: SDRzSUFBQUFBQUFDLzIyUjBXckRNQXhGZjhWNHIwdWFaREJHWHJjdjJNb2VSbUJvaVpLYU9yS3huYklTOHUremxYWnRvYUFINjNJdEgxM1BrbUJFV1F2NTQ4d2VTVDRLVnJ5Rmx1VU9lNWgwU1BvQm5WZUdvbHJHVGxGdjRuR1dQa0NZZlBMMm9EUjJ5ZHFoYjUyeVliWExkOVFJSHNWcXFFVlFJM2JDVER5V1RFQyt2dDBCN2NYUlRLSTNUaWlLZzdWV05JZ1ZMVytZVG9NUDN4MWFiWTd4clhpdEtxcm5ySGlLdFMyS211c3JHWHZsN2pyTFdGZk9KVnJiSGJqQXk0d1lvSU1BM054R2s2MnVteUJrbVpkNWtUU3c5dk1pVjFGTWd3K2dKMTV1bGk2Q3FCWmV6VVRoRktGSGQxQWM4eXl0WVlLWFlsbVl5RkN2aG5zWHE1VDlDQU9UMGFEb3R5WmprWjhiZ1ZTUFB0bGtsbVVOUFlnUE03a1dhM0c5d3liZ2FEWEUyRGRyUENOU3lJOHc2b2IyaXVJSHZmM0xEWjBqcVJzU0lrVnlIdGFRdDlpeWZHTDBFUysxekZlTEMxMzh1dVVQckFIY2RXc0NBQUE9
