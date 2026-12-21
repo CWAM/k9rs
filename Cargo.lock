@@ -1640,6 +1640,7 @@ dependencies = [
  "futures",
  "glob",
  "http",
+ "insta",
  "jiff 1.1.1",
  "k8s-openapi",
  "k9rs-core",
@@ -1651,6 +1652,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
 ]
 

@@ -15,7 +15,7 @@ workspace = true
 k9rs-core.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
-tokio = { workspace = true, features = ["fs"] }
+tokio = { workspace = true, features = ["fs", "io-util", "net"] }
 futures.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
@@ -27,9 +27,11 @@ jiff.workspace = true
 serde-saphyr.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
+tokio-tungstenite.workspace = true
 k9rs-testkit.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util", "io-std", "signal"] }
 
 # kube needs a k8s-openapi version feature selected by some crate in the build.
 [package.metadata.cargo-machete]

@@ -1,0 +1,69 @@
+---
+source: crates/k9rs-kube/src/exec.rs
+expression: "serde_json::to_string_pretty(&pod).unwrap_or_default()"
+---
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "labels": {
+      "team": "sre"
+    },
+    "name": "k9rs-shell-1",
+    "namespace": "default"
+  },
+  "spec": {
+    "containers": [
+      {
+        "image": "busybox:1.37.0",
+        "name": "k9rs-shell",
+        "resources": {
+          "limits": {
+            "cpu": "100m",
+            "memory": "100Mi"
+          }
+        },
+        "securityContext": {
+          "privileged": true
+        },
+        "stdin": true,
+        "volumeMounts": [
+          {
+            "mountPath": "/host",
+            "name": "root-vol",
+            "readOnly": true
+          },
+          {
+            "mountPath": "/var/log",
+            "name": "logs",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "hostNetwork": true,
+    "hostPID": true,
+    "nodeName": "node-1",
+    "restartPolicy": "Never",
+    "terminationGracePeriodSeconds": 0,
+    "tolerations": [
+      {
+        "operator": "Exists"
+      }
+    ],
+    "volumes": [
+      {
+        "hostPath": {
+          "path": "/"
+        },
+        "name": "root-vol"
+      },
+      {
+        "hostPath": {
+          "path": "/var/log"
+        },
+        "name": "logs"
+      }
+    ]
+  }
+}
