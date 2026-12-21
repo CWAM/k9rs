@@ -1,22 +1,23 @@
 //! [`AppController`]: owns the cluster session and everything derived from it,
 //! turns commands and selections into views, and feeds the TUI.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use k9rs_config::k9s::settings::Logger;
 use k9rs_config::state::StateFile;
 use k9rs_core::{
-    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, ObjectKey, Row, Scope,
+    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Row,
+    Scope,
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
     MetricsClient, MetricsConfig, MetricsTarget,
 };
 use k9rs_resources::{Descriptor, Registry};
-use k9rs_tui::Theme;
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
+use k9rs_tui::{DialogValue, PickerDialog, Theme};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
@@ -25,12 +26,14 @@ use crate::actions::{ActionService, Runtime, ViewCtx};
 use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::drill::{self, Drill, RowFilter};
+use crate::favorites::Favorites;
 use crate::live::{self, LiveArgs, Store, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::pf::{self, PfSession};
 use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
+use crate::theme_setup::{self, ThemeSource};
 
 /// Read-only switch and friends that mutating actions must check (none exist yet).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,6 +73,10 @@ pub struct ControllerConfig {
     pub theme: Theme,
     /// Shell and port-forward settings.
     pub exec: Arc<ExecSettings>,
+    /// Config directory (per-context settings); `None` disables.
+    pub config_dir: Option<PathBuf>,
+    /// Picks the skin again after a `:ctx` switch; `None` keeps [`Self::theme`].
+    pub themes: Option<ThemeSource>,
 }
 
 impl ControllerConfig {
@@ -90,6 +97,8 @@ impl ControllerConfig {
             logger: Logger::default(),
             theme: Theme::default(),
             exec: Arc::default(),
+            config_dir: None,
+            themes: None,
         }
     }
 }
@@ -111,6 +120,7 @@ enum Special {
     Contexts,
     Aliases,
     Forwards,
+    Help,
 }
 
 enum ViewKind {
@@ -133,8 +143,8 @@ struct ViewState {
     /// Table-fallback kind (no descriptor).
     table_fallback: bool,
     store: Arc<Mutex<Store>>,
-    /// Detail views: the object shown and whether `managedFields` is kept.
-    detail: Option<(Value, Intent)>,
+    /// Detail views: what is shown (re-rendered by `m` and `x`).
+    detail: Option<Detail>,
     /// Secret detail views: show decoded `data` values.
     decoded: bool,
     /// Log views: the stream (dropped, and so stopped, with the view).
@@ -143,6 +153,29 @@ struct ViewState {
     #[allow(dead_code)]
     task: Option<TaskGuard>,
 }
+
+/// The content of a YAML or describe view.
+struct Detail {
+    obj: Value,
+    intent: Intent,
+    /// Describe: the object's events.
+    events: Vec<Value>,
+}
+
+/// An open "which container?" dialog for `l` / `p`.
+struct ContainerPick {
+    token: u64,
+    gvr: Gvr,
+    pod: Arc<Value>,
+    containers: Vec<String>,
+    previous: bool,
+}
+
+/// The first item of the container picker.
+pub const ALL_CONTAINERS: &str = "all containers";
+
+/// Dialog tokens of the controller itself start here, far from the actions'.
+const PICKER_TOKENS: u64 = 1 << 63;
 
 /// The unique GVR a TUI view listens on, so two views of the same kind never
 /// see each other's deltas.
@@ -160,6 +193,12 @@ pub struct AppController {
     namespace: Scope,
     next_id: u64,
     show_managed: bool,
+    /// Favourite namespaces of the connected context.
+    favorites: Favorites,
+    /// How each table view (by view GVR) restricts its rows, to reopen it in
+    /// another namespace.
+    filters: HashMap<Gvr, RowFilter>,
+    pick: Option<ContainerPick>,
     /// Mutation guard.
     pub state: AppState,
     /// Runs actions and plugins.
@@ -195,6 +234,9 @@ impl AppController {
             namespace,
             next_id: 1,
             show_managed: false,
+            favorites: Favorites::default(),
+            filters: HashMap::new(),
+            pick: None,
             state,
             svc,
             marks: watch::Sender::new(Arc::default()),
@@ -264,10 +306,17 @@ impl AppController {
                         pf::view_key(forwards, &io, key, &selection).await;
                     });
                 } else if let Some(ctx) = self.view_ctx() {
-                    self.svc.on_key(ctx, key, selection);
+                    match self.namespace_key(&ctx, key) {
+                        Some(ns) => self.set_namespace(ns).await,
+                        None => self.svc.on_key(ctx, key, selection),
+                    }
                 }
             }
-            CtlMsg::Dialog { token, value } => self.svc.answer(token, value),
+            CtlMsg::Dialog { token, value } => match self.pick.take_if(|p| p.token == token) {
+                Some(pick) => self.picked(pick, value).await,
+                None => self.svc.answer(token, value),
+            },
+            CtlMsg::CancelAction => self.svc.reset(),
             CtlMsg::ToggleManaged => {
                 self.show_managed = !self.show_managed;
                 self.refresh_detail();
@@ -365,6 +414,22 @@ impl AppController {
         );
         if self.cfg.exec.restore_port_forwards {
             self.restore_forwards(forwards.forwards());
+        }
+        let configured = self
+            .cfg
+            .config_dir
+            .as_deref()
+            .and_then(|d| theme_setup::context_config(d, &key, &context))
+            .map(|c| c.namespace)
+            .unwrap_or_default();
+        self.favorites = Favorites::open(
+            self.cfg.state_path.as_deref(),
+            self.state_key(&key, &context),
+            configured.favorites,
+            configured.lock_favorites,
+        );
+        if let Scope::Namespace(n) = &self.namespace {
+            self.favorites.visit(n);
         }
         self.live = Some(Live {
             forwards,
@@ -484,6 +549,7 @@ impl AppController {
                     .unwrap_or_default(),
                 namespace: self.ns_label(),
                 rbac: Rbac::Unknown,
+                favorites: self.favorites.keys(),
             },
             None => HeaderInfo::default(),
         }
@@ -683,6 +749,7 @@ impl AppController {
         // is not in metadata); the subscription is dropped with the view.
         let pods = (data_gvr.resource == "nodes" && desc.is_some())
             .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
+        self.filters.insert(vg.clone(), filter.clone());
         let args = LiveArgs {
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
@@ -717,13 +784,20 @@ impl AppController {
             log: None,
             task: Some(TaskGuard(task)),
         });
-        self.ui(UiCmd::PushTable { gvr: vg, title });
+        self.ui(UiCmd::PushTable {
+            gvr: vg.clone(),
+            title,
+        });
         if let Some(f) = text_filter {
             self.act(Action::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
         self.check_rbac(&data_gvr, &scope);
         if let Some(ctx) = self.view_ctx() {
+            let keys = self.svc.override_keys(&ctx);
+            if !keys.is_empty() {
+                self.ui(UiCmd::Overrides { view: vg, keys });
+            }
             self.svc.refresh_hints(ctx);
         }
     }
@@ -736,6 +810,7 @@ impl AppController {
             return None;
         }
         let plain = top.special == Special::None && top.containers_of.is_none();
+        let pod = top.containers_of.clone();
         let info = live.discovery.get(&top.gvr);
         let mut short_names = info.map(|i| i.short_names.clone()).unwrap_or_default();
         for (alias, target) in &self.cfg.aliases {
@@ -761,6 +836,8 @@ impl AppController {
             gvr: top.gvr.clone(),
             descriptor: if plain {
                 self.descriptor(&top.gvr)
+            } else if pod.is_some() {
+                self.descriptor(&Registry::containers_gvr())
             } else {
                 None
             },
@@ -779,9 +856,10 @@ impl AppController {
                 kubeconfig,
             },
             plain,
+            pod,
             exec: ExecEnv {
                 settings: self.cfg.exec.clone(),
-                containers_of: top.containers_of.clone(),
+                config_dir: self.cfg.config_dir.clone(),
                 forwards: Some(live.forwards.forwards()),
             },
         })
@@ -900,13 +978,17 @@ impl AppController {
             (":pf", "list port-forwards (ctrl-d stops one)"),
             ("Enter", "drill down"),
             ("y / d", "YAML / describe the selected row"),
+            ("0 / 1-9", "all namespaces / favourite namespace"),
             (
                 "l / p",
                 "logs / previous logs (pods, containers, workloads)",
             ),
             ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
             ("x", "decode a secret (again to toggle back)"),
-            ("c", "copy the name or view text (cordon on nodes)"),
+            (
+                "c",
+                "copy the name or view text (on nodes: cordon, unless read-only)",
+            ),
             ("ctrl-d / e / …", "actions: see the footer"),
             ("/", "filter (regex, !inverse, -l selector)"),
             ("Esc / q", "back / quit at the top"),
@@ -915,7 +997,7 @@ impl AppController {
         .map(|(k, v)| (k.to_owned(), vec![k.to_owned(), v.to_owned()]))
         .collect();
         let cols = ["KEY", "ACTION"].map(ColumnSpec::text).to_vec();
-        self.push_static("help", Special::None, cols, rows);
+        self.push_static("help", Special::Help, cols, rows);
     }
 
     /// The `:pf` view.
@@ -946,9 +1028,12 @@ impl AppController {
         // Drop the old session cleanly: views (and their watches) first.
         self.svc.reset();
         self.views.clear();
+        self.filters.clear();
+        self.pick = None;
         self.live = None;
         self.cfg.namespace = None;
         self.ui(UiCmd::ResetAll);
+        self.apply_skin(name);
         self.ui(UiCmd::Header(HeaderInfo {
             context: name.to_owned(),
             ..HeaderInfo::default()
@@ -962,20 +1047,64 @@ impl AppController {
         }
     }
 
+    /// Pick the skin of context `name` (its own, else `ui.skin`).
+    fn apply_skin(&mut self, name: &str) {
+        let (Some(themes), Some(info)) = (&self.cfg.themes, self.cfg.kubeconfigs.context(name))
+        else {
+            return;
+        };
+        let choice = themes.for_context(&info.cluster, name);
+        if let Some(w) = choice.warning {
+            self.err(w);
+        }
+        self.cfg.theme = choice.theme.clone();
+        self.ui(UiCmd::Theme(Box::new(choice.theme)));
+    }
+
+    /// Make `ns` the active namespace: persisted, and remembered as a favourite.
+    fn use_namespace(&mut self, ns: Scope) {
+        self.namespace = ns;
+        if let Scope::Namespace(n) = &self.namespace {
+            self.favorites.visit(n);
+        }
+        self.persist_namespace();
+    }
+
     async fn set_namespace(&mut self, ns: NsArg) {
-        self.namespace = match ns {
+        self.use_namespace(match ns {
             NsArg::All => Scope::AllNamespaces,
             NsArg::Named(n) => Scope::Namespace(n),
-        };
-        self.persist_namespace();
+        });
         self.send_header(Rbac::Unknown);
         self.act(Action::Status(format!("namespace: {}", self.ns_label())));
         self.reopen_top().await;
     }
 
+    /// Is `key` one of the namespace keys (`0` all, `1`..`9` favourites) on a
+    /// namespaced resource table?
+    fn namespace_key(&self, ctx: &ViewCtx, key: Key) -> Option<NsArg> {
+        let top = self.views.last()?;
+        let namespaced = ctx.plain && self.namespaced(&top.gvr);
+        if !namespaced || key.ctrl || key.alt || self.svc.override_keys(ctx).contains(&key) {
+            return None;
+        }
+        let KeyCode::Char(c) = key.code else {
+            return None;
+        };
+        match c.to_digit(10)? {
+            0 => Some(NsArg::All),
+            n => self
+                .favorites
+                .keys()
+                .into_iter()
+                .nth(usize::try_from(n - 1).ok()?)
+                .map(NsArg::Named),
+        }
+    }
+
     /// Replace the top namespaced table by the same kind in the (new) namespace.
     async fn reopen_top(&mut self) {
-        let [top] = self.views.as_slice() else { return };
+        let Some(top) = self.views.last() else { return };
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
             return;
         }
@@ -983,10 +1112,16 @@ impl AppController {
         if containers.is_some() || !self.namespaced(&gvr) {
             return;
         }
-        self.views.clear();
-        self.ui(UiCmd::ResetAll);
+        let filter = self.filters.remove(&top.view_gvr).unwrap_or_default();
+        if self.views.len() == 1 {
+            self.views.clear();
+            self.ui(UiCmd::ResetAll);
+        } else {
+            self.views.pop();
+            self.ui(UiCmd::PopView);
+        }
         let scope = self.namespace.clone();
-        self.open_table(gvr, scope, RowFilter::None, None, None);
+        self.open_table(gvr, scope, filter, None, None);
     }
 
     // ------------------------------------------------------------- selection
@@ -1011,6 +1146,8 @@ impl AppController {
                 return;
             }
             Special::Forwards => return,
+            // Help rows are text, not objects.
+            Special::Help => return,
             Special::None => {}
         }
         let (ns, name) = match key.split_once('/') {
@@ -1062,19 +1199,33 @@ impl AppController {
                 } else {
                     "describe"
                 };
-                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, &events);
+                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, events);
             }
             Intent::Decode => {
                 if secret::is_secret(&gvr) {
-                    self.push_detail(format!("decoded {key}"), gvr, &obj, Intent::Yaml, true, &[]);
+                    self.push_detail(
+                        format!("decoded {key}"),
+                        gvr,
+                        &obj,
+                        Intent::Yaml,
+                        true,
+                        Vec::new(),
+                    );
                 } else {
                     self.act(Action::Status("x decodes secrets only".into()));
                 }
             }
             Intent::Logs | Intent::PreviousLogs => {
-                let container = in_containers.then(|| name.clone());
-                self.open_logs(&gvr, &obj, container, intent == Intent::PreviousLogs)
-                    .await;
+                let previous = intent == Intent::PreviousLogs;
+                let choices = (!in_containers && gvr.is_core() && gvr.resource == "pods")
+                    .then(|| logs::container_choices(&obj))
+                    .flatten();
+                if let Some(containers) = choices {
+                    self.pick_container(gvr, obj, containers, previous);
+                } else {
+                    let container = in_containers.then(|| name.clone());
+                    self.open_logs(&gvr, &obj, container, previous).await;
+                }
             }
             Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
             // Copying needs only the clipboard; the root does it.
@@ -1089,9 +1240,14 @@ impl AppController {
         obj: &Value,
         intent: Intent,
         decoded: bool,
-        events: &[Value],
+        events: Vec<Value>,
     ) {
-        let text = self.detail_text(obj, intent, decoded, events);
+        let detail = Detail {
+            obj: obj.clone(),
+            intent,
+            events,
+        };
+        let text = self.detail_text(&gvr, &detail, decoded);
         self.views.push(ViewState {
             kind: ViewKind::Detail,
             view_gvr: gvr.clone(),
@@ -1101,7 +1257,7 @@ impl AppController {
             containers_of: None,
             table_fallback: false,
             store: Arc::default(),
-            detail: Some((obj.clone(), intent)),
+            detail: Some(detail),
             decoded,
             log: None,
             task: None,
@@ -1112,10 +1268,49 @@ impl AppController {
     /// Re-render the top detail view (after `m` or `x`).
     fn refresh_detail(&self) {
         let Some(top) = self.views.last() else { return };
-        if let Some((obj, intent)) = top.detail.clone() {
-            let text = self.detail_text(&obj, intent, top.decoded, &[]);
+        if let Some(detail) = &top.detail {
+            let text = self.detail_text(&top.gvr, detail, top.decoded);
             self.ui(UiCmd::SetDetailText(text));
         }
+    }
+
+    /// Ask which container's logs to read.
+    fn pick_container(
+        &mut self,
+        gvr: Gvr,
+        pod: Arc<Value>,
+        containers: Vec<String>,
+        previous: bool,
+    ) {
+        let token = PICKER_TOKENS + self.next_id;
+        self.next_id += 1;
+        let items = std::iter::once(ALL_CONTAINERS.to_owned())
+            .chain(containers.iter().cloned())
+            .collect();
+        self.pick = Some(ContainerPick {
+            token,
+            gvr,
+            pod,
+            containers,
+            previous,
+        });
+        self.ui(UiCmd::Dialog {
+            token,
+            dialog: Box::new(PickerDialog::new("Logs of which container?", items)),
+        });
+    }
+
+    /// The answer of the container picker.
+    async fn picked(&mut self, pick: ContainerPick, value: Option<DialogValue>) {
+        let Some(DialogValue::Picked(i)) = value else {
+            return;
+        };
+        // Item 0 is "all containers".
+        let container = i
+            .checked_sub(1)
+            .and_then(|i| pick.containers.get(i).cloned());
+        self.open_logs(&pick.gvr, &pick.pod, container, pick.previous)
+            .await;
     }
 
     // ------------------------------------------------------------------ logs
@@ -1219,8 +1414,7 @@ impl AppController {
                 self.open_alias(&show, ns, Some(filter), None, None).await;
             }
             Some(Drill::Namespace(n)) => {
-                self.namespace = Scope::Namespace(n);
-                self.persist_namespace();
+                self.use_namespace(Scope::Namespace(n));
                 self.views.clear();
                 self.ui(UiCmd::ResetAll);
                 self.open_alias("pods", None, None, None, None).await;
@@ -1258,12 +1452,26 @@ impl AppController {
         }
     }
 
-    fn detail_text(&self, obj: &Value, intent: Intent, decoded: bool, events: &[Value]) -> String {
+    fn detail_text(&self, gvr: &Gvr, detail: &Detail, decoded: bool) -> String {
+        let Detail {
+            obj,
+            intent,
+            events,
+        } = detail;
         let mut obj = if decoded {
             secret::decode(obj)
         } else {
             obj.clone()
         };
+        // Watched and listed objects carry no `kind`; discovery knows it.
+        let kind = self
+            .live
+            .as_ref()
+            .and_then(|l| l.discovery.get(gvr))
+            .map(|i| i.kind.clone());
+        if let (Some(kind), Some(o)) = (kind, obj.as_object_mut()) {
+            o.entry("kind").or_insert(Value::String(kind));
+        }
         if !self.show_managed
             && let Some(m) = obj.pointer_mut("/metadata").and_then(Value::as_object_mut)
         {
@@ -1273,7 +1481,7 @@ impl AppController {
         if decoded {
             text.insert_str(0, "# values decoded; x toggles back\n");
         }
-        if intent == Intent::Describe {
+        if *intent == Intent::Describe {
             text.push_str("\nEvents:\n");
             if events.is_empty() {
                 text.push_str("  <none>\n");

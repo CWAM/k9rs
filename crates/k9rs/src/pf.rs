@@ -621,7 +621,8 @@ pub async fn forward_object(
         local = local.default_value(only.port.to_string());
     }
     let settings = &ctx.exec.settings;
-    let address = settings
+    let address = ctx
+        .exec
         .context_config(
             ctx.cluster.cluster.as_deref().unwrap_or_default(),
             ctx.cluster.context.as_deref().unwrap_or_default(),

@@ -87,9 +87,10 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
             kubeconfig: Some("/tmp/kc".into()),
         },
         plain: true,
+        pod: None,
         exec: ExecEnv {
             settings: Arc::new(settings),
-            containers_of: None,
+            config_dir: None,
             forwards: None,
         },
     };

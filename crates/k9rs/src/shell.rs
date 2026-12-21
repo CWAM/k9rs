@@ -27,8 +27,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::actions::{Io, Runtime, ViewCtx, single_key, suspended};
-use crate::msg::UiCmd;
+use crate::logs::DEFAULT_CONTAINER;
 use crate::pf;
+use crate::theme_setup;
 
 // ----------------------------------------------------------------- settings
 
@@ -76,8 +77,6 @@ pub struct ExecSettings {
     pub kubectl: Arc<dyn Kubectl>,
     /// `k9s.shellPod`: the node shell pod.
     pub shell_pod: Option<ShellPod>,
-    /// Config directory, for per-context settings.
-    pub config_dir: Option<PathBuf>,
     /// `k9s.portForwardAddress`.
     pub port_forward_address: String,
     /// `k9rs.restore_port_forwards`: start saved forwards on connect.
@@ -94,7 +93,6 @@ impl Default for ExecSettings {
             legacy_exec: false,
             kubectl: Arc::new(SystemKubectl),
             shell_pod: None,
-            config_dir: None,
             port_forward_address: "localhost".into(),
             restore_port_forwards: false,
             forwards_path: None,
@@ -103,34 +101,28 @@ impl Default for ExecSettings {
     }
 }
 
-impl ExecSettings {
-    /// The per-context config of `cluster`/`context`, if there is one.
-    pub fn context_config(&self, cluster: &str, context: &str) -> Option<ContextConfig> {
-        let dir = self.config_dir.as_deref()?;
-        let imported = k9rs_config::import::context_config_path(dir, cluster, context);
-        // k9s's own layout, which per-context skins are read from.
-        let k9s = dir
-            .join("clusters")
-            .join(cluster)
-            .join(context)
-            .join("config.yaml");
-        [imported, k9s]
-            .iter()
-            .find(|p| p.is_file())
-            .and_then(|p| k9rs_config::parse::load_file::<ContextConfigFile>(p).ok())
-            .map(|f| f.value.k9s)
-    }
-}
-
 /// The shell and port-forward side of a [`ViewCtx`].
 #[derive(Clone, Default)]
 pub struct ExecEnv {
     /// Settings.
     pub settings: Arc<ExecSettings>,
-    /// Container views: `(namespace, pod)` whose containers are listed.
-    pub containers_of: Option<(String, String)>,
+    /// Config directory, for per-context settings.
+    pub config_dir: Option<PathBuf>,
     /// The session's port-forwards.
     pub forwards: Option<pf::Forwards>,
+}
+
+impl ExecEnv {
+    /// The per-context config of `cluster`/`context`, if there is one: the
+    /// imported file, else one in k9s's layout.
+    pub fn context_config(&self, cluster: &str, context: &str) -> Option<ContextConfig> {
+        let dir = self.config_dir.as_deref()?;
+        let imported = k9rs_config::import::context_config_path(dir, cluster, context);
+        k9rs_config::parse::load_file::<ContextConfigFile>(&imported)
+            .ok()
+            .map(|f| f.value.k9s)
+            .or_else(|| theme_setup::context_config(dir, cluster, context))
+    }
 }
 
 // --------------------------------------------------------------------- keys
@@ -145,7 +137,6 @@ fn context_of(ctx: &ViewCtx) -> (&str, &str) {
 fn node_shell_enabled(ctx: &ViewCtx) -> bool {
     let (cluster, context) = context_of(ctx);
     ctx.exec
-        .settings
         .context_config(cluster, context)
         .is_some_and(|c| c.feature_gates.node_shell)
 }
@@ -154,23 +145,10 @@ fn is(key: Key, spec: &str) -> bool {
     single_key(spec) == Some(k9rs_tui::keymap::normalize(key))
 }
 
-/// Keys the action table cannot answer: those of the container view, and `s`
-/// on nodes. Returns `true` when the key was taken.
+/// Keys the action table cannot answer: `s` on nodes. Returns `true` when the
+/// key was taken.
 pub async fn on_key(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selection) -> bool {
     let Some(row) = &sel.key else { return false };
-    if let Some((ns, pod)) = &ctx.exec.containers_of {
-        let container = Some(row.name.clone());
-        if is(key, "s") {
-            open(ctx, rt, io, Mode::Shell, ns, pod, container).await;
-        } else if is(key, "a") {
-            open(ctx, rt, io, Mode::Attach, ns, pod, container).await;
-        } else if is(key, "shift-f") {
-            pf::forward_dialog(ctx, io, ns, pod, container.as_deref()).await;
-        } else {
-            return false;
-        }
-        return true;
-    }
     if ctx.plain && ctx.gvr == Gvr::nodes() && is(key, "s") {
         node_shell(ctx, rt, io, &row.name).await;
         return true;
@@ -180,14 +158,6 @@ pub async fn on_key(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Select
 
 /// Footer hints the action table does not produce.
 pub fn extra_hints(ctx: &ViewCtx) -> Vec<KeyHint> {
-    if ctx.exec.containers_of.is_some() {
-        let mut hints = vec![KeyHint::new("shift-f", "port-forward")];
-        if !ctx.read_only {
-            hints.push(KeyHint::new("s", "shell"));
-            hints.push(KeyHint::new("a", "attach"));
-        }
-        return hints;
-    }
     if ctx.plain && ctx.gvr == Gvr::nodes() && !ctx.read_only && node_shell_enabled(ctx) {
         return vec![KeyHint::new("s", "node shell")];
     }
@@ -251,7 +221,8 @@ async fn pick_container(io: &Io, mode: Mode, pod: &Value, label: &str) -> Option
     let mut names = container_names(pod);
     if mode == Mode::Shell
         && let Some(d) = pod
-            .pointer("/metadata/annotations/kubectl.kubernetes.io~1default-container")
+            .pointer("/metadata/annotations")
+            .and_then(|a| a.get(DEFAULT_CONTAINER))
             .and_then(Value::as_str)
         && names.iter().any(|n| n == d)
     {
@@ -332,6 +303,8 @@ pub async fn open(
             None => return,
         },
     };
+    // Whatever is typed while connecting is not for the table.
+    io.hold_keys();
     let command = match mode {
         Mode::Shell if is_windows(&object) => ShellCommand::windows().into_argv(),
         Mode::Shell => ShellCommand::default_shell().into_argv(),
@@ -359,6 +332,9 @@ async fn run(ctx: &ViewCtx, rt: &Runtime, io: &Io, req: Request) {
         req.container
     );
     let settings = &ctx.exec.settings;
+    if io.stale() {
+        return;
+    }
     if settings.legacy_exec {
         return legacy(ctx, rt, io, &req, &what).await;
     }
@@ -414,7 +390,7 @@ async fn run(ctx: &ViewCtx, rt: &Runtime, io: &Io, req: Request) {
         handle.block_on(interact(session, &banner, tty, keys))
     })
     .await;
-    io.ui(UiCmd::ReapplyTitle);
+    io.idle();
     match ended {
         Some(Ok(End::Exited(ExitStatus::Success))) => io.status(format!("{what} exited")),
         Some(Ok(End::Exited(ExitStatus::Code(c)))) => {
@@ -456,7 +432,7 @@ async fn legacy(ctx: &ViewCtx, rt: &Runtime, io: &Io, req: &Request, what: &str)
         }
     };
     let res = suspended(rt.suspend.as_ref(), move || kubectl.run(&argv, &env)).await;
-    io.ui(UiCmd::ReapplyTitle);
+    io.idle();
     match res {
         Some(Ok(Some(0))) => io.status(format!("{what} exited")),
         Some(Ok(code)) => io.status(format!(
@@ -529,6 +505,8 @@ async fn node_shell(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str) {
     if io.ask(confirm).await.is_none() {
         return;
     }
+    // Esc cancels: the pod is then deleted again without opening the shell.
+    io.hold_keys();
     let shell = match create_with_progress(ctx, io, node, &cfg).await {
         Ok(s) => s,
         Err(e) => return io.error(format!("node shell on {node}: {e}")),
@@ -861,19 +839,18 @@ mod tests {
 
     #[test]
     fn node_shell_is_off_without_a_context_config() {
-        assert!(ExecSettings::default().context_config("c", "x").is_none());
+        assert!(ExecEnv::default().context_config("c", "x").is_none());
         let dir = tempfile::tempdir().unwrap();
-        let settings = ExecSettings {
+        let env = ExecEnv {
             config_dir: Some(dir.path().to_owned()),
-            ..ExecSettings::default()
+            ..ExecEnv::default()
         };
-        assert!(settings.context_config("c", "x").is_none());
+        assert!(env.context_config("c", "x").is_none());
         let path = k9rs_config::import::context_config_path(dir.path(), "c", "x");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "k9s:\n  featureGates:\n    nodeShell: true\n").unwrap();
         assert!(
-            settings
-                .context_config("c", "x")
+            env.context_config("c", "x")
                 .unwrap()
                 .feature_gates
                 .node_shell

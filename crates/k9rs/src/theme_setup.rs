@@ -6,9 +6,9 @@
 //! theme and is reported as a warning for the flash line; a missing *default*
 //! (`stock`) skin is not a problem.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use k9rs_config::k9s::ContextConfigFile;
+use k9rs_config::k9s::{ContextConfig, ContextConfigFile};
 use k9rs_config::{load_file, load_skin};
 use k9rs_tui::{ColorMode, Theme};
 
@@ -26,15 +26,39 @@ pub struct ThemeChoice {
     pub warning: Option<String>,
 }
 
-/// The per-context skin name, if the context's config file sets one.
-pub fn context_skin(config_dir: &Path, cluster: &str, context: &str) -> Option<String> {
+/// What it takes to pick the theme of any context (`:ctx` switches).
+#[derive(Debug, Clone)]
+pub struct ThemeSource {
+    /// Where `skins/` and `clusters/` live.
+    pub config_dir: Option<PathBuf>,
+    /// `ui.skin`.
+    pub config_skin: String,
+    /// The terminal's colour depth.
+    pub mode: ColorMode,
+}
+
+impl ThemeSource {
+    /// The theme of `context` on `cluster`.
+    pub fn for_context(&self, cluster: &str, context: &str) -> ThemeChoice {
+        let dir = self.config_dir.as_deref();
+        let skin = dir.and_then(|d| context_skin(d, cluster, context));
+        load_theme(dir, &self.config_skin, skin.as_deref(), self.mode)
+    }
+}
+
+/// The per-context `config.yaml`, if there is a readable one.
+pub fn context_config(config_dir: &Path, cluster: &str, context: &str) -> Option<ContextConfig> {
     let path = config_dir
         .join("clusters")
         .join(cluster)
         .join(context)
         .join("config.yaml");
-    let file = load_file::<ContextConfigFile>(&path).ok()?;
-    Some(file.value.k9s.skin).filter(|s| !s.is_empty())
+    Some(load_file::<ContextConfigFile>(&path).ok()?.value.k9s)
+}
+
+/// The per-context skin name, if the context's config file sets one.
+pub fn context_skin(config_dir: &Path, cluster: &str, context: &str) -> Option<String> {
+    Some(context_config(config_dir, cluster, context)?.skin).filter(|s| !s.is_empty())
 }
 
 /// Pick and load the theme. `config_skin` is `ui.skin`; `context_skin` wins.

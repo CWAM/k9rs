@@ -69,6 +69,7 @@ pub struct Term {
     child: Box<dyn Child + Send + Sync>,
     parser: Arc<Mutex<vt100::Parser>>,
     eof: Arc<AtomicBool>,
+    raw: Arc<Mutex<Vec<u8>>>,
     _home: tempfile::TempDir,
 }
 
@@ -88,11 +89,11 @@ impl Term {
         Self::spawn_with(bin, kubeconfig, args, |_| Vec::new())
     }
 
-    /// [`Self::spawn`], with `setup` run on the temporary home directory first
-    /// (to seed config files); the variables it returns override the defaults.
+    /// [`Self::spawn`], with `setup` run on the temporary `HOME` first (write
+    /// config files under `config/k9rs/`); it returns extra environment variables.
     ///
     /// # Panics
-    /// Panics if the PTY cannot be created or the binary cannot be started.
+    /// Like [`Self::spawn`].
     pub fn spawn_with(
         bin: &Path,
         kubeconfig: &Path,
@@ -100,7 +101,7 @@ impl Term {
         setup: impl FnOnce(&Path) -> Vec<(String, String)>,
     ) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
-        let extra = setup(home.path());
+        let extra_env = setup(home.path());
         let pair = native_pty_system()
             .openpty(PtySize {
                 rows: ROWS,
@@ -129,7 +130,7 @@ impl Term {
         cmd.env("NO_PROXY", "127.0.0.1,localhost,::1");
         cmd.env("NO_COLOR", "");
         cmd.env_remove("NO_COLOR");
-        for (k, v) in extra {
+        for (k, v) in extra_env {
             cmd.env(k, v);
         }
         let child = pair.slave.spawn_command(cmd).expect("spawn k9rs");
@@ -142,14 +143,18 @@ impl Term {
             0,
         )));
         let eof = Arc::new(AtomicBool::new(false));
+        let raw = Arc::new(Mutex::new(Vec::new()));
         {
-            let (parser, eof) = (parser.clone(), eof.clone());
+            let (parser, eof, raw) = (parser.clone(), eof.clone(), raw.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16 * 1024];
                 while let Ok(n) = reader.read(&mut buf) {
                     if n == 0 {
                         break;
                     }
+                    raw.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .extend_from_slice(&buf[..n]);
                     parser
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -164,6 +169,7 @@ impl Term {
             child,
             parser,
             eof,
+            raw,
             _home: home,
         }
     }
@@ -176,6 +182,22 @@ impl Term {
             .map(|r| r.trim_end().to_owned())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Everything the program wrote so far, escape sequences included.
+    pub fn output(&self) -> String {
+        String::from_utf8_lossy(&self.raw.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned()
+    }
+
+    /// The background colour of the cell at (`row`, `col`).
+    pub fn background(&self, row: u16, col: u16) -> Option<vt100::Color> {
+        self.parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .screen()
+            .cell(row, col)
+            .map(vt100::Cell::bgcolor)
     }
 
     /// `true` while the terminal is in the alternate screen buffer.
@@ -314,7 +336,7 @@ impl Session {
         Self::start_with(opts, args, |_| Vec::new())
     }
 
-    /// [`Self::start`] with [`Term::spawn_with`]'s `setup`.
+    /// [`Self::start`] with a `setup` step, see [`Term::spawn_with`].
     ///
     /// # Panics
     /// Panics when the fake server cannot start.

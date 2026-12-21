@@ -5,6 +5,11 @@
 //! which terminals that cannot read their own title still implement.
 
 use std::io::Write;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use futures::future::BoxFuture;
+
+use crate::actions::Suspend;
 
 /// Escape sequence that saves the current title.
 pub const PUSH: &str = "\x1b[22;0t";
@@ -23,11 +28,58 @@ pub fn set_sequence(context: &str, namespace: &str) -> String {
     format!("\x1b]0;{clean}\x07")
 }
 
+/// The sequence of the title currently set, shared with [`Retitle`].
+#[derive(Debug, Clone, Default)]
+pub struct CurrentTitle(Arc<Mutex<Option<String>>>);
+
+impl CurrentTitle {
+    fn get(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn put(&self, sequence: Option<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = sequence;
+    }
+}
+
+/// A [`Suspend`] that sets our title again after the child (an editor, a
+/// shell, a plugin), which may have set its own.
+pub struct Retitle<S> {
+    inner: S,
+    title: CurrentTitle,
+    out: fn() -> Box<dyn Write>,
+}
+
+impl<S> Retitle<S> {
+    /// Wrap `inner`; `out` opens the terminal.
+    pub fn new(inner: S, title: CurrentTitle, out: fn() -> Box<dyn Write>) -> Self {
+        Self { inner, title, out }
+    }
+}
+
+impl<S: Suspend> Suspend for Retitle<S> {
+    fn run(&self, job: Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> {
+        let (title, out) = (self.title.clone(), self.out);
+        self.inner.run(Box::new(move || {
+            job();
+            if let Some(s) = title.get() {
+                let mut out = out();
+                let _ = out.write_all(s.as_bytes());
+                let _ = out.flush();
+            }
+        }))
+    }
+}
+
 /// Writes title sequences to a terminal (or any writer, in tests).
 pub struct TerminalTitle {
     out: Box<dyn Write + Send>,
     last: Option<(String, String)>,
     pushed: bool,
+    current: CurrentTitle,
 }
 
 impl TerminalTitle {
@@ -37,7 +89,13 @@ impl TerminalTitle {
             out,
             last: None,
             pushed: false,
+            current: CurrentTitle::default(),
         }
+    }
+
+    /// A handle on the title being shown (see [`Retitle`]).
+    pub fn current(&self) -> CurrentTitle {
+        self.current.clone()
     }
 
     fn emit(&mut self, s: &str) {
@@ -60,15 +118,10 @@ impl TerminalTitle {
             self.pushed = true;
             self.emit(PUSH);
         }
-        self.emit(&set_sequence(context, namespace));
+        let sequence = set_sequence(context, namespace);
+        self.emit(&sequence);
+        self.current.put(Some(sequence));
         self.last = Some(now);
-    }
-
-    /// Write the current title again.
-    pub fn reapply(&mut self) {
-        if let Some((context, namespace)) = self.last.clone() {
-            self.emit(&set_sequence(&context, &namespace));
-        }
     }
 
     /// Restore the title that was there before [`TerminalTitle::set`].
@@ -77,6 +130,7 @@ impl TerminalTitle {
             self.emit(POP);
         }
         self.last = None;
+        self.current.put(None);
     }
 }
 

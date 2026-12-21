@@ -21,7 +21,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -70,6 +70,8 @@ pub fn builtin_keys() -> Vec<String> {
     for a in ACTIONS {
         keys.extend(a.default_keys.iter().map(|k| (*k).to_owned()));
     }
+    // Keys the root and controller handle themselves: copy and the namespaces.
+    keys.extend(std::iter::once('c').chain('0'..='9').map(String::from));
     keys.sort();
     keys.dedup();
     keys
@@ -209,6 +211,8 @@ pub struct Io {
     epoch: Arc<AtomicU64>,
     /// The session this `Io` belongs to.
     born: u64,
+    /// This flow has told the root to hold keys back ([`UiCmd::Busy`]).
+    busy: Arc<AtomicBool>,
 }
 
 /// First line of `s`, with a count of the rest: the flash line is one line.
@@ -230,6 +234,7 @@ impl Io {
             broker: Arc::default(),
             epoch: Arc::default(),
             born: 0,
+            busy: Arc::default(),
         }
     }
 
@@ -237,6 +242,7 @@ impl Io {
     fn for_flow(&self) -> Self {
         Self {
             born: self.epoch.load(Ordering::SeqCst),
+            busy: Arc::default(),
             ..self.clone()
         }
     }
@@ -258,6 +264,8 @@ impl Io {
             return None;
         }
         let (token, rx) = self.broker.register();
+        // The dialog takes over the keyboard from here.
+        self.busy.store(false, Ordering::SeqCst);
         let _ = self.ui.send(UiCmd::Dialog {
             token,
             dialog: Box::new(dialog),
@@ -269,6 +277,19 @@ impl Io {
     /// Answer a dialog (called by the controller).
     pub fn answer(&self, token: u64, value: Option<DialogValue>) {
         self.broker.resolve(token, value);
+    }
+
+    /// Hold keys back until [`Io::idle`] or the next dialog.
+    pub(crate) fn hold_keys(&self) {
+        self.busy.store(true, Ordering::SeqCst);
+        self.ui(UiCmd::Busy(true));
+    }
+
+    /// Release the keys, if this flow still holds them.
+    pub fn idle(&self) {
+        if self.busy.swap(false, Ordering::SeqCst) {
+            self.ui(UiCmd::Busy(false));
+        }
     }
 
     /// Informational flash.
@@ -359,6 +380,9 @@ pub struct ViewCtx {
     pub cluster: ClusterInfo,
     /// False for contexts/aliases/help tables and container lists.
     pub plain: bool,
+    /// Container lists: `(namespace, name)` of the pod. `gvr` is then pods and
+    /// the selected row names a container.
+    pub pod: Option<(String, String)>,
     /// Shell and port-forward settings.
     pub exec: crate::shell::ExecEnv,
 }
@@ -371,6 +395,16 @@ impl ViewCtx {
 
     fn scope_ctx(&self) -> ScopeCtx<'_> {
         // The `Display` of a GVR is the `gvr_string` plugin scopes use.
+        if self.pod.is_some() {
+            // k9s: a container list answers to `containers` only.
+            return ScopeCtx {
+                resource_plural: "containers",
+                resource_singular: "container",
+                short_names: &[],
+                gvr_string: "",
+                is_container_view: true,
+            };
+        }
         ScopeCtx {
             resource_plural: &self.gvr.resource,
             resource_singular: &self.singular,
@@ -378,6 +412,21 @@ impl ViewCtx {
             gvr_string: "",
             is_container_view: false,
         }
+    }
+
+    /// The actions this view offers: a container list only the ones that make
+    /// sense for one container (k9s `view/container.go`).
+    async fn actions(
+        &self,
+        desc: &Descriptor,
+        ns: Option<&str>,
+        read_only: bool,
+    ) -> Vec<(ActionDef, ActionState)> {
+        let mut acts = resolve_actions(desc, ns, read_only, &self.access).await;
+        if self.pod.is_some() {
+            acts.retain(|(a, _)| CONTAINER_ACTIONS.contains(&a.id));
+        }
+        acts
     }
 }
 
@@ -423,6 +472,27 @@ enum Bound {
     Plugin(String),
 }
 
+/// Actions offered on the rows of a container list.
+const CONTAINER_ACTIONS: &[&str] = &["shell", "attach", "logs", "logs_previous", "port_forward"];
+
+/// Actions whose flow opens a dialog at once, which takes over the held keys.
+/// Every other action releases them before it starts.
+const DIALOG_FIRST: &[&str] = &[
+    "delete",
+    "kill",
+    "restart",
+    "trigger",
+    "cordon",
+    "uncordon",
+    "scale",
+    "set_image",
+    "rollback",
+    "drain",
+    "shell",
+    "attach",
+    "port_forward",
+];
+
 /// Actions that have a flow in this module.
 const IMPLEMENTED: &[&str] = &[
     // Read-only views; the UI root routes their keys itself.
@@ -446,8 +516,17 @@ const IMPLEMENTED: &[&str] = &[
     "port_forward",
 ];
 
+/// The `gvr_string` plugin scopes match against.
+fn scope_gvr(ctx: &ViewCtx) -> String {
+    if ctx.pod.is_some() {
+        k9rs_resources::Registry::containers_gvr().to_string()
+    } else {
+        ctx.gvr.to_string()
+    }
+}
+
 fn bindings(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<(Key, Bound)> {
-    let gvr = ctx.gvr.to_string();
+    let gvr = scope_gvr(ctx);
     let mut sc = ctx.scope_ctx();
     sc.gvr_string = &gvr;
     let mut out: Vec<(Key, Bound)> = Vec::new();
@@ -503,7 +582,31 @@ impl ActionService {
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
     pub fn on_key(&self, ctx: ViewCtx, key: Key, sel: Selection) {
         let (io, rt) = (self.io.for_flow(), self.rt.clone());
-        tokio::spawn(async move { dispatch(&ctx, &rt, &io, key, &sel).await });
+        if sel.key.is_some() && ctx.descriptor.is_some() && could_be_bound(&rt, key) {
+            // Sent from here, before any waiting, so no later key slips through.
+            io.hold_keys();
+        }
+        tokio::spawn(async move {
+            dispatch(&ctx, &rt, &io, key, &sel).await;
+            io.idle();
+        });
+    }
+
+    /// The keys of the `override: true` plugins of `ctx`'s view.
+    pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Key> {
+        if ctx.descriptor.is_none() {
+            return Vec::new();
+        }
+        let gvr = scope_gvr(ctx);
+        let mut sc = ctx.scope_ctx();
+        sc.gvr_string = &gvr;
+        self.rt
+            .plugins
+            .plugins_for(&sc, ctx.read_only)
+            .into_iter()
+            .filter(|e| e.plugin.override_)
+            .filter_map(|e| single_key(e.shortcut.as_str()))
+            .collect()
     }
 
     /// The channels and environment of a new flow that is not an action.
@@ -521,9 +624,8 @@ impl ActionService {
         let (io, rt) = (self.io.clone(), self.rt.clone());
         tokio::spawn(async move {
             let mut hints = Vec::new();
-            if let Some(desc) = ctx.descriptor.clone().filter(|_| ctx.plain) {
-                let acts =
-                    resolve_actions(&desc, ctx.scope_ctx_ns(), ctx.read_only, &ctx.access).await;
+            if let Some(desc) = ctx.descriptor.clone() {
+                let acts = ctx.actions(&desc, ctx.scope_ctx_ns(), ctx.read_only).await;
                 hints = hints_for(&ctx, &rt, &acts);
             }
             hints.extend(crate::shell::extra_hints(&ctx));
@@ -544,11 +646,25 @@ impl ViewCtx {
     }
 }
 
+/// Might `key` start an action or a plugin?
+fn could_be_bound(rt: &Runtime, key: Key) -> bool {
+    let key = Some(normalize(key));
+    ACTIONS
+        .iter()
+        .flat_map(|a| a.default_keys)
+        .any(|k| single_key(k) == key)
+        || rt
+            .plugins
+            .entries()
+            .iter()
+            .any(|e| single_key(e.shortcut.as_str()) == key)
+}
+
 /// Footer hints: plugins, then enabled implemented actions. The footer is one
 /// line, so what the user configured must not be the part that is cut off.
 fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
     let mut hints = Vec::new();
-    let gvr = ctx.gvr.to_string();
+    let gvr = scope_gvr(ctx);
     let mut sc = ctx.scope_ctx();
     sc.gvr_string = &gvr;
     for e in rt.plugins.plugins_for(&sc, ctx.read_only) {
@@ -574,11 +690,15 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
     if crate::shell::on_key(ctx, rt, io, key, sel).await {
         return;
     }
-    let (Some(desc), true, Some(row)) = (&ctx.descriptor, ctx.plain, &sel.key) else {
+    let (Some(desc), Some(row)) = (&ctx.descriptor, &sel.key) else {
         return;
     };
-    let ns = row.namespace.as_deref();
-    let acts = resolve_actions(desc, ns, ctx.read_only, &ctx.access).await;
+    let ns = ctx
+        .pod
+        .as_ref()
+        .map(|(ns, _)| ns.as_str())
+        .or(row.namespace.as_deref());
+    let acts = ctx.actions(desc, ns, ctx.read_only).await;
     let binds = bindings(ctx, rt, &acts);
     match lookup(&binds, key) {
         Some(Bound::Plugin(name)) => {
@@ -596,7 +716,7 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
         }
         None if ctx.read_only => {
             // Was it a mutating action? Ask the table again without read-only.
-            let all = resolve_actions(desc, ns, false, &ctx.access).await;
+            let all = ctx.actions(desc, ns, false).await;
             let binds = bindings(ctx, rt, &all);
             if let Some(Bound::Action(def, _)) = lookup(&binds, key)
                 && def.mutating
@@ -664,6 +784,9 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
     );
     let ts = targets(sel, multi);
     let Some(first) = ts.first() else { return };
+    if !DIALOG_FIRST.contains(&def.id) {
+        io.idle();
+    }
     match def.id {
         "delete" => delete(ctx, io, ts).await,
         "kill" => simple_confirm(ctx, io, def, &ts, "grace period 0").await,
@@ -675,18 +798,27 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
         "rollback" => rollback(ctx, io, first).await,
         "suspend" => suspend(ctx, io, first).await,
         "drain" => drain(ctx, io, first).await,
-        "shell" | "attach" => {
+        "shell" | "attach" | "port_forward" => {
+            // In a container list the row names a container of `ctx.pod`.
+            let (ns, pod, container) = match &ctx.pod {
+                Some((ns, pod)) => (ns.as_str(), pod.as_str(), Some(first.name.as_str())),
+                None => (
+                    first.ns.as_deref().unwrap_or_default(),
+                    first.name.as_str(),
+                    None,
+                ),
+            };
+            if def.id == "port_forward" {
+                crate::pf::forward_object(ctx, io, &ctx.gvr, ns, pod, container).await;
+                return;
+            }
             let mode = if def.id == "shell" {
                 crate::shell::Mode::Shell
             } else {
                 crate::shell::Mode::Attach
             };
-            let ns = first.ns.as_deref().unwrap_or_default();
-            crate::shell::open(ctx, rt, io, mode, ns, &first.name, None).await;
-        }
-        "port_forward" => {
-            let ns = first.ns.as_deref().unwrap_or_default();
-            crate::pf::forward_object(ctx, io, &ctx.gvr, ns, &first.name, None).await;
+            let container = container.map(str::to_owned);
+            crate::shell::open(ctx, rt, io, mode, ns, pod, container).await;
         }
         "edit" => {
             let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {
@@ -902,7 +1034,8 @@ async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
                 .default_value("0")
                 .required(),
             ],
-        );
+        )
+        .destructive("Roll back");
         let Some(v) = io.ask(form).await else { return };
         let rev = v
             .field("revision")

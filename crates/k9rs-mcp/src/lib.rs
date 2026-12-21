@@ -1,0 +1,31 @@
+//! A [Model Context Protocol](https://modelcontextprotocol.io) server over the
+//! k9rs data plane (`k9rs-kube`) and resource engine (`k9rs-resources`).
+//!
+//! The server is **read-only by default**. Mutating tools exist only when
+//! [`ServerOptions::allow_write`] is set and then each call needs
+//! `confirm: true`; Secret values are redacted unless
+//! [`ServerOptions::allow_secrets`] is set *and* the call asks for them. One
+//! server talks to exactly one kubeconfig context, chosen at start-up: a
+//! client cannot switch clusters.
+//!
+//! ```no_run
+//! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+//! use k9rs_kube::Kubeconfigs;
+//! use k9rs_mcp::{McpServer, ServerOptions};
+//! use rmcp::ServiceExt;
+//!
+//! let server = McpServer::new(Kubeconfigs::from_env()?, ServerOptions::default())?;
+//! server.serve(rmcp::transport::stdio()).await?.waiting().await?;
+//! # Ok(()) }
+//! ```
+
+mod cluster;
+mod error;
+mod read;
+mod sanitize;
+mod server;
+mod tools;
+mod write;
+
+pub use error::ToolError;
+pub use server::{AuditSink, McpServer, ServerOptions};
