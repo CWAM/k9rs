@@ -150,9 +150,7 @@ fn classify(pod: &Value, opts: &DrainOpts) -> Disposition {
         .and_then(Value::as_array)
         .is_some_and(|vs| vs.iter().any(|v| v.get("emptyDir").is_some()));
     if has_emptydir && !opts.delete_emptydir_data {
-        return Disposition::Block(
-            "uses emptyDir volumes (use delete_emptydir_data)".into(),
-        );
+        return Disposition::Block("uses emptyDir volumes (use delete_emptydir_data)".into());
     }
     Disposition::Evict
 }
@@ -351,27 +349,48 @@ mod classify_tests {
 
     #[test]
     fn managed_pod_is_evicted() {
-        assert_eq!(classify(&pod(&json!({})), &DrainOpts::default()), Disposition::Evict);
+        assert_eq!(
+            classify(&pod(&json!({})), &DrainOpts::default()),
+            Disposition::Evict
+        );
     }
 
     #[test]
     fn daemonset_needs_flag() {
         let p = pod(&json!({"metadata": {"name": "p", "namespace": "n",
             "ownerReferences": [{"kind": "DaemonSet", "controller": true}]}}));
-        assert!(matches!(classify(&p, &DrainOpts::default()), Disposition::Block(_)));
-        let o = DrainOpts { ignore_daemonsets: true, ..DrainOpts::default() };
+        assert!(matches!(
+            classify(&p, &DrainOpts::default()),
+            Disposition::Block(_)
+        ));
+        let o = DrainOpts {
+            ignore_daemonsets: true,
+            ..DrainOpts::default()
+        };
         assert!(matches!(classify(&p, &o), Disposition::Skip(_)));
     }
 
     #[test]
     fn unmanaged_and_emptydir_need_flags() {
         let bare = pod(&json!({"metadata": {"name": "p", "namespace": "n"}}));
-        assert!(matches!(classify(&bare, &DrainOpts::default()), Disposition::Block(_)));
-        let o = DrainOpts { force: true, ..DrainOpts::default() };
+        assert!(matches!(
+            classify(&bare, &DrainOpts::default()),
+            Disposition::Block(_)
+        ));
+        let o = DrainOpts {
+            force: true,
+            ..DrainOpts::default()
+        };
         assert_eq!(classify(&bare, &o), Disposition::Evict);
         let ed = pod(&json!({"spec": {"volumes": [{"name": "v", "emptyDir": {}}]}}));
-        assert!(matches!(classify(&ed, &DrainOpts::default()), Disposition::Block(_)));
-        let o = DrainOpts { delete_emptydir_data: true, ..DrainOpts::default() };
+        assert!(matches!(
+            classify(&ed, &DrainOpts::default()),
+            Disposition::Block(_)
+        ));
+        let o = DrainOpts {
+            delete_emptydir_data: true,
+            ..DrainOpts::default()
+        };
         assert_eq!(classify(&ed, &o), Disposition::Evict);
     }
 
@@ -379,10 +398,16 @@ mod classify_tests {
     fn mirror_and_terminating_are_skipped() {
         let m = pod(&json!({"metadata": {"name": "p", "namespace": "n",
             "annotations": {MIRROR_POD: "x"}}}));
-        assert!(matches!(classify(&m, &DrainOpts::default()), Disposition::Skip(_)));
+        assert!(matches!(
+            classify(&m, &DrainOpts::default()),
+            Disposition::Skip(_)
+        ));
         let t = pod(&json!({"metadata": {"name": "p", "namespace": "n",
             "deletionTimestamp": "2026-01-01T00:00:00Z"}}));
-        assert!(matches!(classify(&t, &DrainOpts::default()), Disposition::Skip(_)));
+        assert!(matches!(
+            classify(&t, &DrainOpts::default()),
+            Disposition::Skip(_)
+        ));
     }
 
     #[test]

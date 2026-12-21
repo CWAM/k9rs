@@ -72,7 +72,11 @@ pub async fn restart(client: &Client, gvr: &Gvr, ns: Option<&str>, name: &str) -
 fn pod_spec_path(gvr: &Gvr) -> Option<&'static [&'static str]> {
     match gvr.resource.as_str() {
         "pods" => Some(&["spec"]),
-        "deployments" | "statefulsets" | "daemonsets" | "replicasets" | "replicationcontrollers"
+        "deployments"
+        | "statefulsets"
+        | "daemonsets"
+        | "replicasets"
+        | "replicationcontrollers"
         | "jobs" => Some(&["spec", "template", "spec"]),
         "cronjobs" => Some(&["spec", "jobTemplate", "spec", "template", "spec"]),
         _ => None,
@@ -162,12 +166,7 @@ fn clean_template(template: &Value) -> Value {
 /// other spec fields), exactly as kubectl does; history depends on
 /// `revisionHistoryLimit`, so old revisions may be gone; a paused deployment
 /// accepts the patch but does not roll out until resumed.
-pub async fn undo_deployment(
-    client: &Client,
-    ns: &str,
-    name: &str,
-    to_revision: i64,
-) -> OpResult {
+pub async fn undo_deployment(client: &Client, ns: &str, name: &str, to_revision: i64) -> OpResult {
     let target = format!("deployment {ns}/{name}");
     let dep = to_json(
         &api_for(client, &Gvr::deployments(), Some(ns))
@@ -274,9 +273,8 @@ pub async fn rollback_replicaset(client: &Client, ns: &str, rs_name: &str) -> Op
             "cannot roll back to the current (active) replicaset".into(),
         ));
     }
-    let revision = revision_of(&rs).ok_or_else(|| {
-        OpError::Precondition(format!("{target} has no {REVISION} annotation"))
-    })?;
+    let revision = revision_of(&rs)
+        .ok_or_else(|| OpError::Precondition(format!("{target} has no {REVISION} annotation")))?;
     let owner = rs
         .pointer("/metadata/ownerReferences")
         .and_then(Value::as_array)

@@ -223,7 +223,7 @@ impl FakeServer {
     pub fn matching(&self, method: &Method, path: &str) -> Vec<RecordedRequest> {
         self.requests()
             .into_iter()
-            .filter(|r| &r.method == method && r.path == path)
+            .filter(|r| r.method == *method && r.path == path)
             .collect()
     }
 

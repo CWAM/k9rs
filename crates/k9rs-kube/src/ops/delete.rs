@@ -46,9 +46,10 @@ pub async fn delete(
         Some(0)
     } else {
         match opts.grace_period {
-            Some(g) => Some(u32::try_from(g).map_err(|_| {
-                OpError::Invalid(format!("grace period must be >= 0, got {g}"))
-            })?),
+            Some(g) => Some(
+                u32::try_from(g)
+                    .map_err(|_| OpError::Invalid(format!("grace period must be >= 0, got {g}")))?,
+            ),
             None => None,
         }
     };

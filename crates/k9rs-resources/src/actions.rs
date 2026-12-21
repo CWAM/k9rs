@@ -112,8 +112,14 @@ pub static ACTIONS: &[ActionDef] = &[
     def("attach", "Attach", &["a"], C::Attach, "create")
         .via("pods/attach")
         .mutating(Confirm::None),
-    def("port_forward", "Port-forward", &["shift-f"], C::PortForward, "create")
-        .via("pods/portforward"),
+    def(
+        "port_forward",
+        "Port-forward",
+        &["shift-f"],
+        C::PortForward,
+        "create",
+    )
+    .via("pods/portforward"),
     def("debug", "Debug container", &[], C::Debug, "patch")
         .via("pods/ephemeralcontainers")
         .mutating(Confirm::YesNo),
@@ -174,7 +180,9 @@ pub fn available_actions(
     ACTIONS
         .iter()
         .filter(|a| descriptor.capabilities.contains(&a.requires))
-        .filter(|a| a.resources.is_empty() || a.resources.contains(&descriptor.gvr.resource.as_str()))
+        .filter(|a| {
+            a.resources.is_empty() || a.resources.contains(&descriptor.gvr.resource.as_str())
+        })
         .filter(|a| !(read_only && a.mutating))
         .map(|a| {
             let resource = match a.access_resource {
@@ -183,7 +191,11 @@ pub fn available_actions(
                 Some(r) => r.to_owned(),
                 None => descriptor.gvr.resource.clone(),
             };
-            let ns = if descriptor.namespaced { namespace } else { None };
+            let ns = if descriptor.namespaced {
+                namespace
+            } else {
+                None
+            };
             let gvr = descriptor.gvr.with_resource(&resource);
             // Subresources of other kinds live in other groups.
             let gvr = match a.access_resource {
@@ -225,11 +237,27 @@ mod tests {
     fn pod_actions_and_keys() {
         let acts = available_actions(&desc("pods"), Some("default"), false, |_, _, _| true);
         let got = ids(&acts);
-        for id in ["yaml", "logs", "logs_previous", "edit", "delete", "kill", "shell", "attach", "port_forward"] {
+        for id in [
+            "yaml",
+            "logs",
+            "logs_previous",
+            "edit",
+            "delete",
+            "kill",
+            "shell",
+            "attach",
+            "port_forward",
+        ] {
             assert!(got.contains(&id), "missing {id}: {got:?}");
         }
         assert!(!got.contains(&"scale"));
-        let key = |id| acts.iter().find(|(a, _)| a.id == id).unwrap().0.default_keys[0];
+        let key = |id| {
+            acts.iter()
+                .find(|(a, _)| a.id == id)
+                .unwrap()
+                .0
+                .default_keys[0]
+        };
         assert_eq!(key("delete"), "ctrl-d");
         assert_eq!(key("kill"), "ctrl-k");
         assert_eq!(key("port_forward"), "shift-f");
@@ -242,7 +270,9 @@ mod tests {
             let acts = available_actions(d, None, true, |_, _, _| true);
             assert!(acts.iter().all(|(a, _)| !a.mutating), "{}", d.gvr);
         }
-        let ro = ids(&available_actions(&desc("pods"), None, true, |_, _, _| true));
+        let ro = ids(&available_actions(&desc("pods"), None, true, |_, _, _| {
+            true
+        }));
         assert!(ro.contains(&"logs") && ro.contains(&"yaml") && ro.contains(&"port_forward"));
         assert!(!ro.contains(&"shell") && !ro.contains(&"delete"));
     }
@@ -269,7 +299,8 @@ mod tests {
     fn rbac_target_for_scale_trigger_and_cluster_scope() {
         let seen = std::cell::RefCell::new(Vec::new());
         let rec = |v: &str, g: &Gvr, n: Option<&str>| {
-            seen.borrow_mut().push((v.to_owned(), g.clone(), n.map(str::to_owned)));
+            seen.borrow_mut()
+                .push((v.to_owned(), g.clone(), n.map(str::to_owned)));
             true
         };
         available_actions(&desc("deployments"), Some("d"), false, rec);
@@ -278,7 +309,11 @@ mod tests {
             && g.group == "apps"));
         seen.borrow_mut().clear();
         available_actions(&desc("cronjobs"), Some("d"), false, rec);
-        assert!(seen.borrow().iter().any(|(v, g, _)| v == "create" && g.resource == "jobs"));
+        assert!(
+            seen.borrow()
+                .iter()
+                .any(|(v, g, _)| v == "create" && g.resource == "jobs")
+        );
         seen.borrow_mut().clear();
         available_actions(&desc("nodes"), Some("d"), false, rec);
         assert!(seen.borrow().iter().all(|(_, _, n)| n.is_none()));
@@ -286,14 +321,37 @@ mod tests {
 
     #[test]
     fn node_and_workload_actions() {
-        let node = ids(&available_actions(&desc("nodes"), None, false, |_, _, _| true));
-        assert!(["cordon", "uncordon", "drain"].iter().all(|a| node.contains(a)));
+        let node = ids(&available_actions(
+            &desc("nodes"),
+            None,
+            false,
+            |_, _, _| true,
+        ));
+        assert!(
+            ["cordon", "uncordon", "drain"]
+                .iter()
+                .all(|a| node.contains(a))
+        );
         assert!(!node.contains(&"restart"));
         let drain = ACTIONS.iter().find(|a| a.id == "drain").unwrap();
         assert!(drain.dangerous && drain.confirm == Confirm::TypeName);
-        let dp = ids(&available_actions(&desc("deployments"), Some("d"), false, |_, _, _| true));
-        assert!(["scale", "restart", "rollback"].iter().all(|a| dp.contains(a)));
-        let sts_kill = ids(&available_actions(&desc("statefulsets"), Some("d"), false, |_, _, _| true));
+        let dp = ids(&available_actions(
+            &desc("deployments"),
+            Some("d"),
+            false,
+            |_, _, _| true,
+        ));
+        assert!(
+            ["scale", "restart", "rollback"]
+                .iter()
+                .all(|a| dp.contains(a))
+        );
+        let sts_kill = ids(&available_actions(
+            &desc("statefulsets"),
+            Some("d"),
+            false,
+            |_, _, _| true,
+        ));
         assert!(!sts_kill.contains(&"kill"));
     }
 

@@ -14,6 +14,8 @@
 //! | [`node`] | `cordon`, `uncordon`, `drain` |
 //! | [`apply`] | `apply_yaml` (server-side apply), `edit_prepare`, `edit_apply` |
 
+#![allow(clippy::doc_markdown, clippy::similar_names)]
+
 pub mod apply;
 pub mod cronjob;
 pub mod delete;
@@ -31,9 +33,7 @@ pub use apply::{ApplyOpts, apply_yaml, edit_apply, edit_prepare};
 pub use cronjob::{cronjob_suspend, cronjob_trigger};
 pub use delete::{DeleteOpts, Propagation, delete, kill};
 pub use node::{DrainEvent, DrainOpts, cordon, drain, uncordon};
-pub use workload::{
-    rollback_replicaset, restart, scale, set_image, undo_deployment,
-};
+pub use workload::{restart, rollback_replicaset, scale, set_image, undo_deployment};
 
 /// Result alias for operations.
 pub type OpResult = Result<OpOutcome, OpError>;

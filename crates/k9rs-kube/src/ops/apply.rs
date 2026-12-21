@@ -155,9 +155,10 @@ pub async fn edit_apply(
             changes[key] = v.clone();
         }
     }
-    let meta = changes
-        .as_object_mut()
-        .map(|m| m.entry("metadata").or_insert_with(|| Value::Object(Map::new())));
+    let meta = changes.as_object_mut().map(|m| {
+        m.entry("metadata")
+            .or_insert_with(|| Value::Object(Map::new()))
+    });
     if let Some(Value::Object(meta)) = meta {
         for key in ["name", "namespace", "resourceVersion"] {
             if let Some(v) = new.pointer(&format!("/metadata/{key}")) {
