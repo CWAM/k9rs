@@ -6,7 +6,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use crate::component::KeyHint;
@@ -39,11 +39,34 @@ pub struct HeaderInfo {
     pub rbac: Rbac,
 }
 
+/// Layout switches of the chrome (`--headless`, `--logoless`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChromeOptions {
+    /// Hide the header entirely (`--headless`).
+    pub headless: bool,
+    /// Hide the logo (`--logoless`).
+    pub logoless: bool,
+}
+
+/// The two-row logo drawn at the right of the header.
+pub const LOGO: [&str; 2] = ["█▄▀ ▀▀█ █▀▄ █▀▀", "█ █ ▄▄█ █▀▄ ▄▄█"];
+/// Narrowest terminal that still has room for the logo next to the header text.
+pub const LOGO_MIN_WIDTH: u16 = 80;
+
+/// The frame around the main view: themed border, title in the top edge.
+pub fn frame_block(title: &str, theme: &Theme) -> Block<'static> {
+    Block::bordered()
+        .border_style(theme.border)
+        .title(Span::styled(format!(" {title} "), theme.title))
+}
+
 /// Two-line header: identity on the first line, namespace/RBAC/connection on the second.
 #[derive(Debug, Clone)]
 pub struct Header {
     /// Session info; update the fields directly.
     pub info: HeaderInfo,
+    /// Draw the logo when the terminal is wide enough (default `true`).
+    pub logo: bool,
     conn: ConnState,
     tz: TimeZone,
 }
@@ -62,6 +85,7 @@ impl Header {
     pub fn new() -> Self {
         Self {
             info: HeaderInfo::default(),
+            logo: true,
             conn: ConnState::default(),
             tz: TimeZone::system(),
         }
@@ -133,6 +157,15 @@ impl Header {
         let (label, cstyle) = self.conn_label(theme);
         l2.push(Span::styled(label, cstyle));
         frame.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
+        if self.logo && area.width >= LOGO_MIN_WIDTH && area.height >= 2 {
+            let w = u16::try_from(LOGO[0].chars().count()).unwrap_or(15);
+            let r = Rect::new(area.right() - w, area.y, w, 2);
+            let lines: Vec<Line<'static>> = LOGO
+                .iter()
+                .map(|l| Line::from(Span::styled((*l).to_owned(), theme.logo)))
+                .collect();
+            frame.render_widget(Paragraph::new(lines), r);
+        }
     }
 }
 

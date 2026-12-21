@@ -167,6 +167,19 @@ impl TableView {
         }
     }
 
+    /// Set the title shown in the breadcrumbs and frame (default: the resource
+    /// name), e.g. `pods(kube-system)`.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Change the title after construction.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+    }
+
     /// Replace the theme.
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
