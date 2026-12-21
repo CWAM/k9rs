@@ -40,6 +40,8 @@ pub struct RecordedRequest {
     pub query: String,
     /// The `Accept` header, if any.
     pub accept: Option<String>,
+    /// The `Content-Type` header, if any (e.g. `application/merge-patch+json`).
+    pub content_type: Option<String>,
     /// Request body bytes.
     pub body: Vec<u8>,
 }
@@ -52,6 +54,15 @@ impl RecordedRequest {
             .filter_map(|kv| kv.split_once('=').or(Some((kv, ""))))
             .find(|(k, _)| *k == key)
             .map(|(_, v)| v)
+    }
+
+    /// Query parameters as `(key, value)` pairs (no percent-decoding).
+    pub fn query_pairs(&self) -> Vec<(&str, &str)> {
+        self.query
+            .split('&')
+            .filter(|kv| !kv.is_empty())
+            .map(|kv| kv.split_once('=').unwrap_or((kv, "")))
+            .collect()
     }
 
     /// `true` for a watch request (`watch=true`).
@@ -161,6 +172,11 @@ impl FakeServer {
                         .get(http::header::ACCEPT)
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned),
+                    content_type: parts
+                        .headers
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned),
                     body,
                 };
                 let reply = handler(&rec);
@@ -201,6 +217,14 @@ impl FakeServer {
     /// Number of requests whose path equals `path` (any method).
     pub fn count_path(&self, path: &str) -> usize {
         self.requests().iter().filter(|r| r.path == path).count()
+    }
+
+    /// Requests with the given method and path, in arrival order.
+    pub fn matching(&self, method: &Method, path: &str) -> Vec<RecordedRequest> {
+        self.requests()
+            .into_iter()
+            .filter(|r| &r.method == method && r.path == path)
+            .collect()
     }
 
     /// Number of non-watch GET requests to `path` (i.e. list calls).
