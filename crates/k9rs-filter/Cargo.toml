@@ -1,0 +1,17 @@
+[package]
+name = "k9rs-filter"
+description = "Filter language for k9rs: regex (smart-case), inverse, fuzzy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+k9rs-core.workspace = true
+regex.workspace = true
+nucleo-matcher.workspace = true

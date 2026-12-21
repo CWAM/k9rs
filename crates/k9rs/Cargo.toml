@@ -1,0 +1,27 @@
+[package]
+name = "k9rs"
+description = "A Kubernetes terminal UI, a Rust rewrite of k9s"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "k9rs"
+path = "src/main.rs"
+
+[dependencies]
+k9rs-core.workspace = true
+k9rs-config.workspace = true
+k9rs-tui.workspace = true
+clap.workspace = true
+color-eyre.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true

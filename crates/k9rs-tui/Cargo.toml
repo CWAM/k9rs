@@ -1,0 +1,20 @@
+[package]
+name = "k9rs-tui"
+description = "Ratatui-based TEA UI for k9rs (no kube dependency)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+k9rs-core.workspace = true
+k9rs-filter.workspace = true
+ratatui.workspace = true
+crossterm.workspace = true
+tokio.workspace = true
+futures.workspace = true

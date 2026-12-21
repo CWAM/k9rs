@@ -1,0 +1,21 @@
+[package]
+name = "k9rs-testkit"
+description = "Test helpers for k9rs: TestBackend snapshots, fake API server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+k9rs-core.workspace = true
+ratatui.workspace = true
+insta.workspace = true
+kube.workspace = true
+tokio.workspace = true
+tower-test.workspace = true
+http.workspace = true

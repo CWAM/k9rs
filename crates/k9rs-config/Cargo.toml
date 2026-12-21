@@ -1,0 +1,21 @@
+[package]
+name = "k9rs-config"
+description = "k9rs configuration types, paths and loaders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+k9rs-core.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+schemars.workspace = true
+miette.workspace = true
+thiserror.workspace = true
+etcetera.workspace = true
