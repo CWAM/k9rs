@@ -50,7 +50,6 @@ regex = "1.13"
 sha2 = "0.10"
 similar = "2"
 nucleo-matcher = "0.3"
-similar = "2"
 indexmap = "2"
 jiff = "1"
 compact_str = { version = "0.9", features = ["serde"] }
