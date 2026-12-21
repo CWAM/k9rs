@@ -15,7 +15,7 @@ workspace = true
 k9rs-core.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 futures.workspace = true
 serde_json.workspace = true
 tracing.workspace = true

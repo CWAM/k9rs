@@ -104,6 +104,7 @@ impl Reply {
     }
 
     /// A list response (`{"kind":"List",...,"items":[..]}`) at `resource_version`.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn list(items: Vec<serde_json::Value>, resource_version: &str) -> Self {
         Self::ok(serde_json::json!({"kind":"List","apiVersion":"v1",
             "metadata":{"resourceVersion":resource_version},"items":items}))
@@ -111,6 +112,7 @@ impl Reply {
 }
 
 /// Build a watch event line: `watch_event("ADDED", obj)`.
+#[allow(clippy::needless_pass_by_value)]
 pub fn watch_event(kind: &str, object: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"type": kind, "object": object})
 }
@@ -247,7 +249,9 @@ mod tests {
         });
         let ok = Request::get("/version").body(Vec::new()).unwrap();
         assert!(client.request_text(ok).await.unwrap().contains("v1.30"));
-        let missing = Request::get("/nope?watch=true&x=1").body(Vec::new()).unwrap();
+        let missing = Request::get("/nope?watch=true&x=1")
+            .body(Vec::new())
+            .unwrap();
         assert!(client.request_text(missing).await.is_err());
         let reqs = server.requests();
         assert_eq!(reqs.len(), 2);

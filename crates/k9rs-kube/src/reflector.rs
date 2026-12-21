@@ -1,0 +1,568 @@
+//! [`ReflectorManager`]: shared, reference-counted watches (ADR-0001).
+//!
+//! * One watch per `(Gvr, ScopeKey, metadata-only)`. Subscribers get an initial
+//!   snapshot from the in-memory store (no new list call) and then live events.
+//! * A snapshot is delivered as `Status`, `Init`, `InitApply`*, `InitDone`. A relist
+//!   (after `410 Gone`, say) is buffered and delivered the same way once complete.
+//! * After the last subscriber leaves, the watch stays warm for
+//!   [`ReflectorConfig::grace_period`].
+//! * A namespaced subscription reuses (or starts) a cluster-wide watch and filters
+//!   locally. If the cluster-wide list answers `403`, the gvr is remembered as
+//!   forbidden and its namespaced subscribers move to per-namespace watches.
+//! * Connection trouble surfaces as [`WatchEvent::Status`]; stored rows are kept.
+//!
+//! Subscriber channels are unbounded so one slow view cannot stall the others;
+//! views are expected to coalesce events per frame.
+//! TODO(phase-2): coalesce queued upserts per object for lagging subscribers.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::stream::BoxStream;
+use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
+use kube::Client;
+use kube::api::{Api, DynamicObject, PartialObjectMeta};
+use kube::runtime::{WatchStreamExt, watcher};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::util::{api_resource, identity, namespace_of, to_value};
+
+/// Settings of a [`ReflectorManager`].
+#[derive(Debug, Clone)]
+pub struct ReflectorConfig {
+    /// How long a watch stays alive after its last subscriber left. Default 30 s.
+    pub grace_period: Duration,
+    /// Use `sendInitialEvents` streaming lists instead of paginated lists.
+    /// Default `false` (older API servers don't support it).
+    pub streaming_lists: bool,
+    /// Serve namespaced subscribers from a cluster-wide watch when RBAC allows.
+    /// Default `true`.
+    pub prefer_cluster_wide: bool,
+}
+
+impl Default for ReflectorConfig {
+    fn default() -> Self {
+        Self {
+            grace_period: Duration::from_secs(30),
+            streaming_lists: false,
+            prefer_cluster_wide: true,
+        }
+    }
+}
+
+/// Which namespaces one shared watch covers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ScopeKey {
+    /// Cluster-wide (all namespaces, or a cluster-scoped kind).
+    All,
+    /// One namespace.
+    Namespace(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WatchKey {
+    gvr: Gvr,
+    scope: ScopeKey,
+    metadata: bool,
+}
+
+type ObjId = (Option<String>, String);
+type SubId = u64;
+
+struct Subscriber {
+    tx: mpsc::UnboundedSender<WatchEvent>,
+    /// Namespace filter when served from a cluster-wide watch.
+    ns: Option<String>,
+}
+
+impl Subscriber {
+    fn wants(&self, obj: &Value) -> bool {
+        self.ns
+            .as_deref()
+            .is_none_or(|f| namespace_of(obj) == Some(f))
+    }
+
+    fn send(&self, ev: WatchEvent) -> bool {
+        self.tx.send(ev).is_ok()
+    }
+}
+
+struct Watch {
+    store: HashMap<ObjId, Arc<Value>>,
+    pending: Option<HashMap<ObjId, Arc<Value>>>,
+    synced: bool,
+    conn: ConnState,
+    failures: u32,
+    subscribers: HashMap<SubId, Subscriber>,
+    pump: Option<JoinHandle<()>>,
+    idle: Option<JoinHandle<()>>,
+    generation: u64,
+}
+
+impl Watch {
+    fn broadcast(&mut self, ev: &WatchEvent, obj: Option<&Value>) -> bool {
+        let before = self.subscribers.len();
+        self.subscribers.retain(|_, s| {
+            if obj.is_some_and(|o| !s.wants(o)) {
+                return true;
+            }
+            s.send(ev.clone())
+        });
+        self.subscribers.len() != before
+    }
+
+    fn set_conn(&mut self, conn: ConnState) {
+        if self.conn != conn {
+            self.conn = conn.clone();
+            self.broadcast(&WatchEvent::Status(conn), None);
+        }
+    }
+
+    fn abort_tasks(&mut self) {
+        if let Some(t) = self.pump.take() {
+            t.abort();
+        }
+        if let Some(t) = self.idle.take() {
+            t.abort();
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    watches: HashMap<WatchKey, Watch>,
+    forbidden: HashSet<Gvr>,
+    index: HashMap<SubId, WatchKey>,
+    next_id: SubId,
+}
+
+struct Inner {
+    client: Client,
+    cfg: ReflectorConfig,
+    state: Mutex<State>,
+}
+
+impl Inner {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for w in st.watches.values_mut() {
+            w.abort_tasks();
+        }
+    }
+}
+
+/// Owner of all shared watches of one cluster session. Cheap to clone.
+/// Dropping the last clone aborts every watch task.
+#[derive(Clone)]
+pub struct ReflectorManager {
+    inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for ReflectorManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReflectorManager")
+            .field("watches", &self.watch_count())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReflectorManager {
+    /// Create a manager. Watches are spawned on the current tokio runtime.
+    pub fn new(client: Client, cfg: ReflectorConfig) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                client,
+                cfg,
+                state: Mutex::new(State::default()),
+            }),
+        }
+    }
+
+    /// Subscribe to full objects of `gvr` in `scope`.
+    pub fn subscribe(&self, gvr: &Gvr, scope: &Scope) -> SharedSubscription {
+        self.subscribe_inner(gvr, scope, false)
+    }
+
+    /// Subscribe to **metadata only** (objects carry just `apiVersion`, `kind`
+    /// and `metadata`). Much cheaper for secrets, configmaps and "all kinds" views.
+    pub fn subscribe_metadata(&self, gvr: &Gvr, scope: &Scope) -> SharedSubscription {
+        self.subscribe_inner(gvr, scope, true)
+    }
+
+    /// Number of live shared watches (including warm ones in their grace period).
+    pub fn watch_count(&self) -> usize {
+        self.inner.lock().watches.len()
+    }
+
+    /// Number of subscribers across all watches.
+    pub fn subscriber_count(&self) -> usize {
+        self.inner
+            .lock()
+            .watches
+            .values()
+            .map(|w| w.subscribers.len())
+            .sum()
+    }
+
+    /// Current stored objects of `gvr` visible in `scope` from an existing full
+    /// watch, without subscribing. `None` if no synced watch covers it.
+    pub fn snapshot(&self, gvr: &Gvr, scope: &Scope) -> Option<Vec<Arc<Value>>> {
+        let st = self.inner.lock();
+        let (key, filter) = choose_key(&st, &self.inner.cfg, gvr, scope, false);
+        let w = st.watches.get(&key)?;
+        if !w.synced {
+            return None;
+        }
+        Some(
+            w.store
+                .values()
+                .filter(|o| filter.as_deref().is_none_or(|f| namespace_of(o) == Some(f)))
+                .cloned()
+                .collect(),
+        )
+    }
+
+    fn subscribe_inner(&self, gvr: &Gvr, scope: &Scope, metadata: bool) -> SharedSubscription {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut st = self.inner.lock();
+        let id = st.next_id;
+        st.next_id += 1;
+        let (key, ns) = choose_key(&st, &self.inner.cfg, gvr, scope, metadata);
+        attach(&self.inner, &mut st, key, id, Subscriber { tx, ns });
+        drop(st);
+        SharedSubscription {
+            rx,
+            id,
+            manager: Arc::downgrade(&self.inner),
+        }
+    }
+}
+
+/// Decide which shared watch serves `scope`, and the local namespace filter.
+fn choose_key(
+    st: &State,
+    cfg: &ReflectorConfig,
+    gvr: &Gvr,
+    scope: &Scope,
+    metadata: bool,
+) -> (WatchKey, Option<String>) {
+    let key = |scope| WatchKey {
+        gvr: gvr.clone(),
+        scope,
+        metadata,
+    };
+    match scope {
+        Scope::Cluster | Scope::AllNamespaces => (key(ScopeKey::All), None),
+        Scope::Namespace(ns) => {
+            let all = key(ScopeKey::All);
+            let one = key(ScopeKey::Namespace(ns.clone()));
+            if st.watches.contains_key(&all) {
+                (all, Some(ns.clone()))
+            } else if st.watches.contains_key(&one)
+                || st.forbidden.contains(gvr)
+                || !cfg.prefer_cluster_wide
+            {
+                (one, None)
+            } else {
+                (all, Some(ns.clone()))
+            }
+        }
+    }
+}
+
+/// Register `sub` on `key`'s watch (creating and spawning it if needed) and
+/// deliver the current snapshot.
+fn attach(inner: &Arc<Inner>, st: &mut State, key: WatchKey, id: SubId, sub: Subscriber) {
+    let watch = st.watches.entry(key.clone()).or_insert_with(|| Watch {
+        store: HashMap::new(),
+        pending: None,
+        synced: false,
+        conn: ConnState::Connecting,
+        failures: 0,
+        subscribers: HashMap::new(),
+        pump: Some(tokio::spawn(pump(
+            Arc::downgrade(inner),
+            event_stream(&inner.client, &key, inner.cfg.streaming_lists),
+            key.clone(),
+        ))),
+        idle: None,
+        generation: 0,
+    });
+    if let Some(t) = watch.idle.take() {
+        t.abort();
+    }
+    watch.generation += 1;
+    sub.send(WatchEvent::Status(watch.conn.clone()));
+    if watch.synced {
+        sub.send(WatchEvent::Init);
+        for obj in watch.store.values().filter(|o| sub.wants(o)) {
+            sub.send(WatchEvent::InitApply(Value::clone(obj)));
+        }
+        sub.send(WatchEvent::InitDone);
+    }
+    watch.subscribers.insert(id, sub);
+    st.index.insert(id, key);
+}
+
+/// Handle to a shared watch subscription. Dropping it unsubscribes.
+pub struct SharedSubscription {
+    /// Events in order: `Status`, then (once synced) `Init`/`InitApply`…/`InitDone`,
+    /// then live events.
+    pub rx: mpsc::UnboundedReceiver<WatchEvent>,
+    id: SubId,
+    manager: Weak<Inner>,
+}
+
+impl Drop for SharedSubscription {
+    fn drop(&mut self) {
+        if let Some(inner) = self.manager.upgrade() {
+            unsubscribe(&inner, self.id);
+        }
+    }
+}
+
+fn unsubscribe(inner: &Arc<Inner>, id: SubId) {
+    let mut st = inner.lock();
+    let Some(key) = st.index.remove(&id) else {
+        return;
+    };
+    let grace = inner.cfg.grace_period;
+    let Some(watch) = st.watches.get_mut(&key) else {
+        return;
+    };
+    watch.subscribers.remove(&id);
+    if watch.subscribers.is_empty() {
+        schedule_idle_stop(inner, watch, key, grace);
+    }
+}
+
+fn schedule_idle_stop(inner: &Arc<Inner>, watch: &mut Watch, key: WatchKey, grace: Duration) {
+    if let Some(t) = watch.idle.take() {
+        t.abort();
+    }
+    watch.generation += 1;
+    let generation = watch.generation;
+    let weak = Arc::downgrade(inner);
+    watch.idle = Some(tokio::spawn(async move {
+        tokio::time::sleep(grace).await;
+        let Some(inner) = weak.upgrade() else { return };
+        let mut st = inner.lock();
+        let expired = st
+            .watches
+            .get(&key)
+            .is_some_and(|w| w.generation == generation && w.subscribers.is_empty());
+        if expired && let Some(mut w) = st.watches.remove(&key) {
+            // This task is `w.idle`; only abort the pump.
+            if let Some(p) = w.pump.take() {
+                p.abort();
+            }
+        }
+    }));
+}
+
+/// Internal, kube-type-free event.
+enum Ev {
+    Init,
+    InitApply(Value),
+    InitDone,
+    Apply(Value),
+    Delete(Value),
+}
+
+type EvStream = BoxStream<'static, Result<Ev, watcher::Error>>;
+
+fn event_stream(client: &Client, key: &WatchKey, streaming: bool) -> EvStream {
+    let ar = api_resource(&key.gvr);
+    let mut wc = watcher::Config::default();
+    if streaming {
+        wc = wc.streaming_lists();
+    }
+    let api_version = key.gvr.api_version();
+    let fix = move |mut v: Value| {
+        // List items come without `apiVersion`; add it so consumers can rely on it.
+        if let Some(o) = v.as_object_mut() {
+            o.entry("apiVersion")
+                .or_insert_with(|| Value::String(api_version.clone()));
+        }
+        v
+    };
+    macro_rules! build {
+        ($ty:ty) => {{
+            let api: Api<$ty> = match &key.scope {
+                ScopeKey::All => Api::all_with(client.clone(), &ar),
+                ScopeKey::Namespace(ns) => Api::namespaced_with(client.clone(), ns, &ar),
+            };
+            watcher(api, wc)
+                .default_backoff()
+                .map(move |r| {
+                    r.map(|ev| match ev {
+                        watcher::Event::Init => Ev::Init,
+                        watcher::Event::InitApply(o) => Ev::InitApply(fix(to_value(&o))),
+                        watcher::Event::InitDone => Ev::InitDone,
+                        watcher::Event::Apply(o) => Ev::Apply(fix(to_value(&o))),
+                        watcher::Event::Delete(o) => Ev::Delete(fix(to_value(&o))),
+                    })
+                })
+                .boxed()
+        }};
+    }
+    if key.metadata {
+        build!(PartialObjectMeta<DynamicObject>)
+    } else {
+        build!(DynamicObject)
+    }
+}
+
+#[allow(clippy::match_same_arms)]
+fn is_forbidden(e: &watcher::Error) -> bool {
+    let code = match e {
+        watcher::Error::InitialListFailed(kube::Error::Api(s))
+        | watcher::Error::WatchStartFailed(kube::Error::Api(s))
+        | watcher::Error::WatchFailed(kube::Error::Api(s)) => s.code,
+        watcher::Error::WatchError(s) => s.code, // same value, different box type
+        _ => return false,
+    };
+    code == 403
+}
+
+async fn pump(weak: Weak<Inner>, mut stream: EvStream, key: WatchKey) {
+    while let Some(item) = stream.next().await {
+        let Some(inner) = weak.upgrade() else { return };
+        let keep_going = match item {
+            Ok(ev) => on_event(&inner, &key, ev),
+            Err(e) if is_forbidden(&e) => {
+                tracing::warn!(gvr = %key.gvr, error = %e, "forbidden");
+                on_forbidden(&inner, &key, &e.to_string());
+                false
+            }
+            Err(e) => {
+                tracing::warn!(gvr = %key.gvr, error = %e, "watch error");
+                on_error(&inner, &key)
+            }
+        };
+        if !keep_going {
+            return;
+        }
+    }
+}
+
+fn on_error(inner: &Arc<Inner>, key: &WatchKey) -> bool {
+    let mut st = inner.lock();
+    let Some(w) = st.watches.get_mut(key) else {
+        return false;
+    };
+    w.failures += 1;
+    let attempt = w.failures;
+    w.set_conn(ConnState::Reconnecting { attempt });
+    true
+}
+
+/// Apply a watcher event to the store and fan it out. Returns `false` when the
+/// watch no longer exists (the pump should stop).
+fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
+    let mut st = inner.lock();
+    let Some(w) = st.watches.get_mut(key) else {
+        return false;
+    };
+    match ev {
+        Ev::Init => w.pending = Some(HashMap::new()),
+        Ev::InitApply(obj) => {
+            if let Some(id) = identity(&obj) {
+                w.pending
+                    .get_or_insert_with(HashMap::new)
+                    .insert(id, Arc::new(obj));
+            }
+        }
+        Ev::InitDone => {
+            w.store = w.pending.take().unwrap_or_default();
+            w.synced = true;
+            w.failures = 0;
+            w.set_conn(ConnState::Live);
+            w.broadcast(&WatchEvent::Init, None);
+            let objs: Vec<Arc<Value>> = w.store.values().cloned().collect();
+            for o in objs {
+                w.broadcast(&WatchEvent::InitApply(Value::clone(&o)), Some(&o));
+            }
+            w.broadcast(&WatchEvent::InitDone, None);
+        }
+        Ev::Apply(obj) => {
+            w.failures = 0;
+            w.set_conn(ConnState::Live);
+            if let Some(id) = identity(&obj) {
+                w.store.insert(id, Arc::new(obj.clone()));
+            }
+            w.broadcast(&WatchEvent::Apply(obj.clone()), Some(&obj));
+        }
+        Ev::Delete(obj) => {
+            if let Some(id) = identity(&obj) {
+                w.store.remove(&id);
+            }
+            w.broadcast(&WatchEvent::Delete(obj.clone()), Some(&obj));
+        }
+    }
+    if w.subscribers.is_empty() && w.idle.is_none() {
+        // All subscribers vanished without unsubscribing (closed channels).
+        let grace = inner.cfg.grace_period;
+        schedule_idle_stop(inner, w, key.clone(), grace);
+    }
+    true
+}
+
+/// A `403` ended a watch. A cluster-wide watch hands its namespaced subscribers
+/// to per-namespace watches; everyone else is told the watch failed.
+fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
+    let mut st = inner.lock();
+    let Some(mut w) = st.watches.remove(key) else {
+        return;
+    };
+    // The current task is `w.pump`; just forget it. Abort only the idle timer.
+    w.pump = None;
+    w.abort_tasks();
+    let failed = ConnState::Failed(format!("forbidden: {message}"));
+    if key.scope == ScopeKey::All {
+        st.forbidden.insert(key.gvr.clone());
+    }
+    for (id, sub) in w.subscribers {
+        st.index.remove(&id);
+        match (&key.scope, sub.ns.clone()) {
+            (ScopeKey::All, Some(ns)) => {
+                let nk = WatchKey {
+                    gvr: key.gvr.clone(),
+                    scope: ScopeKey::Namespace(ns),
+                    metadata: key.metadata,
+                };
+                let moved = Subscriber {
+                    tx: sub.tx,
+                    ns: None,
+                };
+                attach(inner, &mut st, nk, id, moved);
+            }
+            _ => {
+                sub.send(WatchEvent::Status(failed.clone()));
+            }
+        }
+    }
+}
+
+// Keep `Gvr`-keyed helpers visible to the discovery module.
+impl ReflectorManager {
+    /// `true` if cluster-wide listing of `gvr` was found to be forbidden.
+    pub fn is_cluster_wide_forbidden(&self, gvr: &Gvr) -> bool {
+        self.inner.lock().forbidden.contains(gvr)
+    }
+
+    /// Forget which kinds were forbidden (call after RBAC changes or a context switch).
+    pub fn reset_forbidden(&self) {
+        self.inner.lock().forbidden.clear();
+    }
+}

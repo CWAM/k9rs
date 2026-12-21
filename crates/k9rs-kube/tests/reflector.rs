@@ -1,0 +1,229 @@
+//! Offline tests of the shared watch manager against the fake API server.
+#![allow(clippy::pedantic)]
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{is_init_done, names, pod, recv_until};
+use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
+use k9rs_kube::{ReflectorConfig, ReflectorManager};
+use k9rs_testkit::fake_api::{FakeServer, Reply, bookmark, mock_client, watch_event};
+use serde_json::json;
+
+fn manager(grace_ms: u64) -> (ReflectorManager, k9rs_testkit::fake_api::Handle) {
+    let (client, handle) = mock_client();
+    let cfg = ReflectorConfig {
+        grace_period: Duration::from_millis(grace_ms),
+        ..ReflectorConfig::default()
+    };
+    (ReflectorManager::new(client, cfg), handle)
+}
+
+#[tokio::test]
+async fn shares_one_watch_and_serves_snapshot_without_relisting() {
+    let (mgr, handle) = manager(30_000);
+    let watches = Arc::new(Mutex::new(0));
+    let w = Arc::clone(&watches);
+    let server = FakeServer::spawn(handle, move |req| {
+        assert_eq!(req.path, "/api/v1/pods");
+        if !req.is_watch() {
+            return Reply::list(vec![pod("a", "p1", "5"), pod("a", "p2", "6")], "10");
+        }
+        let mut n = w.lock().unwrap();
+        *n += 1;
+        if *n == 1 {
+            Reply::Watch(vec![
+                watch_event("ADDED", pod("a", "p3", "11")),
+                watch_event("MODIFIED", pod("a", "p1", "12")),
+                bookmark("13"),
+                watch_event("DELETED", pod("a", "p2", "14")),
+            ])
+        } else {
+            Reply::Hang
+        }
+    });
+
+    let mut s1 = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let seen = recv_until(&mut s1.rx, |e| matches!(e, WatchEvent::Delete(_))).await;
+    assert!(seen.contains(&WatchEvent::Status(ConnState::Live)));
+    let init: Vec<_> = seen
+        .iter()
+        .take_while(|e| !is_init_done(e))
+        .cloned()
+        .collect();
+    assert_eq!(names(&init), ["p1", "p2"]);
+    assert!(
+        matches!(seen.iter().find(|e| matches!(e, WatchEvent::Apply(_))), Some(WatchEvent::Apply(o)) if o["metadata"]["name"] == "p3")
+    );
+
+    // A second subscriber gets the current store (p1, p3) as its snapshot.
+    let mut s2 = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let snap = recv_until(&mut s2.rx, is_init_done).await;
+    assert_eq!(names(&snap), ["p1", "p3"]);
+    assert_eq!(server.count_lists("/api/v1/pods"), 1, "no second list call");
+    assert_eq!(mgr.watch_count(), 1);
+    assert_eq!(mgr.subscriber_count(), 2);
+    assert_eq!(
+        mgr.snapshot(&Gvr::pods(), &Scope::AllNamespaces)
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn namespace_subscriber_filters_cluster_wide_watch() {
+    let (mgr, handle) = manager(30_000);
+    let server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Hang
+        } else {
+            Reply::list(vec![pod("one", "a", "1"), pod("two", "b", "2")], "3")
+        }
+    });
+    let mut ns = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("one".into()));
+    let seen = recv_until(&mut ns.rx, is_init_done).await;
+    assert_eq!(names(&seen), ["a"]);
+    // A different namespace reuses the same cluster-wide watch.
+    let mut other = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("two".into()));
+    let seen = recv_until(&mut other.rx, is_init_done).await;
+    assert_eq!(names(&seen), ["b"]);
+    assert_eq!(mgr.watch_count(), 1);
+    assert_eq!(server.count_lists("/api/v1/pods"), 1);
+}
+
+#[tokio::test]
+async fn gone_triggers_relist() {
+    let (mgr, handle) = manager(30_000);
+    let state = Arc::new(Mutex::new((0, 0))); // (lists, watches)
+    let st = Arc::clone(&state);
+    let server = FakeServer::spawn(handle, move |req| {
+        let mut s = st.lock().unwrap();
+        if !req.is_watch() {
+            s.0 += 1;
+            let items = if s.0 == 1 {
+                vec![pod("d", "old", "1")]
+            } else {
+                vec![pod("d", "new", "20")]
+            };
+            return Reply::list(items, &format!("{}", s.0 * 10));
+        }
+        s.1 += 1;
+        if s.1 == 1 {
+            Reply::Watch(vec![
+                json!({"type":"ERROR","object":{"kind":"Status","apiVersion":"v1",
+                "status":"Failure","reason":"Expired","message":"too old resource version","code":410}}),
+            ])
+        } else {
+            Reply::Hang
+        }
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let first = recv_until(&mut sub.rx, is_init_done).await;
+    assert_eq!(names(&first), ["old"]);
+    let second = recv_until(&mut sub.rx, is_init_done).await;
+    assert_eq!(names(&second), ["new"], "relist replaces the rows");
+    assert!(second.contains(&WatchEvent::Init));
+    assert_eq!(server.count_lists("/api/v1/pods"), 2);
+}
+
+#[tokio::test]
+async fn forbidden_cluster_wide_falls_back_to_namespace() {
+    let (mgr, handle) = manager(30_000);
+    let server = FakeServer::spawn(handle, |req| match (req.path.as_str(), req.is_watch()) {
+        ("/api/v1/pods", _) => Reply::forbidden(),
+        ("/api/v1/namespaces/team/pods", false) => Reply::list(vec![pod("team", "mine", "4")], "5"),
+        ("/api/v1/namespaces/team/pods", true) => Reply::Hang,
+        other => panic!("unexpected {other:?}"),
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("team".into()));
+    let seen = recv_until(&mut sub.rx, is_init_done).await;
+    assert_eq!(names(&seen), ["mine"]);
+    assert!(mgr.is_cluster_wide_forbidden(&Gvr::pods()));
+    assert_eq!(server.count_lists("/api/v1/pods"), 1);
+    // The next namespaced subscriber goes straight to a namespaced watch.
+    let _other = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("team".into()));
+    assert_eq!(mgr.watch_count(), 1);
+    assert_eq!(server.count_lists("/api/v1/pods"), 1);
+
+    // Someone who needs all namespaces is told it failed.
+    let mut all = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let seen = recv_until(&mut all.rx, |e| {
+        matches!(e, WatchEvent::Status(ConnState::Failed(_)))
+    })
+    .await;
+    assert!(!seen.is_empty());
+}
+
+#[tokio::test]
+async fn watch_stays_warm_for_grace_period_then_stops() {
+    let (mgr, handle) = manager(150);
+    let server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Hang
+        } else {
+            Reply::list(vec![pod("a", "x", "1")], "2")
+        }
+    });
+    let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    recv_until(&mut s.rx, is_init_done).await;
+    drop(s);
+    assert_eq!(mgr.watch_count(), 1, "kept warm");
+    // Re-subscribing within the grace period is instant and does not re-list.
+    let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let snap = recv_until(&mut s.rx, is_init_done).await;
+    assert_eq!(names(&snap), ["x"]);
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(mgr.watch_count(), 0, "stopped after grace");
+    assert_eq!(server.count_lists("/api/v1/pods"), 1);
+    // A new subscription starts a fresh watch.
+    let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    recv_until(&mut s.rx, is_init_done).await;
+    assert_eq!(server.count_lists("/api/v1/pods"), 2);
+}
+
+#[tokio::test]
+async fn metadata_mode_requests_partial_objects() {
+    let (mgr, handle) = manager(30_000);
+    let server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Hang
+        } else {
+            Reply::list(
+                vec![json!({"metadata":{"name":"s1","namespace":"a","resourceVersion":"1"}})],
+                "2",
+            )
+        }
+    });
+    let mut sub = mgr.subscribe_metadata(&Gvr::secrets(), &Scope::AllNamespaces);
+    let seen = recv_until(&mut sub.rx, is_init_done).await;
+    assert_eq!(names(&seen), ["s1"]);
+    let list = &server.requests()[0];
+    assert!(
+        list.accept
+            .as_deref()
+            .unwrap_or_default()
+            .contains("PartialObjectMetadata"),
+        "accept: {:?}",
+        list.accept
+    );
+    // Full and metadata watches are separate.
+    let _full = mgr.subscribe(&Gvr::secrets(), &Scope::AllNamespaces);
+    assert_eq!(mgr.watch_count(), 2);
+}
+
+#[tokio::test]
+async fn api_errors_report_reconnecting() {
+    let (mgr, handle) = manager(30_000);
+    let _server = FakeServer::spawn(handle, |_| Reply::status(500, "InternalError", "boom"));
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    recv_until(&mut sub.rx, |e| {
+        matches!(
+            e,
+            WatchEvent::Status(ConnState::Reconnecting { attempt: 1 })
+        )
+    })
+    .await;
+}
