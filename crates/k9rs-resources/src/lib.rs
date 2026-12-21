@@ -25,11 +25,13 @@
 
 pub mod actions;
 pub mod descriptor;
+pub mod diff;
 pub mod funcs;
 pub mod jsonpath;
 pub mod metrics;
 pub mod registry;
 pub mod table;
+pub mod tree;
 
 pub use actions::{ActionDef, ActionState, Confirm, DisabledReason, available_actions};
 pub use descriptor::{
@@ -40,3 +42,4 @@ pub use funcs::{HealthReport, cell_fn_names};
 pub use metrics::{MetricsSample, MetricsSet};
 pub use registry::{Registry, UserColumns};
 pub use table::{ServerColumn, ServerRow, ServerTable};
+pub use tree::{EdgeKind, OwnerGraph, TreeNode};
