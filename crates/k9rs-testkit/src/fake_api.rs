@@ -73,6 +73,9 @@ pub enum Reply {
     /// A watch response: one JSON event per line (`{"type":"ADDED","object":{..}}`),
     /// then the stream ends, as when the server closes the connection.
     Watch(Vec<serde_json::Value>),
+    /// A plain-text body (e.g. pod logs, one line per `\n`) with a status code;
+    /// the stream ends after the body, as when the server closes the connection.
+    Text(u16, String),
     /// Never answer (a quiet, open watch connection). The request stays pending
     /// until the server is dropped.
     Hang,
@@ -91,6 +94,11 @@ impl Reply {
             serde_json::json!({"kind":"Status","apiVersion":"v1","metadata":{},
                 "status":"Failure","message":message,"reason":reason,"code":code}),
         )
+    }
+
+    /// `200 OK` with a plain-text body (see [`Reply::Text`]).
+    pub fn text(body: impl Into<String>) -> Self {
+        Self::Text(200, body.into())
     }
 
     /// `404 Not Found`.
@@ -177,6 +185,7 @@ impl FakeServer {
                         }
                         (200, out.into_bytes())
                     }
+                    Reply::Text(code, text) => (code, text.into_bytes()),
                     Reply::Hang => {
                         parked.push(send);
                         continue;
