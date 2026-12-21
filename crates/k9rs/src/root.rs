@@ -8,7 +8,15 @@
 //! the clipboard, not the cluster; on nodes `c` is *cordon* instead); everything
 //! else (delete, scale, plugins, ...) becomes [`CtlMsg::Key`] carrying the
 //! table's [`Selection`], so the controller can look it up in the action table.
-//! While a dialog is open it owns every key and paste.
+//! Keys of `override: true` plugins ([`UiCmd::Overrides`]) skip the built-in
+//! meaning and go to the controller too.
+//!
+//! `c` mirrors k9s: it copies everywhere except on the nodes table, where it is
+//! *cordon*. In `--readonly` mode k9s does not bind cordon, so there `c` copies
+//! on nodes as well.
+//!
+//! While a dialog is open it owns every key and paste. While an action is being
+//! prepared ([`UiCmd::Busy`]) keys are dropped; Esc cancels the action.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -16,12 +24,15 @@ use std::sync::Arc;
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
+use k9rs_tui::keymap::normalize;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
     Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, Selection, Shell, TableView, Theme,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::Span;
+use ratatui::widgets::{Clear, Paragraph};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::actions;
@@ -49,6 +60,8 @@ struct ViewMeta {
     title: String,
     /// Text of a detail view (what `c` copies).
     text: Option<String>,
+    /// Keys taken over by `override: true` plugins.
+    overrides: Vec<Key>,
 }
 
 impl ViewMeta {
@@ -59,6 +72,7 @@ impl ViewMeta {
             hints: Vec::new(),
             title: String::new(),
             text: None,
+            overrides: Vec::new(),
         }
     }
 }
@@ -79,6 +93,9 @@ pub struct Root {
     clipboard: Option<Box<dyn Clipboard>>,
     /// Open dialogs; the front one is shown and owns the keyboard.
     modals: VecDeque<(u64, Box<dyn Dialog>)>,
+    /// An action is being prepared; keys are dropped.
+    busy: bool,
+    read_only: bool,
 }
 
 impl Root {
@@ -112,6 +129,8 @@ impl Root {
             title: None,
             clipboard: None,
             modals: VecDeque::new(),
+            busy: false,
+            read_only: false,
         }
     }
 
@@ -127,6 +146,13 @@ impl Root {
     #[must_use]
     pub fn with_terminal_title(mut self, title: TerminalTitle) -> Self {
         self.title = Some(title);
+        self
+    }
+
+    /// `--readonly`: there is no cordon, so `c` copies on nodes too.
+    #[must_use]
+    pub fn with_read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
         self
     }
 
@@ -198,6 +224,11 @@ impl Root {
         }
     }
 
+    fn set_theme(&mut self, theme: Theme) {
+        self.shell.set_theme(theme.clone());
+        self.theme = theme;
+    }
+
     fn drain_ui(&mut self) {
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
@@ -242,7 +273,27 @@ impl Root {
                 UiCmd::PushTree(tree) => {
                     self.push(ViewMeta::new(Kind::Tree), Box::new(tree));
                 }
-                UiCmd::ResetAll => self.fresh = true,
+                UiCmd::ResetAll => {
+                    self.fresh = true;
+                    self.busy = false;
+                }
+                UiCmd::PopView => {
+                    if self.shell.pop() {
+                        self.views.pop();
+                        self.sync_hints();
+                    }
+                }
+                UiCmd::Theme(theme) => self.set_theme(*theme),
+                UiCmd::Busy(busy) => self.busy = busy,
+                UiCmd::Overrides { view, keys } => {
+                    if let Some(m) = self
+                        .views
+                        .iter_mut()
+                        .find(|m| m.gvr.as_ref() == Some(&view))
+                    {
+                        m.overrides = keys;
+                    }
+                }
                 UiCmd::Header(h) => {
                     if let Some(t) = &mut self.title {
                         t.set(&h.context, &h.namespace);
@@ -253,6 +304,7 @@ impl Root {
                 UiCmd::Completions(w) => self.shell.prompt_mut().set_completions(w),
                 UiCmd::Dialog { token, mut dialog } => {
                     dialog.set_theme(&self.theme);
+                    self.busy = false;
                     self.modals.push_back((token, dialog));
                 }
                 UiCmd::Hints { view, hints } => {
@@ -320,14 +372,18 @@ impl Root {
             return Vec::new();
         }
         let selection = self.shell.selection().unwrap_or_default();
-        let plain = !k.ctrl && !k.alt;
+        let overridden = self
+            .views
+            .last()
+            .is_some_and(|v| v.overrides.contains(&normalize(k)));
+        let plain = !k.ctrl && !k.alt && !overridden;
         let intent = match k.code {
             KeyCode::Char('y') if plain => Some(Intent::Yaml),
             KeyCode::Char('d') if plain => Some(Intent::Describe),
             KeyCode::Char('l') if plain => Some(Intent::Logs),
             KeyCode::Char('p') if plain => Some(Intent::PreviousLogs),
             KeyCode::Char('x') if plain => Some(Intent::Decode),
-            KeyCode::Char('c') if plain && !self.on_nodes() => return self.copy_name(&selection),
+            KeyCode::Char('c') if plain && !self.cordons() => return self.copy_name(&selection),
             _ => None,
         };
         let msg = match (intent, &selection.key) {
@@ -342,10 +398,10 @@ impl Root {
         Vec::new()
     }
 
-    /// Is the top view the nodes table? There `c` is the *cordon* action.
-    fn on_nodes(&self) -> bool {
+    /// Does `c` mean *cordon* (not copy) in the top view?
+    fn cordons(&self) -> bool {
         let gvr = self.views.last().and_then(|v| v.gvr.as_ref());
-        gvr.is_some_and(|g| g.resource == "nodes")
+        !self.read_only && gvr.is_some_and(|g| g.resource == "nodes")
     }
 
     fn copy_name(&mut self, selection: &Selection) -> Vec<Action> {
@@ -373,6 +429,14 @@ impl Root {
     fn on_key(&mut self, k: Key) -> Vec<Action> {
         if self.has_dialog() {
             return self.dialog_key(k);
+        }
+        if self.busy && !(k.ctrl && k.code == KeyCode::Char('c')) {
+            if k.code != KeyCode::Esc {
+                return Vec::new();
+            }
+            self.busy = false;
+            let _ = self.ctl.send(CtlMsg::CancelAction);
+            return vec![Action::Render];
         }
         let plain = !k.ctrl && !k.alt;
         if self.shell.prompt().is_active() || !plain {
@@ -456,6 +520,12 @@ impl Component for Root {
         self.shell.draw(frame, area);
         if let Some((_, dialog)) = self.modals.front_mut() {
             dialog.draw(frame, area);
+        } else if self.busy && area.height >= 2 {
+            // Over the status line, just above the footer.
+            let line = Rect::new(area.x, area.bottom() - 2, area.width, 1);
+            frame.render_widget(Clear, line);
+            let hint = Span::styled("working… (esc cancels)", self.theme.flash_info);
+            frame.render_widget(Paragraph::new(hint).style(self.theme.body), line);
         }
     }
 
@@ -464,11 +534,14 @@ impl Component for Root {
             dialog.handle_paste(text);
             return vec![Action::Render];
         }
+        if self.busy {
+            return Vec::new();
+        }
         self.shell.handle_paste(text)
     }
 
     fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
-        if self.has_dialog() {
+        if self.has_dialog() || self.busy {
             return Vec::new();
         }
         self.shell.handle_mouse(event)
@@ -621,6 +694,38 @@ mod tests {
         root.handle_action(&key('c'));
         assert!(copies.0.lock().unwrap().is_empty());
         assert!(matches!(ctl_msgs(&mut rx).as_slice(), [CtlMsg::Key { .. }]));
+    }
+
+    #[test]
+    fn c_on_nodes_copies_in_read_only_mode_like_k9s() {
+        let (ctl_tx, mut rx) = unbounded_channel();
+        let (ui_tx, ui_rx) = unbounded_channel();
+        let copies = Copies::default();
+        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false)
+            .with_read_only(true)
+            .with_clipboard(Box::new(copies.clone()));
+        let gvr = Gvr::new("k9rs.view", "1", "nodes");
+        ui_tx
+            .send(UiCmd::PushTable {
+                gvr: gvr.clone(),
+                title: "nodes".into(),
+            })
+            .unwrap();
+        root.handle_action(&Action::Render);
+        root.handle_action(&Action::SetColumns(
+            gvr.clone(),
+            vec![ColumnSpec::text("NAME")],
+        ));
+        let row = Row {
+            key: ObjectKey::new(gvr.clone(), None, "n1"),
+            cells: vec![CellValue::Text("n1".into())],
+            health: Health::Ok,
+            labels: BTreeMap::new(),
+        };
+        root.handle_action(&Action::TableDelta(gvr, Delta::Reset(vec![row])));
+        root.handle_action(&key('c'));
+        assert_eq!(*copies.0.lock().unwrap(), ["n1"]);
+        assert!(ctl_msgs(&mut rx).is_empty());
     }
 
     #[test]

@@ -255,6 +255,10 @@ pub async fn run_plugin(ctx: &ViewCtx, rt: &Runtime, io: &Io, name: &str, sel: &
         resource_name: ctx.gvr.resource.clone(),
     });
     vars.insert_inputs(&validated);
+    if let Some((namespace, pod)) = &ctx.pod {
+        vars.set("NAMESPACE", namespace);
+        vars.set("POD", pod);
+    }
     let Some(spec) = rt.plugins.command(name, &vars) else {
         return;
     };
@@ -286,7 +290,8 @@ pub async fn run_plugin(ctx: &ViewCtx, rt: &Runtime, io: &Io, name: &str, sel: &
         }
     }
 
-    // 5. Run.
+    // 5. Run. A long run must not hold the keyboard.
+    io.idle();
     execute(rt, io, name, spec).await;
 }
 

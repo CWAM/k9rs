@@ -18,6 +18,9 @@ use crate::prompt::{Prompt, PromptMode};
 use crate::theme::Theme;
 use crate::view_stack::ViewStack;
 
+/// How the flash line of a filter that does not parse starts.
+const FILTER_ERROR: &str = "filter:";
+
 /// The whole screen. The application pushes views with [`Shell::push`] and feeds
 /// it actions; it returns `Command` actions (from the prompt) as follow-ups.
 ///
@@ -74,15 +77,22 @@ impl Shell {
         self.stack = ViewStack::new();
     }
 
+    /// Replace the theme of the chrome. Views keep the theme they were built with.
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+
     /// Push a view on top of the stack (a fresh view clears the filter state).
     pub fn push(&mut self, view: Box<dyn Component>) {
         self.filter_active = false;
+        self.flash.clear_prefix(FILTER_ERROR);
         self.stack.push(view);
     }
 
     /// Pop the top view (never the last one).
     pub fn pop(&mut self) -> bool {
         self.filter_active = false;
+        self.flash.clear_prefix(FILTER_ERROR);
         self.stack.pop().is_some()
     }
 
@@ -126,6 +136,7 @@ impl Shell {
                 ids::BACK if key.code == KeyCode::Esc => {
                     if self.filter_active {
                         self.filter_active = false;
+                        self.flash.clear_prefix(FILTER_ERROR);
                         return self
                             .stack
                             .handle_action(&Action::SetFilter(String::new()))
@@ -149,7 +160,16 @@ impl Shell {
             match a {
                 Action::SetFilter(ref text) => {
                     self.filter_active = !text.is_empty();
-                    result.extend(self.stack.handle_action(&a));
+                    // The view repeats the error if the new text is still bad.
+                    // Flash it right here: a queued `Action::Error` could land
+                    // after a later, valid keystroke and stay on screen.
+                    self.flash.clear_prefix(FILTER_ERROR);
+                    for r in self.stack.handle_action(&a) {
+                        match r {
+                            Action::Error(e) => self.flash.set(FlashLevel::Error, e),
+                            other => result.push(other),
+                        }
+                    }
                 }
                 other => result.push(other),
             }
@@ -354,6 +374,24 @@ mod tests {
         assert_eq!(s.depth(), 1); // second Esc pops
         s.handle_action(&Action::Key(Key::new(KeyCode::Esc)));
         assert_eq!(s.depth(), 1);
+    }
+
+    #[test]
+    fn filter_error_is_cleared_once_the_filter_parses() {
+        let mut s = shell();
+        s.handle_action(&key('/'));
+        for c in "-l".chars() {
+            s.handle_action(&key(c));
+        }
+        assert!(
+            s.flash()
+                .message()
+                .is_some_and(|(_, m)| m.starts_with("filter:"))
+        );
+        for c in " app=web".chars() {
+            s.handle_action(&key(c));
+        }
+        assert_eq!(s.flash().message(), None);
     }
 
     #[test]

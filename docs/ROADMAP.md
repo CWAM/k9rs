@@ -251,7 +251,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] **Security:** read Trivy Operator and Kubescape report CRDs, plus an optional `grype` or `trivy` subprocess scan ([ADR-0007](adr/0007-optional-heavy-features.md)). Show policy, Gateway API and admission-policy views (Lens 2026.5).
 - [ ] **Event retention:** a local SQLite store keeps events past the cluster's roughly 1 h default (Radar).
 - [ ] **Plugins tier 1:** JSON-RPC over stdio for column providers, custom views and hooks ([ADR-0006](adr/0006-plugin-tiers.md)).
-- [ ] **`k9rs-mcp`:** a separate MCP server binary that reuses `k9rs-kube`. Read-only by default, with the same RBAC checks (Lens and Radar ship one).
+- [x] **`k9rs-mcp`:** a separate MCP server binary that reuses `k9rs-kube`. Read-only by default, with the same RBAC checks (Lens and Radar ship one). Done: stdio tools, see [its README](../crates/k9rs-mcp/README.md). Still open: MCP resources, HTTP transport.
 - [ ] **Optional AI assistant panel:** bring your own OpenAI-compatible or local endpoint. Opt-in, and every action needs confirmation.
 - [ ] Discover clusters through the `aws`, `az` and `gcloud` CLIs. Auto-update check (#657).
 

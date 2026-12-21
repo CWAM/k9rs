@@ -37,6 +37,9 @@ pub struct HeaderInfo {
     pub namespace: String,
     /// RBAC badge.
     pub rbac: Rbac,
+    /// Favourite namespaces, reachable with the keys `1`..`9` (`0` is all
+    /// namespaces). Empty: no namespace keys are shown.
+    pub favorites: Vec<String>,
 }
 
 /// Layout switches of the chrome (`--headless`, `--logoless`).
@@ -156,6 +159,15 @@ impl Header {
         l2.push(Span::raw("  "));
         let (label, cstyle) = self.conn_label(theme);
         l2.push(Span::styled(label, cstyle));
+        if !self.info.favorites.is_empty() {
+            l2.push(Span::raw("  "));
+            let names =
+                std::iter::once("all").chain(self.info.favorites.iter().map(String::as_str));
+            for (i, ns) in names.enumerate().take(10) {
+                l2.push(Span::styled(format!("<{i}>"), theme.key));
+                l2.push(Span::styled(format!(" {ns} "), theme.key_desc));
+            }
+        }
         frame.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
         if self.logo && area.width >= LOGO_MIN_WIDTH && area.height >= 2 {
             let w = u16::try_from(LOGO[0].chars().count()).unwrap_or(15);
@@ -254,6 +266,17 @@ impl Flash {
         }
     }
 
+    /// Drop the current message if it starts with `prefix`.
+    pub fn clear_prefix(&mut self, prefix: &str) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(_, t, _)| t.starts_with(prefix))
+        {
+            self.current = None;
+        }
+    }
+
     /// The current message.
     pub fn message(&self) -> Option<(FlashLevel, &str)> {
         self.current.as_ref().map(|(l, t, _)| (*l, t.as_str()))
@@ -284,6 +307,7 @@ mod tests {
             k8s_version: "v1.31.2".into(),
             namespace: "default".into(),
             rbac: Rbac::Allowed,
+            favorites: Vec::new(),
         };
         h
     }

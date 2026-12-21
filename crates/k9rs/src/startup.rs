@@ -10,6 +10,7 @@ use k9rs_config::state::StateFile;
 use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
 use k9rs_core::Gvr;
 use k9rs_kube::Kubeconfigs;
+use k9rs_plugin::PluginWarning;
 use k9rs_resources::{Registry, UserColumns};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::{App, ColorMode, terminal};
@@ -22,8 +23,8 @@ use crate::controller::{AppController, AppState, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
 use crate::root::Root;
-use crate::terminal_title::TerminalTitle;
-use crate::theme_setup;
+use crate::terminal_title::{Retitle, TerminalTitle};
+use crate::theme_setup::ThemeSource;
 
 /// Discover and plan an import from the real environment.
 pub fn plan(env: &Env) -> ImportPlan {
@@ -120,8 +121,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
     let (plugin_set, plugin_warnings) =
         k9rs_plugin::PluginSet::from_config(&files.plugins, &builtin);
+    let mut conflicts = Vec::new();
     for w in plugin_warnings {
         tracing::warn!("plugin: {w:?}");
+        if let PluginWarning::BuiltinConflict { plugin, key } = w {
+            conflicts.push(format!("{plugin} ({key})"));
+        }
     }
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
@@ -161,22 +166,20 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.metrics_interval =
         std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1)));
 
-    let theme = {
-        let context = cli
-            .context
-            .clone()
-            .or_else(|| ccfg.kubeconfigs.current_context().map(str::to_owned));
-        let per_context = config_dir.as_deref().zip(context).and_then(|(dir, ctx)| {
-            let cluster = ccfg.kubeconfigs.context(&ctx)?.cluster;
-            theme_setup::context_skin(dir, &cluster, &ctx)
-        });
-        theme_setup::load_theme(
-            config_dir.as_deref(),
-            &config.ui.skin,
-            per_context.as_deref(),
-            ColorMode::detect(),
-        )
+    let themes = ThemeSource {
+        config_dir: config_dir.clone(),
+        config_skin: config.ui.skin.clone(),
+        mode: ColorMode::detect(),
     };
+    let context = cli
+        .context
+        .clone()
+        .or_else(|| ccfg.kubeconfigs.current_context().map(str::to_owned))
+        .unwrap_or_default();
+    let cluster = ccfg.kubeconfigs.context(&context).map(|c| c.cluster);
+    let theme = themes.for_context(cluster.as_deref().unwrap_or_default(), &context);
+    ccfg.themes = Some(themes);
+    ccfg.config_dir.clone_from(&config_dir);
     ccfg.logger = config.logger.clone();
     ccfg.theme = theme.theme.clone();
 
@@ -185,24 +188,39 @@ pub async fn run(cli: Cli) -> Result<()> {
     assert!(!cli.debug_panic, "--debug-panic: simulated crash");
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel();
     let (ctl_tx, ctl_rx) = tokio::sync::mpsc::unbounded_channel();
-    let stdout = || Box::new(std::io::stdout());
+    let stdout = || Box::new(std::io::stdout()) as Box<dyn std::io::Write>;
+    let title = TerminalTitle::new(Box::new(std::io::stdout()));
+    let current_title = title.current();
     let root = Root::new(ctl_tx.clone(), ui_rx, theme.theme, mouse)
         .with_chrome(ChromeOptions {
             headless: config.ui.headless,
             logoless: config.ui.logoless,
         })
-        .with_terminal_title(TerminalTitle::new(stdout()))
-        .with_clipboard(Box::new(SystemClipboard::from_env(stdout())));
+        .with_terminal_title(title)
+        .with_read_only(config.read_only)
+        .with_clipboard(Box::new(SystemClipboard::from_env(Box::new(
+            std::io::stdout(),
+        ))));
     let mut app = App::new(Box::new(root)).with_mouse(mouse);
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
     }
     let mut controller = AppController::new(ccfg, ui_tx, app.action_sender());
     controller.set_runtime(Runtime {
-        suspend: std::sync::Arc::new(TuiSuspend(app.suspender())),
+        suspend: std::sync::Arc::new(Retitle::new(
+            TuiSuspend(app.suspender()),
+            current_title,
+            stdout,
+        )),
         plugins: std::sync::Arc::new(plugin_set),
         ..Runtime::default()
     });
+    if !conflicts.is_empty() {
+        let _ = app.action_sender().send(k9rs_core::Action::Error(format!(
+            "plugin key is built in (set override: true): {}",
+            conflicts.join(", ")
+        )));
+    }
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
     let result = app.run(&mut tui).await;

@@ -19,6 +19,7 @@ k9rs-config = { path = "crates/k9rs-config", version = "0.0.1" }
 k9rs-resources = { path = "crates/k9rs-resources", version = "0.0.1" }
 k9rs-helm = { path = "crates/k9rs-helm", version = "0.0.1" }
 k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
+k9rs-mcp = { path = "crates/k9rs-mcp", version = "0.0.1" }
 k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
 k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
 k9rs-testkit = { path = "crates/k9rs-testkit", version = "0.0.1" }
@@ -41,6 +42,9 @@ form_urlencoded = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures = "0.3"
+
+# mcp
+rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
 
 # text / data
 base64 = "0.22"

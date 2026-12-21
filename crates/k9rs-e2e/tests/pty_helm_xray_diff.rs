@@ -23,6 +23,11 @@ fn helm_releases_history_values_and_diff() {
     s.term.expect("shop-chart-1.2.0");
     let screen = s.term.expect("broken-chart-1.1.0");
     assert!(screen.contains("failed"), "{screen}");
+    // Number keys switch namespaces here too: `0` is all of them.
+    assert!(screen.contains("helm(default)"), "{screen}");
+    s.term.send("0");
+    s.term.expect_gone("helm(default)");
+    s.term.expect("broken-chart-1.1.0");
     // Sorted by namespace and name: `broken`, then `shop`.
     s.term.send("j");
     s.term.send("\r");
@@ -40,7 +45,7 @@ fn helm_releases_history_values_and_diff() {
     s.term.expect("broken-chart");
     s.term.send("D");
     let screen = s.term.expect("vs :1");
-    assert!(screen.contains("+"), "{screen}");
+    assert!(screen.contains('+'), "{screen}");
     s.term.expect("replicaCount: 1");
     back(&mut s, "vs :1");
     s.term.send("m");

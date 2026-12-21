@@ -28,6 +28,7 @@ serde-saphyr.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+k9rs-fakeapi.workspace = true
 tokio-tungstenite.workspace = true
 k9rs-testkit.workspace = true
 tempfile.workspace = true

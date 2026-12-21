@@ -51,6 +51,8 @@ pub enum CtlMsg {
     LogWindow(crate::logs::Window),
     /// `x` in a secret's detail view: toggle decoded values.
     ToggleDecode,
+    /// Esc while an action was still being prepared: forget it.
+    CancelAction,
     /// A key the top table did not consume: the controller looks it up in the
     /// action table and the plugins of the view.
     Key {
@@ -111,6 +113,21 @@ pub enum UiCmd {
     ResetAll,
     /// Update the header.
     Header(k9rs_tui::chrome::HeaderInfo),
+    /// Drop the top view (never the only one: use [`UiCmd::ResetAll`] for that).
+    PopView,
+    /// Use this theme for the chrome and every view pushed from now on.
+    Theme(Box<k9rs_tui::Theme>),
+    /// Keys of the table view `view` that belong to `override: true` plugins,
+    /// so the root must not give them their built-in meaning.
+    Overrides {
+        /// The view's unique GVR.
+        view: Gvr,
+        /// The plugin shortcuts.
+        keys: Vec<Key>,
+    },
+    /// An action is being prepared (`true`) or is no longer (`false`). While it
+    /// is, keys are dropped so they cannot hit the table behind a coming dialog.
+    Busy(bool),
     /// Update only the RBAC badge.
     Rbac(Rbac),
     /// Prompt completion words.

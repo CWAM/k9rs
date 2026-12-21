@@ -741,3 +741,62 @@ fi"#
         h.settle("flash", |h| h.screen().contains("Edited")).await;
     }
 }
+
+// ------------------------------------------------------------------ rollback
+
+#[tokio::test]
+async fn deployment_rollback_is_cancelled_by_enter_on_the_default_focus() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("deploy", "web").await;
+    h.press(Key::ctrl('l'));
+    h.settle("rollback dialog", |h| h.root.has_dialog()).await;
+    assert!(h.screen().contains("Roll back"), "{}", h.screen());
+    h.press(enter());
+    assert!(!h.root.has_dialog());
+    h.pump().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    h.pump().await;
+    assert!(h.requests(Method::PATCH).is_empty());
+}
+
+// ----------------------------------------------------------------- busy keys
+
+#[tokio::test]
+async fn keys_typed_before_the_dialog_appears_do_not_reach_the_table() {
+    // The access review never answers, so the action stays "being prepared".
+    let hang: Handler = Box::new(|req| {
+        req.path
+            .ends_with("selfsubjectaccessreviews")
+            .then_some(Reply::Hang)
+    });
+    let mut h = harness(false, &[], hang).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the hint", |h| h.screen().contains("working…"))
+        .await;
+    // Would open the YAML of web-1, or move on and drill into a pod.
+    h.type_text("yj");
+    h.press(enter());
+    h.pump().await;
+    assert_eq!(h.root.depth(), 1, "{}", h.screen());
+    // Esc gives the keyboard back.
+    h.press(Key::new(KeyCode::Esc));
+    h.pump().await;
+    assert!(!h.screen().contains("working…"));
+    h.press(Key::new(KeyCode::Char('y')));
+    h.settle("yaml", |h| h.root.depth() == 2).await;
+}
+
+#[tokio::test]
+async fn an_action_that_ends_without_a_dialog_releases_the_keys() {
+    let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the denial", |h| {
+        h.screen().contains("you cannot delete pods")
+    })
+    .await;
+    assert!(!h.screen().contains("working…"));
+    h.press(Key::new(KeyCode::Char('y')));
+    h.settle("yaml", |h| h.root.depth() == 2).await;
+}

@@ -275,21 +275,27 @@ impl AppController {
         let Some(top) = self.views.last() else {
             return false;
         };
-        let row = sel.key.as_ref().map(ToString::to_string);
         if matches!(top.extra, Extra::Helm { .. }) {
-            let Some(row) = row else { return true };
-            match (key.ctrl, key.code) {
-                (false, KeyCode::Char('v')) => {
+            // Anything else (number keys: namespaces) stays with the table.
+            let bound = matches!(
+                (key.ctrl, key.code),
+                (false, KeyCode::Char('v' | 'm' | 'n' | 'D' | 'r')) | (true, KeyCode::Char('d'))
+            );
+            let Some(row) = sel.key.as_ref().map(ToString::to_string) else {
+                return bound;
+            };
+            match key.code {
+                _ if !bound => {}
+                KeyCode::Char('v') => {
                     self.helm_detail(&row, Content::Values { all: false }).await;
                 }
-                (false, KeyCode::Char('m')) => self.helm_detail(&row, Content::Manifest).await,
-                (false, KeyCode::Char('n')) => self.helm_detail(&row, Content::Notes).await,
-                (false, KeyCode::Char('D')) => self.helm_diff(&row).await,
-                (false, KeyCode::Char('r')) => self.helm_mutate(&row, true),
-                (true, KeyCode::Char('d')) => self.helm_mutate(&row, false),
-                _ => {}
+                KeyCode::Char('m') => self.helm_detail(&row, Content::Manifest).await,
+                KeyCode::Char('n') => self.helm_detail(&row, Content::Notes).await,
+                KeyCode::Char('D') => self.helm_diff(&row).await,
+                KeyCode::Char('r') => self.helm_mutate(&row, true),
+                _ => self.helm_mutate(&row, false),
             }
-            return true;
+            return bound;
         }
         let plain_table = top.special == Special::None && top.containers_of.is_none();
         if plain_table && !key.ctrl && !key.alt && key.code == KeyCode::Char('X') {
@@ -349,7 +355,7 @@ impl AppController {
         match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
             Ok(obj) => {
                 let title = format!("yaml {key}");
-                self.push_detail(title, key.gvr, &obj, Intent::Yaml, false, &[]);
+                self.push_detail(title, key.gvr, &obj, Intent::Yaml, false, Vec::new());
             }
             Err(e) => self.err(e.to_string()),
         }
@@ -360,7 +366,9 @@ impl AppController {
     /// `shift-d` in a YAML view: diff against last-applied, and back.
     pub(super) fn toggle_diff(&mut self) {
         let Some(top) = self.views.last() else { return };
-        let Some((obj, _)) = &top.detail else { return };
+        let Some(obj) = top.detail.as_ref().map(|d| &d.obj) else {
+            return;
+        };
         if matches!(top.extra, Extra::LastApplied) {
             self.clear_diff();
             self.refresh_detail();

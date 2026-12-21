@@ -87,10 +87,9 @@ fn y_shows_the_yaml_manifest() {
     }
 }
 
-/// Known app bug: list/watch items carry no `kind` (the real API server omits it too), so the
-/// YAML view built from the cache lacks the `kind:` line that `kubectl get -o yaml` shows.
+/// List/watch items carry no `kind` (the real API server omits it too); the app adds it
+/// from discovery so the YAML view reads like `kubectl get -o yaml`.
 #[test]
-#[ignore = "known app bug: YAML view lacks `kind:`"]
 fn yaml_includes_kind() {
     let Some(mut s) = Session::start_ready() else {
         return;

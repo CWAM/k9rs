@@ -24,6 +24,7 @@ pub mod controller;
 pub mod diff_view;
 pub mod drill;
 pub mod editor;
+pub mod favorites;
 pub mod helm_view;
 pub mod import_ui;
 pub mod live;

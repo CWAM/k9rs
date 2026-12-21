@@ -24,6 +24,7 @@
 )]
 
 pub mod actions;
+pub mod capacity;
 pub mod descriptor;
 pub mod diff;
 pub mod funcs;

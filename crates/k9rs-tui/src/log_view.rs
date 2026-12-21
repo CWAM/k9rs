@@ -15,10 +15,22 @@
 //! * Search (`SetFilter` is the query, smart-case via `k9rs-filter`) highlights
 //!   matches; `n` / `N` jump between them.
 //!
-//! Keys: `t` timestamps, `T` UTC/local, `w` wrap, `p` source prefix, `f` follow,
-//! `c` clear, `s` save, arrows / `j` `k` / `h` `l` / page keys to scroll.
+//! * JSON records (see [`log_json`](crate::log_json)) render as
+//!   `<time> <LEVEL> <msg> key=value…` in pretty mode (`J` toggles raw/pretty).
+//!   `L` cycles a level filter (all → warn+ → error+). In JSON mode a `/` query
+//!   with `field=value` / `field~regex` clauses filters the view to matching
+//!   records.
+//! * Each source gets a stable colour in the `p` prefix. `P` opens a source list
+//!   where `space` mutes or unmutes a source.
+//! * `|` asks the binary to pipe the view's text out: it emits
+//!   [`Action::Command`] with [`PIPE_COMMAND`] and does nothing else (see the
+//!   item on [`PIPE_COMMAND`]).
+//!
+//! Keys: `t` timestamps, `T` UTC/local, `w` wrap, `p` source prefix, `P` source
+//! list, `J` JSON pretty/raw, `L` level filter, `|` pipe, `f` follow, `c` clear,
+//! `s` save, arrows / `j` `k` / `h` `l` / page keys to scroll.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,10 +48,19 @@ use unicode_width::UnicodeWidthChar;
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
+use crate::log_json::{self, JsonObject, JsonQuery, Level, LevelFilter};
 use crate::theme::Theme;
 
 /// Default ring buffer size, as in k9s (`logger.buffer`).
 pub const DEFAULT_BUFFER: usize = 5000;
+/// The [`Action::Command`] payload emitted by the `|` key. The binary handles it:
+/// on `Command("pipe")` it takes the active view's text with
+/// [`LogView::visible_text`] (`filtered = true` to respect the level, source
+/// and field filters) and passes it to a command it asks the user for. The view
+/// itself never runs anything.
+pub const PIPE_COMMAND: &str = "pipe";
+/// Stable palette for source prefixes. See [`source_style`].
+const SOURCE_PALETTE_LEN: usize = 6;
 const HSCROLL_STEP: usize = 8;
 const WHEEL_STEP: usize = 3;
 
@@ -96,6 +117,8 @@ pub struct LogViewConfig {
     pub utc: bool,
     /// Show the source prefix on each line (multi-container views).
     pub show_source: bool,
+    /// Render JSON records in pretty form (`J` toggles). Default `true`.
+    pub json_pretty: bool,
     /// Directory for saved buffers.
     pub save_dir: PathBuf,
 }
@@ -112,6 +135,7 @@ impl Default for LogViewConfig {
             follow: true,
             utc: false,
             show_source: false,
+            json_pretty: true,
             save_dir: default_save_dir(),
         }
     }
@@ -132,6 +156,10 @@ struct Entry {
     source: Arc<str>,
     ts: Option<Timestamp>,
     text: String,
+    /// Level of a JSON record, if it names one.
+    level: Option<Level>,
+    /// The parsed record, when the line is a JSON object.
+    json: Option<Box<JsonObject>>,
 }
 
 /// One laid-out terminal cell.
@@ -158,6 +186,13 @@ pub struct LogView {
     window: Option<String>,
     query: String,
     spec: FilterSpec,
+    /// The query's field clauses, if it has any (JSON mode only applies them).
+    field_query: Option<JsonQuery>,
+    level_filter: LevelFilter,
+    /// Muted sources, by name. Their lines are hidden.
+    muted: BTreeSet<String>,
+    /// `Some(cursor)` while the source list is open.
+    sources_open: Option<usize>,
     match_count: usize,
     current: Option<usize>,
     dirty: bool,
@@ -186,6 +221,10 @@ impl LogView {
             window: None,
             query: String::new(),
             spec: FilterSpec::default(),
+            field_query: None,
+            level_filter: LevelFilter::default(),
+            muted: BTreeSet::new(),
+            sources_open: None,
             match_count: 0,
             current: None,
             dirty: true,
@@ -227,14 +266,19 @@ impl LogView {
     /// Append a line, dropping (and counting) the oldest when full.
     pub fn push(&mut self, line: LogLine) {
         let source = self.intern(&line.source);
+        let text = if is_clean(&line.text) {
+            line.text
+        } else {
+            strip_ansi(&line.text)
+        };
+        let json = log_json::detect(&text).map(Box::new);
+        let level = json.as_deref().and_then(log_json::level_of);
         let entry = Entry {
             source,
             ts: line.ts,
-            text: if is_clean(&line.text) {
-                line.text
-            } else {
-                strip_ansi(&line.text)
-            },
+            text,
+            level,
+            json,
         };
         if !self.query.is_empty() && self.entry_matches(&entry) {
             self.match_count += 1;
@@ -306,6 +350,50 @@ impl LogView {
         self.ring.iter().map(|e| e.text.as_str())
     }
 
+    /// The raw text of the buffered lines, oldest first, one per line (each
+    /// ending in `\n`). With `filtered`, only lines that pass the level, source
+    /// and field filters are included, as on screen. The search query does not
+    /// hide lines, so it is ignored here. This is the text the `|` key pipes
+    /// (see [`PIPE_COMMAND`]).
+    pub fn visible_text(&self, filtered: bool) -> String {
+        let mut out = String::new();
+        for (i, e) in self.ring.iter().enumerate() {
+            if filtered && !self.shown_idx(i) {
+                continue;
+            }
+            out.push_str(&e.text);
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Number of buffered lines that pass the level, source and field filters.
+    pub fn shown_count(&self) -> usize {
+        (0..self.ring.len()).filter(|&i| self.shown_idx(i)).count()
+    }
+
+    /// Whether JSON records render in pretty form (`J`).
+    pub fn is_json_pretty(&self) -> bool {
+        self.cfg.json_pretty
+    }
+
+    /// The current level filter (`L`).
+    pub fn level_filter(&self) -> LevelFilter {
+        self.level_filter
+    }
+
+    /// Mute or unmute a source by name (what the `P` list toggles). Returns
+    /// `true` when the source is now muted.
+    pub fn set_source_muted(&mut self, source: &str, muted: bool) -> bool {
+        if muted {
+            self.muted.insert(source.to_owned());
+        } else {
+            self.muted.remove(source);
+        }
+        self.recount();
+        muted
+    }
+
     /// Write the buffer to `dir/<ns>_<pod>_<time>.log` and return the path.
     /// Lines carry their timestamp (RFC 3339, UTC) and, for multi-source views,
     /// their source.
@@ -345,8 +433,45 @@ impl LogView {
         a
     }
 
+    /// Whether the field clauses of the query apply: JSON mode and a query with
+    /// at least one `field=value` / `field~regex` term.
+    fn field_active(&self) -> bool {
+        self.cfg.json_pretty && self.field_query.is_some()
+    }
+
+    /// Whether `e` matches the query. With field clauses in JSON mode, the whole
+    /// query is a field query; otherwise it is the plain text query.
     fn entry_matches(&self, e: &Entry) -> bool {
-        self.spec.matches(&e.text)
+        match &self.field_query {
+            Some(q) if self.field_active() => q.matches(e.json.as_deref(), &e.text),
+            _ => self.spec.matches(&e.text),
+        }
+    }
+
+    /// Whether `e` is drawn: passes the level filter, its source is not muted,
+    /// and (with field clauses) it matches them.
+    fn shown(&self, e: &Entry) -> bool {
+        self.level_filter.allows(e.level)
+            && !self.muted.contains(&*e.source)
+            && (!self.field_active() || self.entry_matches(e))
+    }
+
+    fn shown_idx(&self, idx: usize) -> bool {
+        self.shown(&self.ring[idx])
+    }
+
+    /// A search hit that is also on screen.
+    fn hit(&self, idx: usize) -> bool {
+        self.shown_idx(idx) && self.entry_matches(&self.ring[idx])
+    }
+
+    /// Recompute the match count for the current query.
+    fn recount(&mut self) {
+        self.match_count = if self.query.is_empty() {
+            0
+        } else {
+            self.ring.iter().filter(|e| self.entry_matches(e)).count()
+        };
     }
 
     /// Drop every buffered line and reset scrolling and the dropped counter.
@@ -427,7 +552,7 @@ impl LogView {
             } else {
                 (start + n - (k % n)) % n
             };
-            self.entry_matches(&self.ring[i]).then_some(i)
+            self.hit(i).then_some(i)
         });
         if let Some(i) = found {
             self.current = Some(self.first_id + i);
@@ -443,22 +568,17 @@ impl LogView {
     fn set_query(&mut self, q: &str) {
         q.clone_into(&mut self.query);
         self.spec = FilterSpec::compile(q);
-        self.match_count = if q.is_empty() {
-            0
-        } else {
-            self.ring.iter().filter(|e| self.entry_matches(e)).count()
-        };
+        self.field_query = JsonQuery::parse(q);
+        self.recount();
         self.current = None;
         if !q.is_empty() {
             // Following: the newest match. Paused: first match at/after the top, else wrap.
             let n = self.ring.len();
             let first = if self.follow {
-                (0..n).rev().find(|&i| self.entry_matches(&self.ring[i]))
+                (0..n).rev().find(|&i| self.hit(i))
             } else {
                 let top = self.top_idx();
-                (0..n)
-                    .map(|k| (top + k) % n.max(1))
-                    .find(|&i| self.entry_matches(&self.ring[i]))
+                (0..n).map(|k| (top + k) % n.max(1)).find(|&i| self.hit(i))
             };
             if let Some(i) = first {
                 self.current = Some(self.first_id + i);
@@ -496,7 +616,28 @@ impl LogView {
         true
     }
 
+    /// Keys while the source list is open: move, mute/unmute, close.
+    fn handle_source_list_key(&mut self, cur: usize, key: Key) -> Vec<Action> {
+        let last = self.sources.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('P') => self.sources_open = None,
+            KeyCode::Up | KeyCode::Char('k') => self.sources_open = Some(cur.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.sources_open = Some((cur + 1).min(last)),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(name) = self.sources.get(cur).map(ToString::to_string) {
+                    let now_muted = !self.muted.contains(&name);
+                    self.set_source_muted(&name, now_muted);
+                }
+            }
+            _ => return Vec::new(),
+        }
+        vec![Action::Render]
+    }
+
     fn handle_key(&mut self, key: Key) -> Vec<Action> {
+        if let Some(cur) = self.sources_open {
+            return self.handle_source_list_key(cur, key);
+        }
         let plain = !key.ctrl && !key.alt;
         if plain
             && !self.matcher.is_pending()
@@ -515,6 +656,20 @@ impl LogView {
                     self.cfg.show_source = !self.cfg.show_source;
                     true
                 }
+                'P' => {
+                    self.sources_open = Some(0);
+                    true
+                }
+                'J' => {
+                    self.cfg.json_pretty = !self.cfg.json_pretty;
+                    self.recount();
+                    true
+                }
+                'L' => {
+                    self.level_filter = self.level_filter.next();
+                    true
+                }
+                '|' => return vec![Action::Command(PIPE_COMMAND.to_owned())],
                 'f' => {
                     if self.follow {
                         self.pause_at_current();
@@ -557,7 +712,17 @@ impl LogView {
         }
     }
 
-    /// Lay one entry out as styled cells (prefix + text with match highlight).
+    /// The spec whose text clause is highlighted: the query's text clause in
+    /// field mode, otherwise the whole query.
+    fn highlight_spec(&self) -> &FilterSpec {
+        match &self.field_query {
+            Some(q) if self.field_active() => q.text_spec(),
+            _ => &self.spec,
+        }
+    }
+
+    /// Lay one entry out as styled cells (prefix + body with match highlight).
+    /// The body is the raw text, or the pretty form of a JSON record.
     fn cells(&self, idx: usize) -> Vec<Cell> {
         let e = &self.ring[idx];
         let dim = Style::default().add_modifier(Modifier::DIM);
@@ -578,13 +743,27 @@ impl LogView {
             push_str(" ", dim, &mut cells);
         }
         if self.cfg.show_source && !e.source.is_empty() {
-            push_str(&format!("[{}] ", e.source), self.theme.label, &mut cells);
+            let style = source_style(&self.theme, &e.source);
+            push_str(&format!("[{}] ", e.source), style, &mut cells);
         }
+        let plain = Style::default();
+        let body: Vec<(String, Style)> = match &e.json {
+            Some(obj) if self.cfg.json_pretty => {
+                let segs = log_json::pretty_segments(obj, &self.theme);
+                if segs.is_empty() {
+                    vec![(e.text.clone(), plain)]
+                } else {
+                    segs
+                }
+            }
+            _ => vec![(e.text.clone(), plain)],
+        };
+        let shown: String = body.iter().map(|(s, _)| s.as_str()).collect();
         let ranges = if self.query.is_empty() {
             Vec::new()
         } else {
-            self.spec
-                .matches_row(&e.text, &BTreeMap::new())
+            self.highlight_spec()
+                .matches_row(&shown, &BTreeMap::new())
                 .map(|m| m.ranges)
                 .unwrap_or_default()
         };
@@ -594,13 +773,17 @@ impl LogView {
         } else {
             self.theme.match_
         };
-        for (byte, ch) in e.text.char_indices() {
-            let hit = ranges.iter().any(|r| r.start <= byte && byte < r.end);
-            cells.push(Cell {
-                ch,
-                width: ch.width().unwrap_or(0),
-                style: if hit { hl } else { Style::default() },
-            });
+        let mut byte = 0;
+        for (text, style) in &body {
+            for ch in text.chars() {
+                let hit = ranges.iter().any(|r| r.start <= byte && byte < r.end);
+                cells.push(Cell {
+                    ch,
+                    width: ch.width().unwrap_or(0),
+                    style: if hit { hl } else { *style },
+                });
+                byte += ch.len_utf8();
+            }
         }
         cells
     }
@@ -650,6 +833,9 @@ impl LogView {
             let mut idx = self.ring.len();
             while idx > 0 && rows.len() < height {
                 idx -= 1;
+                if !self.shown_idx(idx) {
+                    continue;
+                }
                 let mut part = self.entry_rows(idx, width);
                 part.extend(rows);
                 rows = part;
@@ -661,12 +847,45 @@ impl LogView {
             let mut rows = Vec::with_capacity(height);
             let mut idx = self.top_idx();
             while idx < self.ring.len() && rows.len() < height {
-                rows.extend(self.entry_rows(idx, width));
+                if self.shown_idx(idx) {
+                    rows.extend(self.entry_rows(idx, width));
+                }
                 idx += 1;
             }
             rows.truncate(height);
             rows
         }
+    }
+
+    /// The source list overlay: one row per source with its mute state.
+    fn source_rows(&self, height: usize, cur: usize) -> Vec<Line<'static>> {
+        let mut rows = vec![Line::from(Span::styled(
+            "sources: space mute/unmute · esc close",
+            self.theme.label,
+        ))];
+        if self.sources.is_empty() {
+            rows.push(Line::raw("no sources yet"));
+            return rows;
+        }
+        let avail = height.saturating_sub(1).max(1);
+        let start = (cur + 1).saturating_sub(avail);
+        for (i, src) in self.sources.iter().enumerate().skip(start).take(avail) {
+            let mark = if self.muted.contains(&**src) {
+                "[ ] "
+            } else {
+                "[x] "
+            };
+            let row = if i == cur {
+                self.theme.selected
+            } else {
+                Style::default()
+            };
+            rows.push(Line::from(vec![
+                Span::styled(mark, row),
+                Span::styled(src.to_string(), source_style(&self.theme, src).patch(row)),
+            ]));
+        }
+        rows
     }
 
     fn entry_rows(&self, idx: usize, width: usize) -> Vec<Line<'static>> {
@@ -726,6 +945,20 @@ impl LogView {
             Span::styled(conn, style),
             Span::raw(format!(" {} lines", self.ring.len())),
         ];
+        let filtering =
+            self.level_filter != LevelFilter::All || !self.muted.is_empty() || self.field_active();
+        if filtering {
+            spans.push(Span::raw(format!(" showing {}", self.shown_count())));
+        }
+        if self.level_filter != LevelFilter::All {
+            spans.push(Span::styled(
+                format!(" level:{}", self.level_filter.label()),
+                self.theme.value,
+            ));
+        }
+        if !self.muted.is_empty() {
+            spans.push(Span::raw(format!(" muted:{}", self.muted.len())));
+        }
         if self.dropped > 0 {
             spans.push(Span::styled(
                 format!(" {} lines dropped", self.dropped),
@@ -741,6 +974,9 @@ impl LogView {
         }
         if self.cfg.show_source {
             flags.push("src");
+        }
+        if self.cfg.json_pretty {
+            flags.push("json");
         }
         if !flags.is_empty() {
             spans.push(Span::raw(format!(" [{}]", flags.join(" "))));
@@ -787,7 +1023,10 @@ impl Component for LogView {
         if !self.follow {
             self.top_id = self.first_id + self.idx_of(self.top_id).min(self.max_top());
         }
-        let rows = self.visible_rows(body_h, self.width);
+        let rows = match self.sources_open {
+            Some(cur) => self.source_rows(body_h, cur),
+            None => self.visible_rows(body_h, self.width),
+        };
         let body = Rect::new(area.x, area.y, area.width, area.height - 1);
         frame.render_widget(Paragraph::new(rows), body);
         let status = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
@@ -818,6 +1057,10 @@ impl Component for LogView {
             KeyHint::new("T", "utc/local"),
             KeyHint::new("w", "wrap"),
             KeyHint::new("p", "source"),
+            KeyHint::new("P", "sources"),
+            KeyHint::new("J", "json"),
+            KeyHint::new("L", "level"),
+            KeyHint::new("|", "pipe"),
             KeyHint::new("/", "search"),
             KeyHint::new("c", "clear"),
             KeyHint::new("s", "save"),
@@ -827,6 +1070,32 @@ impl Component for LogView {
         }
         h
     }
+}
+
+/// The palette used for source prefixes, built from the theme's accent styles.
+pub fn source_palette(theme: &Theme) -> [Style; SOURCE_PALETTE_LEN] {
+    [
+        theme.conn_ok,
+        theme.conn_warn,
+        theme.title_highlight,
+        theme.prompt,
+        theme.border_focus,
+        theme.crumb,
+    ]
+}
+
+/// Style of a source's prefix. The same name always gets the same palette entry
+/// (FNV-1a hash of the name, so it does not change between runs).
+pub fn source_style(theme: &Theme, source: &str) -> Style {
+    let palette = source_palette(theme);
+    let idx = usize::try_from(fnv1a(source) % SOURCE_PALETTE_LEN as u64).unwrap_or(0);
+    palette[idx]
+}
+
+fn fnv1a(s: &str) -> u64 {
+    s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 fn sanitize(s: &str) -> String {
@@ -1176,5 +1445,139 @@ mod tests {
             reason: "pod is gone".into(),
         });
         assert!(draw(&mut v, 100, 3).contains("ended: pod is gone"));
+    }
+
+    const RECORDS: [&str; 4] = [
+        r#"{"ts":"2026-12-21T10:00:00Z","level":"info","msg":"listening","port":8080}"#,
+        r#"{"time":"2026-12-21T10:00:01Z","lvl":"warn","message":"slow request","latency_ms":912}"#,
+        r#"{"@timestamp":"2026-12-21T10:00:02Z","log":{"level":"error"},"msg":"db down","req":{"id":"abc"}}"#,
+        "plain text line that is not JSON",
+    ];
+
+    fn json_view() -> LogView {
+        let mut v = LogView::new(cfg(100));
+        for r in RECORDS {
+            v.push(line("web/app", r));
+        }
+        v
+    }
+
+    #[test]
+    fn json_records_render_pretty_and_plain_lines_stay_raw() {
+        let mut v = json_view();
+        let s = draw(&mut v, 100, 6);
+        insta::assert_snapshot!("pretty_json_view", s);
+        assert!(
+            s.contains("2026-12-21T10:00:00Z INFO  listening port=8080"),
+            "{s}"
+        );
+        assert!(s.contains("plain text line that is not JSON"), "{s}");
+        assert!(!s.contains(r#"{"ts""#) && !s.contains(r#""msg""#), "{s}");
+        assert!(s.contains("[json]"), "{s}");
+        key(&mut v, 'J');
+        let raw = draw(&mut v, 100, 6);
+        assert!(raw.contains(r#"{"ts":"2026-12-21T10:00:00Z""#), "{raw}");
+        assert!(!raw.contains("[json]"));
+        key(&mut v, 'J');
+        assert!(draw(&mut v, 100, 6).contains("listening port=8080"));
+    }
+
+    #[test]
+    fn level_filter_cycles_and_hides_lower_levels() {
+        let mut v = json_view();
+        key(&mut v, 'L');
+        assert_eq!(v.level_filter(), LevelFilter::WarnUp);
+        let s = draw(&mut v, 100, 6);
+        assert!(!s.contains("listening"), "{s}");
+        assert!(s.contains("slow request") && s.contains("db down"), "{s}");
+        assert!(s.contains("level:warn+"), "{s}");
+        assert!(s.contains("plain text line"), "unlevelled lines stay: {s}");
+        key(&mut v, 'L');
+        let s = draw(&mut v, 100, 6);
+        assert!(!s.contains("slow request") && s.contains("db down"), "{s}");
+        key(&mut v, 'L');
+        assert!(draw(&mut v, 100, 6).contains("listening"));
+    }
+
+    #[test]
+    fn field_query_filters_json_records() {
+        let mut v = json_view();
+        v.handle_action(&Action::SetFilter("req.id=ABC".into()));
+        assert_eq!(v.match_count(), 1);
+        assert_eq!(v.shown_count(), 1);
+        let s = draw(&mut v, 100, 6);
+        assert!(s.contains("db down") && !s.contains("listening"), "{s}");
+        // Regex clause plus a text clause. Field names are exact: the slow
+        // record uses `message`, not `msg`, so only the db record matches here.
+        v.handle_action(&Action::SetFilter("msg~down|slow".into()));
+        assert_eq!(v.shown_count(), 1);
+        v.handle_action(&Action::SetFilter("message~slow latency_ms~^9".into()));
+        assert_eq!(v.shown_count(), 1);
+        v.handle_action(&Action::SetFilter("message~slow db".into()));
+        assert_eq!(v.shown_count(), 0, "text clause must also hold");
+        // Raw mode ignores field clauses: nothing is hidden by them.
+        key(&mut v, 'J');
+        v.handle_action(&Action::SetFilter("req.id=abc".into()));
+        assert_eq!(v.shown_count(), 4);
+        key(&mut v, 'J');
+        assert_eq!(v.shown_count(), 1);
+        v.handle_action(&Action::SetFilter(String::new()));
+        assert_eq!(v.shown_count(), 4);
+    }
+
+    #[test]
+    fn source_colours_are_stable_and_prefix_uses_them() {
+        let theme = Theme::default();
+        let a = source_style(&theme, "web-1/app");
+        assert_eq!(a, source_style(&theme, "web-1/app"));
+        // Different names spread over the palette (not all one colour).
+        let distinct: std::collections::BTreeSet<String> = (0..24)
+            .map(|i| format!("{:?}", source_style(&theme, &format!("pod-{i}/c"))))
+            .collect();
+        assert!(distinct.len() > 1, "{distinct:?}");
+        assert!(source_palette(&theme).contains(&a));
+        let mut v = LogView::new(cfg(10));
+        v.push(line("web/app", "x"));
+        v.handle_action(&Action::Key(Key::new(KeyCode::Char('p'))));
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 3)).unwrap();
+        t.draw(|f| v.draw(f, f.area())).unwrap();
+        let buf = t.backend().buffer().clone();
+        assert_eq!(buf[(0, 0)].style().fg, source_style(&theme, "web/app").fg);
+    }
+
+    #[test]
+    fn muting_a_source_hides_its_lines_and_the_list_toggles_it() {
+        let mut v = LogView::new(cfg(10));
+        v.push(line("web/app", "from web"));
+        v.push(line("db/app", "from db"));
+        // `P` opens the list; the first source is under the cursor.
+        key(&mut v, 'P');
+        let s = draw(&mut v, 60, 4);
+        assert!(s.contains("[x] web/app") && s.contains("[x] db/app"), "{s}");
+        // space mutes web/app, then j moves to db/app and esc closes the list.
+        special(&mut v, KeyCode::Char(' '));
+        special(&mut v, KeyCode::Down);
+        special(&mut v, KeyCode::Esc);
+        let s = draw(&mut v, 60, 4);
+        assert!(!s.contains("from web") && s.contains("from db"), "{s}");
+        assert!(s.contains("muted:1"), "{s}");
+        assert_eq!(v.visible_text(true), "from db\n");
+        assert_eq!(v.visible_text(false), "from web\nfrom db\n");
+        // Unmute through the API.
+        assert!(!v.set_source_muted("web/app", false));
+        assert!(draw(&mut v, 60, 4).contains("from web"));
+    }
+
+    #[test]
+    fn pipe_key_emits_command_and_visible_text_respects_filters() {
+        let mut v = json_view();
+        let out = v.handle_action(&Action::Key(Key::new(KeyCode::Char('|'))));
+        assert_eq!(out, vec![Action::Command(PIPE_COMMAND.into())]);
+        key(&mut v, 'L');
+        key(&mut v, 'L');
+        let filtered = v.visible_text(true);
+        assert_eq!(filtered.lines().count(), 2, "{filtered}");
+        assert!(filtered.contains("db down") && !filtered.contains("listening"));
+        assert!(v.visible_text(false).contains("listening"));
     }
 }
