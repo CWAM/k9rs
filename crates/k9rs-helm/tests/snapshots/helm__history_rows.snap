@@ -1,0 +1,6 @@
+---
+source: crates/k9rs-helm/tests/helm.rs
+expression: "dump(&hist, now)"
+---
+Completed | 1 | superseded | - | - | - | 81d | chart is in an invalid state
+Error | 2 | failed | nginx-1.0.0 | 1.25 | rev 2 done | 24h | chart is in an invalid state

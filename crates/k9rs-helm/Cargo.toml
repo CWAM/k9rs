@@ -1,0 +1,27 @@
+[package]
+name = "k9rs-helm"
+description = "Helm release browsing for k9rs: metadata-only index, lazy decode, rows, values, diff. No kube dependency."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+k9rs-core.workspace = true
+base64.workspace = true
+flate2.workspace = true
+indexmap.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde-saphyr.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
