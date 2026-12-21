@@ -14,4 +14,8 @@ workspace = true
 [dependencies]
 serde_json.workspace = true
 thiserror.workspace = true
+indexmap.workspace = true
 jiff.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
