@@ -17,10 +17,23 @@ use crate::search::find_all;
 use crate::theme::Theme;
 
 /// Turns one line of text into styled spans (syntax highlighting plugs in here).
-// TODO(phase-1): syntect-backed implementation for YAML/JSON.
+///
+/// [`crate::syntax::SyntaxHighlighter`] is the syntect-backed implementation.
 pub trait Highlighter {
     /// Styled spans for `line`. Concatenating the span contents must give `line`.
     fn highlight(&self, line: &str) -> Vec<Span<'static>>;
+
+    /// Styled spans for line `index` of `lines`. Stateful highlighters (multi-line
+    /// strings, block scalars) override this to use the preceding lines; the
+    /// default ignores the context.
+    fn highlight_at(&self, index: usize, lines: &[String]) -> Vec<Span<'static>> {
+        lines
+            .get(index)
+            .map_or_else(Vec::new, |l| self.highlight(l))
+    }
+
+    /// The document changed: drop cached state.
+    fn reset(&self) {}
 }
 
 const WHEEL_STEP: usize = 3;
@@ -79,6 +92,9 @@ impl DetailView {
     /// Replace the text (keeps the search query).
     pub fn set_text(&mut self, text: &str) {
         self.lines = text.lines().map(str::to_owned).collect();
+        if let Some(h) = &self.highlighter {
+            h.reset();
+        }
         self.scroll = self.scroll.min(self.max_scroll());
         self.recompute_matches();
     }
@@ -192,7 +208,7 @@ impl DetailView {
         let base = self
             .highlighter
             .as_ref()
-            .map_or_else(|| vec![Span::raw(text.clone())], |h| h.highlight(text));
+            .map_or_else(|| vec![Span::raw(text.clone())], |h| h.highlight_at(i, &self.lines));
         let start = self.matches.partition_point(|(l, _)| *l < i);
         let ranges: Vec<(Range<usize>, bool)> = self.matches[start..]
             .iter()

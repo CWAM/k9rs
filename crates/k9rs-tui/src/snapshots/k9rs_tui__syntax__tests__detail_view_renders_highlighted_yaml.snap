@@ -1,0 +1,10 @@
+---
+source: crates/k9rs-tui/src/syntax.rs
+expression: text
+---
+# a pod
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "nginx"
+  labels: {app: web}

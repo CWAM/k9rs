@@ -1,0 +1,24 @@
+---
+source: crates/k9rs-tui/src/syntax.rs
+expression: "out.join(\"\\n\")"
+---
+#[# a pod]
+K[apiVersion]:[:]_[ ]s[v1]
+K[kind]:[:]_[ ]s[Pod]
+K[metadata]:[:]
+_[  ]K[name]:[:]_[ ]:["]s[nginx]:["]
+_[  ]K[labels]:[:]_[ ]:[{]K[app]:[:]_[ ]s[web]:[}]
+_[  ]K[annotations]:[:]
+_[    ]K[note]:[:]_[ |]
+s[      multi: line]
+s[      block]
+K[spec]:[:]
+_[  ]K[replicas]:[:]_[ ]n[3]
+_[  ]K[paused]:[:]_[ ]c[false]
+_[  ]K[containers]:[:]
+_[  ]:[-]_[ ]K[name]:[:]_[ ]s[nginx]
+_[    ]K[image]:[:]_[ ]s[nginx:1.27]
+_[    ]K[args]:[:]_[ ]:[["]s[-x]:[",]_[ ]:[']s[y]:[']]
+_[    ]K[base]:[:]_[ ]:[&]&[base]
+_[      ]K[a]:[:]_[ ]n[1]
+_[    ]K[ref]:[:]_[ ]:[*]&[base]
