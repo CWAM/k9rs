@@ -28,7 +28,7 @@ pub mod quantity;
 pub mod table;
 pub mod value;
 
-pub use action::{Action, Key, KeyCode};
+pub use action::{Action, Key, KeyCode, MouseAction};
 pub use error::Error;
 pub use event::{ConnState, WatchEvent};
 pub use gvr::{Gvr, Scope};

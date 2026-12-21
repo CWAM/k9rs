@@ -38,6 +38,10 @@ pub enum ColumnKind {
     Percent,
     /// [`CellValue::Bool`]
     Bool,
+    /// [`CellValue::Cpu`]: a CPU quantity shown as whole millicores (k9s style).
+    Cpu,
+    /// [`CellValue::Memory`]: a memory quantity shown as whole MiB (k9s style).
+    Memory,
 }
 
 /// Static description of one column.
