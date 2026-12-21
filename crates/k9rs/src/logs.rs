@@ -4,8 +4,8 @@
 //! * `l` / `p` on a pod open its logs (all containers when there is more than
 //!   one and no default container is annotated; the source is shown as a
 //!   prefix), on a container row that container, on a workload
-//!   (deployment, statefulset, daemonset, replicaset, job) every pod its
-//!   selector matches.
+//!   (deployment, statefulset, daemonset, replicaset, job, service) every pod
+//!   its selector matches, including pods created later.
 //! * The time-window keys of the log view (`0`..`6`, k9s `internal/view/log.go`)
 //!   restart the stream with a new [`Window`].
 //! * Lines are batched: the task collects events and flushes them into the view
@@ -145,6 +145,9 @@ pub struct LogRequest {
     pub name: String,
     /// Streams to merge.
     pub targets: Vec<LogTarget>,
+    /// Workloads: the label selector to follow, so new pods join live. Used
+    /// instead of `targets` except for previous-instance logs.
+    pub selector: Option<String>,
     /// Previous container instance (`p`).
     pub previous: bool,
     /// Several pods: prefix lines with the pod name.
@@ -216,13 +219,14 @@ pub fn pod_request(pod: &Value, container: Option<&str>, previous: bool) -> Opti
         namespace: ns,
         name,
         targets: vec![target],
+        selector: None,
         previous,
         with_pod: false,
         show_source: multi,
     })
 }
 
-/// The label selector of a workload whose logs mean "all its pods".
+/// The label selector of a workload (or service) whose logs mean "all its pods".
 pub fn workload_selector(gvr: &k9rs_core::Gvr, obj: &Value) -> Option<String> {
     let ok = matches!(
         (gvr.group.as_str(), gvr.resource.as_str()),
@@ -230,13 +234,20 @@ pub fn workload_selector(gvr: &k9rs_core::Gvr, obj: &Value) -> Option<String> {
             "apps",
             "deployments" | "statefulsets" | "daemonsets" | "replicasets"
         ) | ("batch", "jobs")
+            | ("", "services")
     );
     ok.then(|| selector_string(obj.pointer("/spec/selector")?))
         .flatten()
 }
 
-/// The request for a workload's pods (names found by the caller).
-pub fn workload_request(workload: &Value, pods: &[String], previous: bool) -> Option<LogRequest> {
+/// The request for all pods matching `selector`. `pods` (names found by the
+/// caller) is only needed for `previous`, which reads a fixed set.
+pub fn workload_request(
+    workload: &Value,
+    selector: &str,
+    pods: &[String],
+    previous: bool,
+) -> Option<LogRequest> {
     let ns = str_at(workload, "/metadata/namespace")?.to_owned();
     let name = str_at(workload, "/metadata/name")?.to_owned();
     let targets = pods
@@ -252,6 +263,7 @@ pub fn workload_request(workload: &Value, pods: &[String], previous: bool) -> Op
         namespace: ns,
         name,
         targets,
+        selector: Some(selector.to_owned()),
         previous,
         with_pod: true,
         show_source: true,
@@ -378,6 +390,11 @@ impl SharedLog {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Is this the same view as `other` (not merely an equal one)?
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Apply one batch.
     pub fn apply(&self, batch: Batch) {
         let mut v = self.lock();
@@ -429,15 +446,17 @@ impl LogSession {
         logger: &Logger,
         window: Window,
         theme: &Theme,
+        json_pretty: bool,
         actions: UnboundedSender<Action>,
     ) -> (Self, SharedLog) {
-        let cfg = view_config(
+        let mut cfg = view_config(
             logger,
             &request.title,
             &request.namespace,
             &request.name,
             request.show_source,
         );
+        cfg.json_pretty = json_pretty;
         let mut view = LogView::new(cfg).with_theme(theme.clone());
         view.set_window_label(if request.previous {
             format!("previous, {}", window.label())
@@ -462,7 +481,12 @@ impl LogSession {
         actions: UnboundedSender<Action>,
     ) {
         let opts = options(logger, self.request.previous, window);
-        let stream = LogStreamer::spawn(client, self.request.targets.clone(), &opts);
+        let stream = match &self.request.selector {
+            Some(selector) if !self.request.previous => {
+                LogStreamer::spawn_selector(client, &self.request.namespace, selector, &opts)
+            }
+            _ => LogStreamer::spawn(client, self.request.targets.clone(), &opts),
+        };
         self.task = Some(tokio::spawn(pump(
             stream,
             self.view.clone(),
@@ -664,8 +688,15 @@ mod tests {
             Some("app=web")
         );
         assert_eq!(workload_selector(&k9rs_core::Gvr::pods(), &d), None);
-        let r = workload_request(&d, &["web-1".into(), "web-2".into()], false).unwrap();
+        let r = workload_request(&d, "app=web", &["web-1".into(), "web-2".into()], true).unwrap();
         assert_eq!(r.targets.len(), 2);
+        assert_eq!(r.selector.as_deref(), Some("app=web"));
+        let service = json!({"spec": {"selector": {"app": "web"}}});
+        let services = k9rs_core::Gvr::core("v1", "services");
+        assert_eq!(
+            workload_selector(&services, &service).as_deref(),
+            Some("app=web")
+        );
         assert!(r.targets.iter().all(|t| t.all_containers));
         assert!(r.with_pod && r.show_source);
     }

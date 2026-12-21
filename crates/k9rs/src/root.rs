@@ -48,6 +48,8 @@ enum Kind {
     Detail,
     Log,
     Tree,
+    /// Pulses and capacity: they bind their own keys.
+    Panel,
 }
 
 /// Per-view bookkeeping parallel to the shell's view stack.
@@ -255,6 +257,8 @@ impl Root {
                 UiCmd::PushLog(log) => {
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
+                UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
+                UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
                 UiCmd::SetDetailText(text) => self.replace_detail(text, None),
                 UiCmd::SetDiff { text, gutter } => self.replace_detail(text, Some(gutter)),
                 UiCmd::PushDiff {

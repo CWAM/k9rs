@@ -1720,6 +1720,7 @@ dependencies = [
  "serde",
  "serde-saphyr 3.1.0",
  "serde_json",
+ "shell-words",
  "tempfile",
  "tokio",
  "tracing",

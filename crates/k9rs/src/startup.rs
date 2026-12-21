@@ -212,6 +212,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.themes = Some(themes);
     ccfg.config_dir.clone_from(&config_dir);
     ccfg.logger = config.logger.clone();
+    ccfg.json_pretty = config.k9rs.logs.json_pretty;
     ccfg.theme = theme.theme.clone();
 
     let mouse = config.ui.enable_mouse;

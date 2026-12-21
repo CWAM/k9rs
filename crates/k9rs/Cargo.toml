@@ -41,6 +41,7 @@ ratatui.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+shell-words.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util"] }
 tracing.workspace = true
