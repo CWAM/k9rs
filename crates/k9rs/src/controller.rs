@@ -20,6 +20,7 @@ use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use k9rs_tui::{DialogValue, PickerDialog, Theme};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 
 use crate::actions::{ActionService, Runtime, ViewCtx};
 use crate::cluster;
@@ -29,7 +30,9 @@ use crate::favorites::Favorites;
 use crate::live::{self, LiveArgs, Store, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::pf::{self, PfSession};
 use crate::secret;
+use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::{self, ThemeSource};
 
 mod extras;
@@ -71,6 +74,8 @@ pub struct ControllerConfig {
     pub logger: Logger,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
+    /// Shell and port-forward settings.
+    pub exec: Arc<ExecSettings>,
     /// Config directory (per-context settings); `None` disables.
     pub config_dir: Option<PathBuf>,
     /// Picks the skin again after a `:ctx` switch; `None` keeps [`Self::theme`].
@@ -94,6 +99,7 @@ impl ControllerConfig {
             connect: ConnectOptions::default(),
             logger: Logger::default(),
             theme: Theme::default(),
+            exec: Arc::default(),
             config_dir: None,
             themes: None,
         }
@@ -108,6 +114,7 @@ struct Live {
     context: String,
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
+    forwards: PfSession,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +123,7 @@ enum Special {
     Contexts,
     Aliases,
     Helm,
+    Forwards,
     Help,
 }
 
@@ -200,6 +208,8 @@ pub struct AppController {
     pub state: AppState,
     /// Runs actions and plugins.
     svc: ActionService,
+    /// Which objects have a port-forward; outlives sessions.
+    marks: watch::Sender<Arc<pf::Marks>>,
 }
 
 fn kind_label(g: &Gvr) -> String {
@@ -234,6 +244,7 @@ impl AppController {
             pick: None,
             state,
             svc,
+            marks: watch::Sender::new(Arc::default()),
         }
     }
 
@@ -297,7 +308,15 @@ impl AppController {
                 if self.extra_key(key, &selection).await {
                     return;
                 }
-                if let Some(ctx) = self.view_ctx() {
+                if let (Some(live), Some(Special::Forwards)) =
+                    (&self.live, self.views.last().map(|v| v.special))
+                {
+                    let forwards = live.forwards.forwards();
+                    let (io, _) = self.svc.flow();
+                    tokio::spawn(async move {
+                        pf::view_key(forwards, &io, key, &selection).await;
+                    });
+                } else if let Some(ctx) = self.view_ctx() {
                     match self.namespace_key(&ctx, key) {
                         Some(ns) => self.set_namespace(ns).await,
                         None => self.svc.on_key(ctx, key, selection),
@@ -386,12 +405,28 @@ impl AppController {
                 interval: self.cfg.metrics_interval,
             },
         );
+        let client_for_forwards = client.clone();
         let access = Arc::new(AccessCache::new(client));
         // Active namespace: CLI > persisted > context default.
         if self.cfg.namespace.is_none() {
             self.namespace = self
                 .persisted_namespace(&key, &context)
                 .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()));
+        }
+        let saved = self
+            .cfg
+            .exec
+            .forwards_path
+            .clone()
+            .map(|path| pf::Saved::new(path, self.state_key(&key, &context)));
+        let forwards = PfSession::new(
+            client_for_forwards,
+            saved,
+            self.marks.clone(),
+            self.actions.clone(),
+        );
+        if self.cfg.exec.restore_port_forwards {
+            self.restore_forwards(forwards.forwards());
         }
         let configured = self
             .cfg
@@ -410,6 +445,7 @@ impl AppController {
             self.favorites.visit(n);
         }
         self.live = Some(Live {
+            forwards,
             session,
             discovery: Arc::new(discovery),
             metrics,
@@ -422,6 +458,21 @@ impl AppController {
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
         Ok(())
+    }
+
+    fn restore_forwards(&self, forwards: pf::Forwards) {
+        let actions = self.actions.clone();
+        tokio::spawn(async move {
+            let (ok, failed) = forwards.restore().await;
+            if !failed.is_empty() {
+                let _ = actions.send(Action::Error(format!(
+                    "cannot restore port-forward {}",
+                    failed.join("; ")
+                )));
+            } else if ok > 0 {
+                let _ = actions.send(Action::Status(format!("restored {ok} port-forward(s)")));
+            }
+        });
     }
 
     /// `attempted`: the context that could not be reached (`None`: the kubeconfig default).
@@ -553,7 +604,7 @@ impl AppController {
             .chain(self.cfg.aliases.keys().cloned())
             .chain(
                 [
-                    "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff",
+                    "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
                 ]
                 .map(str::to_owned),
             )
@@ -573,6 +624,7 @@ impl AppController {
             Command::Quit => self.act(Action::Quit),
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
+            Command::PortForwards => self.push_forwards(),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
                     .await;
@@ -734,6 +786,7 @@ impl AppController {
             sub,
             metrics,
             pods,
+            forwards: Some(self.marks.subscribe()),
             store: store.clone(),
             tx: self.actions.clone(),
             client: live.session.client().clone(),
@@ -830,6 +883,11 @@ impl AppController {
             },
             plain,
             pod,
+            exec: ExecEnv {
+                settings: self.cfg.exec.clone(),
+                config_dir: self.cfg.config_dir.clone(),
+                forwards: Some(live.forwards.forwards()),
+            },
         })
     }
 
@@ -942,6 +1000,9 @@ impl AppController {
             (":ctx [name]", "list or switch contexts"),
             (":ns [name|all]", "list or switch namespaces"),
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
+            ("s / a", "shell (node shell on nodes) / attach"),
+            ("shift-f", "port-forward"),
+            (":pf", "list port-forwards (ctrl-d stops one)"),
             ("Enter", "drill down"),
             (":helm [ns]", "helm releases (Enter: history; v/m/n)"),
             (":xray <kind> [ns] / shift-x", "relationship tree"),
@@ -968,6 +1029,24 @@ impl AppController {
         .collect();
         let cols = ["KEY", "ACTION"].map(ColumnSpec::text).to_vec();
         self.push_static("help", Special::Help, cols, rows);
+    }
+
+    /// The `:pf` view.
+    fn push_forwards(&mut self) {
+        let Some(live) = &self.live else {
+            self.err("not connected");
+            return;
+        };
+        let forwards = live.forwards.forwards();
+        self.push_static("portforwards", Special::Forwards, pf::columns(), Vec::new());
+        if let Some(top) = self.views.last_mut() {
+            let task = tokio::spawn(pf::run_view(
+                top.view_gvr.clone(),
+                forwards,
+                self.actions.clone(),
+            ));
+            top._task = Some(TaskGuard(task));
+        }
     }
 
     // ------------------------------------------------------- ctx / ns switch
@@ -1130,6 +1209,7 @@ impl AppController {
                 self.helm_select(key, intent).await;
                 return;
             }
+            Special::Forwards => return,
             // Help rows are text, not objects.
             Special::Help => return,
             Special::None => {}

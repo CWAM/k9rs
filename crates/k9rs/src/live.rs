@@ -11,10 +11,12 @@ use k9rs_resources::{Descriptor, MetricsSample, MetricsSet, Registry, RenderCtx}
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::cluster::fetch_table;
 use crate::drill::{RowFilter, row_matches};
+use crate::pf;
 
 /// `(namespace, name)` of a stored object.
 pub type StoreKey = (Option<String>, String);
@@ -59,6 +61,8 @@ pub struct LiveArgs {
     /// A full watch (not metadata-only) is needed because `spec.nodeName` is
     /// not part of object metadata. It lives and dies with the nodes view.
     pub pods: Option<SharedSubscription>,
+    /// Active port-forwards (pods and services get a `PF` column).
+    pub forwards: Option<watch::Receiver<Arc<pf::Marks>>>,
     /// Shared object store.
     pub store: Arc<Mutex<Store>>,
     /// Where actions go.
@@ -191,9 +195,20 @@ struct Renderer {
     view_gvr: Gvr,
     all_ns: bool,
     containers: bool,
+    /// Where the `PF` column is, and what to mark in it.
+    marks: Option<(pf::PfColumn, Arc<pf::Marks>)>,
+    resource: String,
 }
 
 impl Renderer {
+    fn present(&self, row: Row) -> Row {
+        let mut row = present_row(row, &self.view_gvr);
+        if let Some((column, marks)) = &self.marks {
+            column.fill(&mut row, &self.resource, marks);
+        }
+        row
+    }
+
     fn rows<'a>(
         &self,
         objs: impl Iterator<Item = &'a Arc<Value>>,
@@ -213,9 +228,7 @@ impl Renderer {
                 out.extend(self.desc.render(o, &rc));
             }
         }
-        out.into_iter()
-            .map(|r| present_row(r, &self.view_gvr))
-            .collect()
+        out.into_iter().map(|r| self.present(r)).collect()
     }
 }
 
@@ -243,13 +256,26 @@ pub async fn run(mut a: LiveArgs) {
         return;
     };
     let all_ns = matches!(a.scope, Scope::AllNamespaces) && a.namespaced;
-    let cols = desc.column_specs(all_ns);
+    let mut cols = desc.column_specs(all_ns);
+    let marks = a
+        .forwards
+        .as_mut()
+        .filter(|_| pf::has_column(&a.data_gvr) && a.containers_of.is_none())
+        .map(|rx| {
+            let column = pf::PfColumn::find_or_add(&mut cols);
+            (column, rx.borrow_and_update().clone())
+        });
+    if marks.is_none() {
+        a.forwards = None;
+    }
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
-    let r = Renderer {
+    let mut r = Renderer {
         desc: desc.clone(),
         view_gvr: a.view_gvr.clone(),
         all_ns,
         containers: a.containers_of.is_some(),
+        marks,
+        resource: a.data_gvr.resource.clone(),
     };
 
     let mut init_buf: Vec<Arc<Value>> = Vec::new();
@@ -307,6 +333,12 @@ pub async fn run(mut a: LiveArgs) {
                            }
                        }
                    }
+                   marks = marks_changed(&mut a.forwards) => {
+                       if let Some((_, old)) = &mut r.marks {
+                           *old = marks;
+                           dirty_all = true;
+                       }
+                   }
                    changed = metrics_changed(&mut a.metrics) => {
                        metrics_now = changed;
                        if a.pods.is_some() {
@@ -330,7 +362,7 @@ pub async fn run(mut a: LiveArgs) {
                                        let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
                                        let rows: Vec<Row> = t.rows.iter()
                                            .filter_map(|row| desc.render_table_row(row, &rc))
-                                           .map(|row| present_row(row, &a.view_gvr))
+                                           .map(|row| r.present(row))
                                            .collect();
                                        let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
                                    }
@@ -371,6 +403,16 @@ pub async fn run(mut a: LiveArgs) {
                    }
                }
     }
+}
+
+async fn marks_changed(m: &mut Option<watch::Receiver<Arc<pf::Marks>>>) -> Arc<pf::Marks> {
+    let Some(rx) = m else {
+        return std::future::pending().await;
+    };
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+    rx.borrow_and_update().clone()
 }
 
 async fn metrics_changed(m: &mut Option<MetricsSubscription>) -> Option<MetricsSet> {

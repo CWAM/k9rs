@@ -23,6 +23,7 @@ use crate::controller::{AppController, AppState, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
 use crate::root::Root;
+use crate::shell::ExecSettings;
 use crate::terminal_title::{Retitle, TerminalTitle};
 use crate::theme_setup::ThemeSource;
 
@@ -85,6 +86,25 @@ fn user_views(files: &UserFiles) -> Vec<UserColumns> {
             })
         })
         .collect()
+}
+
+/// `k9rs.restore_port_forwards` of `config.yaml`.
+// TODO(phase-2): a field of `K9rsSection` (k9rs-config).
+fn restore_port_forwards(config_dir: Option<&std::path::Path>) -> bool {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Section {
+        restore_port_forwards: bool,
+    }
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct File {
+        k9rs: Section,
+    }
+    config_dir
+        .and_then(|d| std::fs::read_to_string(d.join(k9rs_config::k9rs::CONFIG_FILE)).ok())
+        .and_then(|t| serde_saphyr::from_str::<File>(&t).ok())
+        .is_some_and(|f| f.k9rs.restore_port_forwards)
 }
 
 /// Run the application.
@@ -171,6 +191,17 @@ pub async fn run(cli: Cli) -> Result<()> {
         config_skin: config.ui.skin.clone(),
         mode: ColorMode::detect(),
     };
+    ccfg.exec = std::sync::Arc::new(ExecSettings {
+        legacy_exec: cli.legacy_exec,
+        shell_pod: config.shell_pod.clone(),
+        port_forward_address: config.port_forward_address.clone(),
+        restore_port_forwards: restore_port_forwards(config_dir.as_deref()),
+        forwards_path: ccfg
+            .state_path
+            .as_ref()
+            .map(|p| p.with_file_name("port_forwards.yaml")),
+        ..ExecSettings::default()
+    });
     let context = cli
         .context
         .clone()

@@ -46,6 +46,8 @@ pub enum Command {
     Aliases,
     /// `:crd`.
     Crd,
+    /// `:pf`, `:portforwards`.
+    PortForwards,
     /// `:ctx [name]`.
     Ctx(Option<String>),
     /// `:ns [name]`.
@@ -168,6 +170,7 @@ pub fn parse(input: &str) -> Option<Command> {
         "help" | "?" => return Some(Command::Help),
         "aliases" | "alias" | "a" => return Some(Command::Aliases),
         "crd" | "crds" => return Some(Command::Crd),
+        "pf" | "portforward" | "portforwards" => return Some(Command::PortForwards),
         "ctx" | "context" | "contexts" => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }
@@ -260,6 +263,8 @@ mod tests {
         );
         assert_eq!(parse("aliases"), Some(Command::Aliases));
         assert_eq!(parse("crd"), Some(Command::Crd));
+        assert_eq!(parse("pf"), Some(Command::PortForwards));
+        assert_eq!(parse("portforwards"), Some(Command::PortForwards));
         assert_eq!(parse("help"), Some(Command::Help));
         assert_eq!(parse("   "), None);
     }

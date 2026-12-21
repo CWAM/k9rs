@@ -3,7 +3,8 @@
 //! It speaks enough of the API for `k9rs` (and `kubectl get`) to work against it with no
 //! cluster and no container runtime: discovery (classic and aggregated), LIST/WATCH with
 //! selectors, `Table` and `PartialObjectMetadata` responses, create/patch/delete, `scale`,
-//! pod logs, `metrics.k8s.io` and access reviews. Objects come from the YAML fixtures in
+//! pod logs, `exec`/`attach` (an echo shell, see [`SHELL_PROMPT`]) and `portforward`
+//! (echoes bytes) over WebSocket, `metrics.k8s.io` and access reviews. Objects come from the YAML fixtures in
 //! `fixtures/` and can be mutated at runtime through [`FakeApi::store`].
 //!
 //! ```no_run
@@ -24,6 +25,7 @@ mod patch;
 mod registry;
 mod select;
 mod store;
+mod stream;
 mod synth;
 mod table;
 
@@ -38,6 +40,7 @@ use tokio::task::JoinHandle;
 
 pub use registry::Res;
 pub use store::{ApiError, EvKind, Event, Key, Store};
+pub use stream::PROMPT as SHELL_PROMPT;
 
 const FIXTURES: &[(&str, &str)] = &[
     (
@@ -100,6 +103,7 @@ pub struct FakeApi {
     store: Arc<Store>,
     tasks: Vec<JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
+    streams: http::StreamLog,
 }
 
 impl FakeApi {
@@ -109,7 +113,9 @@ impl FakeApi {
         load(&store, &opts).map_err(io::Error::other)?;
         let listener = tokio::net::TcpListener::bind(opts.bind).await?;
         let addr = listener.local_addr()?;
+        let streams = http::StreamLog::default();
         let shared = Arc::new(http::Shared {
+            streams: streams.clone(),
             store: store.clone(),
             deny: opts.deny.clone(),
             log_interval: opts.log_interval,
@@ -130,6 +136,7 @@ impl FakeApi {
                 store,
                 tasks,
                 runtime: None,
+                streams,
             },
         ))
     }
@@ -153,6 +160,15 @@ impl FakeApi {
     /// `http://127.0.0.1:<port>`.
     pub fn url(&self) -> String {
         format!("http://{}", self.addr)
+    }
+
+    /// Request URIs (path and query) of the `exec`, `attach` and `portforward`
+    /// streams opened so far, oldest first.
+    pub fn stream_requests(&self) -> Vec<String> {
+        self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     /// The object store, for mutating state while a test runs.
