@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::ws::WebSocketUpgrade;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::response::Response;
 use bytes::Bytes;
 use http::{Method, StatusCode, header};
@@ -15,10 +16,15 @@ use serde_json::{Value, json};
 use crate::registry::Res;
 use crate::select::{FieldSelector, Selector};
 use crate::store::{ApiError, Key, Store, WatchStart};
-use crate::{patch, synth, table};
+use crate::{patch, stream, synth, table};
+
+/// Request URIs of the streams that were opened.
+pub type StreamLog = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// State shared by all handlers.
 pub struct Shared {
+    /// Where opened streams are recorded.
+    pub streams: StreamLog,
     /// The object store.
     pub store: Arc<Store>,
     /// Denied verbs (`*` = all); enforced and reported by access reviews.
@@ -131,9 +137,65 @@ fn route(store: &Store, path: &str) -> Route {
     }
 }
 
+/// `exec`, `attach` and `portforward` requests.
+async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> Response {
+    let path = parts.uri.path().to_owned();
+    let (ns, name, sub) = match route(&sh.store, &path) {
+        Route::Resource {
+            group,
+            plural,
+            ns: Some(ns),
+            name: Some(name),
+            sub: Some(sub),
+            ..
+        } if group.is_empty() && plural == "pods" => (ns, name, sub),
+        _ => return err(&ApiError::not_found(format!("path {path}"))),
+    };
+    if sh.deny.iter().any(|d| d == "*" || d == "create") {
+        return err(&ApiError::forbidden(format!("pods/{sub} is forbidden")));
+    }
+    let (_, pods) = sh.store.list("", "pods", Some(&ns));
+    if !pods
+        .iter()
+        .any(|p| p.pointer("/metadata/name").and_then(Value::as_str) == Some(&name))
+    {
+        return err(&ApiError::not_found(format!("pods \"{name}\" not found")));
+    }
+    let upgrade = match WebSocketUpgrade::from_request_parts(parts, sh).await {
+        Ok(u) => u,
+        Err(e) => return err(&ApiError::bad_request(e.to_string())),
+    };
+    sh.streams
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(parts.uri.to_string());
+    match sub.as_str() {
+        "exec" | "attach" => stream::exec(upgrade),
+        "portforward" => {
+            let requested = parts
+                .uri
+                .query()
+                .into_iter()
+                .flat_map(|q| form_urlencoded::parse(q.as_bytes()))
+                .filter(|(k, _)| k == "ports")
+                .flat_map(|(_, v)| {
+                    v.split(',')
+                        .filter_map(|p| p.parse().ok())
+                        .collect::<Vec<u16>>()
+                })
+                .collect();
+            stream::portforward(upgrade, requested)
+        }
+        _ => err(&ApiError::not_found(format!("path {path}"))),
+    }
+}
+
 /// The catch-all handler.
 pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
+    if parts.headers.contains_key(header::UPGRADE) {
+        return stream_upgrade(&sh, &mut parts).await;
+    }
     let body = match axum::body::to_bytes(body, 64 << 20).await {
         Ok(b) => b,
         Err(e) => return err(&ApiError::bad_request(e.to_string())),
