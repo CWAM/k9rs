@@ -5,12 +5,14 @@ A Kubernetes terminal UI written in Rust — a ground-up rewrite of
 capable, borrowing ideas from Lens and from best-in-class Rust CLIs such as
 ripgrep and bat.
 
-> Status: **planning**. No code yet — see the roadmap.
+> Status: **Phase 0 (foundations)**. The workspace, core contracts, TEA loop and CI exist; the binary opens an empty TUI and quits. No cluster features yet — see the roadmap.
 
 ## Docs
 
 | Doc | What it is |
 |---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crate graph, core contracts, data flow |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, adding a resource kind, PR checklist |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Phased plan from skeleton to 1.0 and beyond |
 | [docs/research/](docs/research/) | Source research: k9s architecture, GitHub feature requests, Lens & competitors, Rust ecosystem |
 | [docs/adr/](docs/adr/) | Architecture Decision Records |

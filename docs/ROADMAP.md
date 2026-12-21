@@ -116,17 +116,17 @@ can be measured. Issue numbers refer to `derailed/k9s`.
 Goal: a workspace where it is easier to do the right thing than to cut corners.
 
 - [x] Licence files (`UNLICENSE`, `LICENSE-MIT`, `COPYING`).
-- [ ] Cargo workspace with the crates above, shared `[workspace.dependencies]`, workspace `[lints]` (`clippy::pedantic` warn, `unsafe_code = "forbid"`), `rust-toolchain.toml`, edition 2024.
-- [ ] CI (GitHub Actions) on Linux, macOS and Windows:
+- [x] Cargo workspace with the crates above, shared `[workspace.dependencies]`, workspace `[lints]` (`clippy::pedantic` warn, `unsafe_code = "forbid"`), edition 2024. MSRV is set via `rust-version = "1.95"`; no `rust-toolchain.toml` pin (it would force a toolchain download). `k9rs-jobs` and `k9rs-highlight` are not created yet.
+- [x] CI (GitHub Actions) on Linux, macOS and Windows (workflow written; first run on GitHub pending):
   - fmt, clippy `-D warnings`, nextest, doc tests
   - `cargo-deny` (licences and advisories), `cargo-machete` (unused dependencies)
   - MSRV check and the duplication gate (§6)
-- [ ] `k9rs-testkit`: a fake API server (`wiremock`, or a kube `Client` over `tower-test`) plus a `TestBackend` → `insta` snapshot helper.
+- [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`; `wiremock` variant still to do) plus a `TestBackend` → `insta` snapshot helper.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
-- [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
-- [ ] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
+- [ ] `xtask` (`ci` done; `schema` is a TODO stub): generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
+- [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
-**Exit:** CI is green on 3 OSes. An empty TUI opens and quits, restoring the terminal even on panic. The KWOK benchmark harness runs.
+**Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
 
 ### Phase 1 — Read-only core (`v0.1`) — "browse anything, fast"
 
