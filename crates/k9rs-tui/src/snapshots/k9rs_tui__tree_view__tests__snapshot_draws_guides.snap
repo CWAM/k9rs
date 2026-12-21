@@ -1,0 +1,10 @@
+---
+source: crates/k9rs-tui/src/tree_view.rs
+expression: out
+---
+▾ Deployment/web
+└─ ▾ ReplicaSet/web-7f
+   ├─   Pod/web-7f-a
+   └─   Pod/web-7f-b
+▾ Pod/db-0
+└─   Pod/db-0-sidecar [uses]

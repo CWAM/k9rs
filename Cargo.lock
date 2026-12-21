@@ -1671,6 +1671,7 @@ dependencies = [
  "serde",
  "serde-saphyr 3.1.0",
  "serde_json",
+ "similar",
  "thiserror",
 ]
 
@@ -1698,6 +1699,7 @@ dependencies = [
  "k9rs-config",
  "k9rs-core",
  "k9rs-filter",
+ "k9rs-resources",
  "k9rs-testkit",
  "ratatui",
  "syntect",

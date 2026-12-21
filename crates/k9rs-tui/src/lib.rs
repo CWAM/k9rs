@@ -31,6 +31,7 @@ pub mod syntax;
 pub mod table_view;
 pub mod terminal;
 pub mod theme;
+pub mod tree_view;
 pub mod view_stack;
 pub mod widgets;
 
@@ -45,4 +46,5 @@ pub use prompt::{Prompt, PromptMode};
 pub use shell::Shell;
 pub use table_view::TableView;
 pub use theme::Theme;
+pub use tree_view::TreeView;
 pub use view_stack::ViewStack;
