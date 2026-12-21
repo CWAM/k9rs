@@ -16,15 +16,18 @@
 
 pub mod app;
 pub mod chrome;
+pub mod color;
 pub mod component;
 pub mod detail;
 pub mod home;
 pub mod input;
+pub mod jobs;
 pub mod keymap;
 pub mod log_view;
 pub mod prompt;
 pub mod search;
 pub mod shell;
+pub mod syntax;
 pub mod table_view;
 pub mod terminal;
 pub mod theme;
@@ -32,6 +35,7 @@ pub mod view_stack;
 pub mod widgets;
 
 pub use app::App;
+pub use color::ColorMode;
 pub use component::{Component, KeyHint};
 pub use detail::{DetailView, Highlighter};
 pub use home::Home;

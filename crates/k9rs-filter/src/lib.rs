@@ -18,6 +18,10 @@
 //! * `-l app=web nginx`: a selector and a text clause together. The selector ends
 //!   at the first whitespace that does not continue it, so text follows it.
 //!
+//! * `app=web` (no whitespace, no `-l`): treated as a label selector when the
+//!   whole input parses as one with a value comparison (`=`, `==`, `!=`), like
+//!   k9s's `IsLabelSelector`. `-lapp=web` works too. A bare word (`nginx`) stays a regex.
+//!
 //! `-l` and `-f` must be followed by whitespace, so `-foo` is still a regex.
 //! Only a leading `-l` is recognised. Text such as `nginx -l x` is a regex.
 //!
@@ -124,6 +128,9 @@ impl FilterSpec {
                 }
                 let (sel, end) = label::parse_at(input, start)?;
                 (Some(sel), &input[label::ws_end(b, end)..])
+            } else if let Some(sel) = implicit_selector(input) {
+                // k9s `IsLabelSelector`: `app=web` and `-lapp=web` need no `-l `.
+                (Some(sel), "")
             } else {
                 (None, input)
             };
@@ -153,6 +160,12 @@ impl FilterSpec {
     /// `true` if the filter accepts every row (nothing typed, or only `!`).
     pub fn is_empty(&self) -> bool {
         self.labels.is_none() && !self.inverse && matches!(self.text, Text::All)
+    }
+
+    /// `true` for a non-inverse fuzzy filter (`-f` / `~`): rows carry meaningful
+    /// [`Match::score`]s and callers should rank by them.
+    pub fn ranks_by_score(&self) -> bool {
+        !self.inverse && matches!(self.text, Text::Fuzzy(_))
     }
 
     /// The label selector, if the filter has a `-l` clause. Use it to push the
@@ -203,6 +216,20 @@ impl fmt::Display for FilterSpec {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.source)
     }
+}
+
+/// k9s parity (`IsLabelSelector`): an input without whitespace that parses as a
+/// whole label selector with a value comparison is a selector, so `app=web`
+/// works without `-l`. `-lapp=web` (no space) is accepted too. A bare word such
+/// as `nginx` is a valid selector (key exists) but stays a regex.
+fn implicit_selector(input: &str) -> Option<LabelSelector> {
+    let body = input.strip_prefix("-l").unwrap_or(input);
+    if body.is_empty() || body.contains(char::is_whitespace) {
+        return None;
+    }
+    LabelSelector::parse(body)
+        .ok()
+        .filter(LabelSelector::has_value_requirement)
 }
 
 /// Parse the text clause: optional `!`, then `-f`, `~` or regex.
@@ -788,5 +815,47 @@ mod tests {
         assert!(spec("é").matches("café"));
         assert!(spec("-f cfé").matches("café"));
         assert!(spec("日本").matches_row("日本語", &none()).is_some());
+    }
+
+    // ---- k9s IsLabelSelector parity ----
+
+    #[test]
+    fn bare_selector_without_dash_l() {
+        let s = spec("app=web,env!=dev");
+        assert!(s.label_selector().is_some());
+        assert!(s.matches_row("x", &lbl(&[("app", "web")])).is_some());
+        assert!(
+            s.matches_row("x", &lbl(&[("app", "web"), ("env", "dev")]))
+                .is_none()
+        );
+        assert!(s.matches_row("x", &none()).is_none());
+        // `-lapp=web` (no space) like k9s.
+        assert!(spec("-lapp=web").label_selector().is_some());
+    }
+
+    #[test]
+    fn bare_words_stay_regex() {
+        for t in [
+            "nginx", "!nginx", "=fred", "fred=", "a=b c", "web|api", "-foo",
+        ] {
+            assert!(spec(t).label_selector().is_none(), "{t}");
+        }
+        assert!(spec("nginx").matches("my-nginx"));
+    }
+
+    #[test]
+    fn dash_l_still_works() {
+        let s = spec("-l app=web nginx");
+        assert!(s.label_selector().is_some());
+        assert!(s.matches_row("nginx-1", &lbl(&[("app", "web")])).is_some());
+    }
+
+    #[test]
+    fn ranks_by_score_only_for_plain_fuzzy() {
+        assert!(spec("~ngx").ranks_by_score());
+        assert!(spec("-l a=b ~ngx").ranks_by_score());
+        assert!(!spec("!~ngx").ranks_by_score());
+        assert!(!spec("ngx").ranks_by_score());
+        assert!(!spec("").ranks_by_score());
     }
 }

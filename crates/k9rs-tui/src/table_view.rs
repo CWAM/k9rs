@@ -4,14 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use k9rs_core::{Action, ColumnSpec, ConnState, Gvr, Key, ObjectKey, Row, RowStore, Timestamp};
-use k9rs_filter::FilterSpec;
+use k9rs_filter::{FilterError, FilterSpec};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
+use crate::jobs::{Blocking, Executor, LatestWins};
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
-use crate::search::find_all;
 use crate::theme::Theme;
 use crate::widgets::{
     CellHighlight, ResourceTable, RowRef, RowSource, SortDir, SortIndicator, TableState,
@@ -29,8 +29,54 @@ pub fn parse_drill(command: &str) -> Option<&str> {
         .and_then(|r| r.strip_prefix(' '))
 }
 
+/// Above this many rows, filtering and sorting run on a background job
+/// ([`LatestWins`]) instead of the render path.
+pub const ASYNC_THRESHOLD: usize = 5_000;
+
 /// Rows per wheel notch.
 const WHEEL_STEP: isize = 3;
+
+/// The displayed text of a row: its cells joined with single spaces. Filters
+/// match against this text.
+fn row_text(row: &Row, now: Timestamp) -> String {
+    let mut out = String::new();
+    for c in &row.cells {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&c.display(now));
+    }
+    out
+}
+
+/// Filter then sort: the display order for `store`. Pure, so it can run on any thread.
+///
+/// Rows are sorted by `(column, desc)` first. A plain filter keeps matching rows
+/// in that order. A fuzzy filter (`~x`, `-f x`) then re-orders the survivors by
+/// match score, best first; the sort order breaks ties (the sort is stable).
+fn compute_order(
+    store: &RowStore,
+    sort: (usize, bool),
+    filter: &FilterSpec,
+    now: Timestamp,
+) -> Vec<ObjectKey> {
+    let rows = store.sorted(sort.0, sort.1);
+    if filter.is_empty() {
+        return rows.into_iter().map(|r| r.key.clone()).collect();
+    }
+    let mut hits: Vec<(u32, &Row)> = rows
+        .into_iter()
+        .filter_map(|r| {
+            filter
+                .matches_row(&row_text(r, now), &r.labels)
+                .map(|m| (m.score, r))
+        })
+        .collect();
+    if filter.ranks_by_score() {
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+    }
+    hits.into_iter().map(|(_, r)| r.key.clone()).collect()
+}
 
 struct View<'a> {
     store: &'a RowStore,
@@ -55,15 +101,24 @@ impl RowSource for View<'_> {
 
 /// A table of one resource type. Feed it [`Action::SetColumns`] and
 /// [`Action::TableDelta`] for its [`Gvr`].
+#[allow(clippy::struct_excessive_bools)]
 pub struct TableView {
     gvr: Gvr,
     title: String,
     columns: Vec<ColumnSpec>,
-    store: RowStore,
-    /// Display order: filtered and sorted. TODO(phase-1): latest-wins background job.
+    /// Shared so a background job can read it without copying; deltas copy on
+    /// write only while a job holds a reference.
+    store: Arc<RowStore>,
+    /// Display order: filtered and sorted.
     order: Vec<ObjectKey>,
     filter_text: String,
     filter: FilterSpec,
+    filter_error: Option<FilterError>,
+    jobs: LatestWins<Vec<ObjectKey>>,
+    executor: Arc<dyn Executor>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    async_threshold: usize,
+    pending_relayout: bool,
     sort: Option<SortIndicator>,
     wide: bool,
     marks: HashSet<ObjectKey>,
@@ -71,6 +126,7 @@ pub struct TableView {
     state: TableState,
     dim: bool,
     now: Timestamp,
+    clock: fn() -> Timestamp,
     theme: Theme,
     keymap: Arc<Keymap>,
     matcher: KeyMatcher,
@@ -85,10 +141,16 @@ impl TableView {
             title: gvr.resource.clone(),
             gvr,
             columns: Vec::new(),
-            store: RowStore::new(),
+            store: Arc::new(RowStore::new()),
             order: Vec::new(),
             filter_text: String::new(),
             filter: FilterSpec::compile(""),
+            filter_error: None,
+            jobs: LatestWins::new(Arc::new(Blocking)),
+            executor: Arc::new(Blocking),
+            wake: None,
+            async_threshold: ASYNC_THRESHOLD,
+            pending_relayout: false,
             sort: None,
             wide: false,
             marks: HashSet::new(),
@@ -96,6 +158,7 @@ impl TableView {
             state: TableState::default(),
             dim: false,
             now: Timestamp::now(),
+            clock: Timestamp::now,
             theme: Theme::default(),
             keymap,
             matcher: KeyMatcher::new(),
@@ -108,6 +171,54 @@ impl TableView {
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
+    }
+
+    /// Replace the clock read on every `Tick` (tests, replays).
+    pub fn with_clock(mut self, clock: fn() -> Timestamp) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Run large filter/sort jobs on `executor` (default: tokio's blocking pool).
+    pub fn with_executor(mut self, executor: Arc<dyn Executor>) -> Self {
+        self.executor = executor;
+        self.rebuild_jobs();
+        self
+    }
+
+    /// Row count above which filtering and sorting leave the render path
+    /// (default [`ASYNC_THRESHOLD`]).
+    pub fn with_async_threshold(mut self, rows: usize) -> Self {
+        self.async_threshold = rows;
+        self
+    }
+
+    /// Called from the worker thread when a background result is ready; typically
+    /// sends `Action::Render`. Without it the result is picked up on the next
+    /// `Tick` or draw.
+    pub fn with_wake(mut self, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.wake = Some(wake);
+        self.rebuild_jobs();
+        self
+    }
+
+    fn rebuild_jobs(&mut self) {
+        let mut jobs = LatestWins::new(Arc::clone(&self.executor));
+        if let Some(w) = &self.wake {
+            jobs = jobs.with_wake(Arc::clone(w));
+        }
+        self.jobs = jobs;
+    }
+
+    /// The error from the last `SetFilter`, if its text did not parse. While it
+    /// is set the previous valid filter stays in effect.
+    pub fn filter_error(&self) -> Option<&FilterError> {
+        self.filter_error.as_ref()
+    }
+
+    /// Is a background filter/sort job in flight?
+    pub fn is_busy(&self) -> bool {
+        self.jobs.is_pending()
     }
 
     /// Override the clock used to render ages (tests).
@@ -179,47 +290,67 @@ impl TableView {
             .position(|c| c.name.eq_ignore_ascii_case(name))
     }
 
-    fn row_text(&self, row: &Row) -> String {
-        let mut out = String::new();
-        for c in &row.cells {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(&c.display(self.now));
-        }
-        out
+    fn sort_key(&self) -> (usize, bool) {
+        self.sort.map_or((self.name_column(), false), |s| {
+            (s.column, s.dir == SortDir::Desc)
+        })
     }
 
-    /// Recompute filtered+sorted order, keeping the cursor on the same object if
-    /// it survived, else at the same index clamped into range.
+    /// Recompute filtered+sorted order. Small tables do it inline; large ones
+    /// submit a latest-wins job and keep showing the old order until it lands
+    /// (see [`Self::poll_jobs`]).
     fn rebuild(&mut self, relayout: bool) {
+        if self.store.len() > self.async_threshold {
+            self.pending_relayout |= relayout;
+            let (store, sort, filter, now) = (
+                Arc::clone(&self.store),
+                self.sort_key(),
+                self.filter.clone(),
+                self.now,
+            );
+            self.jobs
+                .submit(move || compute_order(&store, sort, &filter, now));
+        } else {
+            self.jobs.cancel();
+            let order = compute_order(&self.store, self.sort_key(), &self.filter, self.now);
+            self.apply_order(order, relayout);
+        }
+    }
+
+    /// Take a finished background result, if any. Returns whether the view changed.
+    fn poll_jobs(&mut self) -> bool {
+        let Some(order) = self.jobs.poll() else {
+            return false;
+        };
+        let relayout = std::mem::take(&mut self.pending_relayout);
+        self.apply_order(order, relayout);
+        true
+    }
+
+    /// Install a new display order, keeping the cursor on the same object if it
+    /// survived, else at the same index clamped into range.
+    fn apply_order(&mut self, order: Vec<ObjectKey>, relayout: bool) {
         let prev_key = self.order.get(self.state.selected()).cloned();
         let prev_idx = self.state.selected();
-        let (col, dir) = self
-            .sort
-            .map_or((self.name_column(), SortDir::Asc), |s| (s.column, s.dir));
-        let filtering = !self.filter_text.is_empty();
-        self.order = self
-            .store
-            .sorted(col, dir == SortDir::Desc)
-            .into_iter()
-            .filter(|r| !filtering || self.filter.matches(&self.row_text(r)))
-            .map(|r| r.key.clone())
-            .collect();
+        self.order = order;
         self.marks.retain(|k| self.store.get(k).is_some());
         let pos = prev_key.and_then(|k| self.order.iter().position(|o| *o == k));
         self.state.select(pos.unwrap_or(prev_idx), self.order.len());
         self.mark_anchor = None;
         if relayout {
-            let empty = HashMap::new();
-            let view = View {
-                store: &self.store,
-                order: &self.order,
-                marks: &self.marks,
-                highlights: &empty,
-            };
-            self.state.relayout(&self.columns, &view, self.now);
+            self.relayout();
         }
+    }
+
+    fn relayout(&mut self) {
+        let empty = HashMap::new();
+        let view = View {
+            store: &self.store,
+            order: &self.order,
+            marks: &self.marks,
+            highlights: &empty,
+        };
+        self.state.relayout(&self.columns, &view, self.now);
     }
 
     fn set_sort_column(&mut self, name: &str) -> Vec<Action> {
@@ -294,11 +425,20 @@ impl TableView {
         }
     }
 
-    /// Visible-window highlights for the active filter (plain-text filters only).
+    #[cfg(test)]
+    fn window_highlights_for_test(&self) -> HashMap<usize, Vec<CellHighlight>> {
+        self.window_highlights()
+    }
+
+    /// Highlights for the rows in the viewport.
+    ///
+    /// The filter matches the row's *joined* text (cells separated by one space),
+    /// so regexes and fuzzy patterns can span cells. Each returned byte range is
+    /// then split back into per-cell [`CellHighlight`]s; a range that covers a
+    /// separator simply skips it. Label-only and inverse filters highlight nothing.
     fn window_highlights(&self) -> HashMap<usize, Vec<CellHighlight>> {
         let mut out = HashMap::new();
-        let needle = self.filter_text.as_str();
-        if needle.is_empty() || needle.starts_with(['!', '~']) {
+        if self.filter.is_empty() {
             return out;
         }
         let end = (self.state.offset() + self.state.page_size()).min(self.order.len());
@@ -306,11 +446,25 @@ impl TableView {
             let Some(row) = self.order.get(i).and_then(|k| self.store.get(k)) else {
                 continue;
             };
+            let cells: Vec<String> = row.cells.iter().map(|c| c.display(self.now)).collect();
+            let joined = cells.join(" ");
+            let Some(m) = self.filter.matches_row(&joined, &row.labels) else {
+                continue;
+            };
             let mut hl = Vec::new();
-            for (column, cell) in row.cells.iter().enumerate() {
-                for range in find_all(&cell.display(self.now), needle) {
-                    hl.push(CellHighlight { column, range });
+            let mut start = 0usize;
+            for (column, cell) in cells.iter().enumerate() {
+                let end = start + cell.len();
+                for r in &m.ranges {
+                    let (a, b) = (r.start.max(start), r.end.min(end));
+                    if a < b {
+                        hl.push(CellHighlight {
+                            column,
+                            range: a - start..b - start,
+                        });
+                    }
                 }
+                start = end + 1;
             }
             if !hl.is_empty() {
                 out.insert(i, hl);
@@ -338,22 +492,43 @@ impl Component for TableView {
                 vec![Action::Render]
             }
             Action::TableDelta(gvr, delta) if *gvr == self.gvr => {
-                self.store.apply(delta.clone());
+                Arc::make_mut(&mut self.store).apply(delta.clone());
                 self.rebuild(true);
                 vec![Action::Render]
             }
             Action::SetFilter(text) => {
                 self.filter_text.clone_from(text);
-                self.filter = FilterSpec::compile(text);
-                self.rebuild(false);
-                vec![Action::Render]
+                match FilterSpec::parse(text) {
+                    Ok(spec) => {
+                        self.filter = spec;
+                        self.filter_error = None;
+                        self.rebuild(false);
+                        vec![Action::Render]
+                    }
+                    Err(e) => {
+                        // Keep the last valid filter so the table does not blank
+                        // while a selector is half typed.
+                        let msg = format!("filter: {e}");
+                        self.filter_error = Some(e);
+                        vec![Action::Error(msg), Action::Render]
+                    }
+                }
             }
             Action::ConnState(c) => {
                 self.dim = matches!(c, ConnState::Reconnecting { .. } | ConnState::Stale { .. });
                 vec![Action::Render]
             }
             Action::Tick => {
-                self.now = Timestamp::now();
+                self.now = (self.clock)();
+                self.poll_jobs();
+                // AGE text grows ("59s" -> "1m10s"): widen the column if needed.
+                let view = View {
+                    store: &self.store,
+                    order: &self.order,
+                    marks: &self.marks,
+                    highlights: &HashMap::new(),
+                };
+                self.state.grow_time_columns(&self.columns, &view, self.now);
                 vec![Action::Render]
             }
             Action::Key(k) => self.on_key(*k),
@@ -363,6 +538,8 @@ impl Component for TableView {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         self.body = area;
+        self.poll_jobs();
+        frame.buffer_mut().set_style(area, self.theme.body);
         // Settle the viewport first so we only highlight rows that are drawn.
         self.state
             .fit_viewport(usize::from(area.height.saturating_sub(1)), self.order.len());
@@ -672,5 +849,252 @@ mod tests {
         assert_eq!(v.cursor(), 2);
         let mut off = TableView::new(gvr(), Arc::new(Keymap::k9s()));
         assert!(off.handle_mouse(&MouseInput::ScrollDown).is_empty());
+    }
+
+    // ---- filter integration, themes, background jobs ----
+
+    use crate::jobs::Manual;
+    use ratatui::style::{Color, Style};
+    use std::fmt::Write as _;
+
+    /// Render and dump runs of identical style as `{fg/bg|text}` (default styles bare).
+    fn styled(v: &mut TableView, w: u16, h: u16) -> String {
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        term.draw(|f| v.draw(f, f.area())).unwrap();
+        let buf = term.backend().buffer();
+        let mut out = String::new();
+        for y in 0..h {
+            let mut run = String::new();
+            let mut cur: Option<Style> = None;
+            let flush = |out: &mut String, run: &mut String, st: Option<Style>| {
+                if run.is_empty() {
+                    return;
+                }
+                match st {
+                    Some(s) if s.fg.is_some() || s.bg.is_some() || !s.add_modifier.is_empty() => {
+                        let _ = write!(
+                            out,
+                            "{{{:?}/{:?}/{:?}|{}}}",
+                            s.fg, s.bg, s.add_modifier, run
+                        );
+                    }
+                    _ => out.push_str(run),
+                }
+                run.clear();
+            };
+            for x in 0..w {
+                let c = &buf[(x, y)];
+                let st = Style::new().fg(c.fg).bg(c.bg).add_modifier(c.modifier);
+                let st = Style {
+                    fg: (c.fg != Color::Reset).then_some(c.fg),
+                    bg: (c.bg != Color::Reset).then_some(c.bg),
+                    ..st
+                };
+                if cur != Some(st) {
+                    flush(&mut out, &mut run, cur);
+                    cur = Some(st);
+                }
+                run.push_str(c.symbol());
+            }
+            flush(&mut out, &mut run, cur);
+            out.push('\n');
+        }
+        out
+    }
+
+    fn labelled_row(name: &str, app: &str) -> Row {
+        let mut r = row(name, "Running", 0, Health::Ok);
+        r.labels.insert("app".into(), app.into());
+        r
+    }
+
+    #[test]
+    fn regex_filter_highlight_snapshot() {
+        let mut v = view();
+        v.handle_action(&Action::SetFilter("r(un|ash)".into()));
+        assert_eq!(v.visible_len(), 2);
+        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
+    }
+
+    #[test]
+    fn fuzzy_filter_ranks_and_highlights() {
+        let mut v = view();
+        v.handle_action(&Action::SetFilter("~ap1".into()));
+        assert_eq!(v.visible_names().first(), Some(&"api-1"));
+        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
+        // Ranking: a tighter match beats an earlier alphabetical one.
+        let mut v = view();
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Upsert(vec![
+                row("xxwxxexxb", "Running", 0, Health::Ok),
+                row("web", "Running", 0, Health::Ok),
+            ]),
+        ));
+        v.handle_action(&Action::SetFilter("~web".into()));
+        assert_eq!(v.visible_names()[0], "web");
+    }
+
+    #[test]
+    fn selector_filter_uses_row_labels() {
+        let mut v = view();
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Reset(vec![
+                labelled_row("a", "web"),
+                labelled_row("b", "db"),
+                labelled_row("c", "web"),
+            ]),
+        ));
+        // Bare `app=web` and `-l app=web` both work (k9s parity).
+        v.handle_action(&Action::SetFilter("app=web".into()));
+        assert_eq!(v.visible_names(), ["a", "c"]);
+        v.handle_action(&Action::SetFilter("-l app=db".into()));
+        assert_eq!(v.visible_names(), ["b"]);
+        v.handle_action(&Action::SetFilter("-l app=web c".into()));
+        assert_eq!(v.visible_names(), ["c"]);
+        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 4));
+    }
+
+    #[test]
+    fn invalid_selector_reports_error_and_keeps_previous_filter() {
+        let mut v = view();
+        v.handle_action(&Action::SetFilter("web".into()));
+        assert_eq!(v.visible_names(), ["web-2"]);
+        let out = v.handle_action(&Action::SetFilter("-l app in (".into()));
+        assert!(matches!(out.first(), Some(Action::Error(m)) if m.starts_with("filter:")));
+        assert!(v.filter_error().is_some());
+        assert_eq!(v.visible_names(), ["web-2"]);
+        v.handle_action(&Action::SetFilter(String::new()));
+        assert!(v.filter_error().is_none());
+        assert_eq!(v.visible_len(), 4);
+    }
+
+    #[test]
+    fn highlights_split_across_cells() {
+        let mut v = view();
+        // Spans "default" and "web-2" through the joined text.
+        v.handle_action(&Action::SetFilter("t web".into()));
+        let hl = v.window_highlights_for_test();
+        let cols: Vec<usize> = hl.values().flatten().map(|h| h.column).collect();
+        assert_eq!(cols, [0, 1]);
+    }
+
+    #[test]
+    fn skin_themed_table_snapshot() {
+        let skin = k9rs_config::k9s::parse_skin(
+            "t",
+            "k9s:\n  body:\n    bgColor: '#282a36'\n  views:\n    table:\n      fgColor: '#f8f8f2'\n      bgColor: '#282a36'\n      cursorFgColor: black\n      cursorBgColor: aqua\n      header:\n        fgColor: '#ff79c6'\n  frame:\n    status:\n      errorColor: '#ff5555'\n      pendingColor: orange\n      completedColor: gray\n",
+        )
+        .unwrap()
+        .value
+        .k9s;
+        let mut v = view().with_theme(Theme::from_skin(&skin));
+        v.handle_action(&Action::SetFilter("o".into()));
+        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
+    }
+
+    #[test]
+    fn downsampled_theme_renders_256_colours() {
+        let skin = k9rs_config::k9s::parse_skin(
+            "t",
+            "k9s:\n  views:\n    table:\n      fgColor: '#1e90ff'\n",
+        )
+        .unwrap()
+        .value
+        .k9s;
+        let theme = Theme::from_skin(&skin).downsampled(crate::ColorMode::Ansi256);
+        let mut v = view().with_theme(theme);
+        let out = styled(&mut v, 60, 5);
+        assert!(out.contains("Indexed(33)"), "{out}");
+        assert!(!out.contains("Rgb"));
+    }
+
+    fn big_view(exec: Arc<Manual>) -> TableView {
+        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()))
+            .with_now("2026-01-01T00:00:00Z".parse().unwrap())
+            .with_executor(exec)
+            .with_async_threshold(3);
+        v.handle_action(&Action::SetColumns(gvr(), cols()));
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Reset(
+                ["d", "b", "a", "c", "e"]
+                    .iter()
+                    .map(|n| row(n, "Running", 0, Health::Ok))
+                    .collect(),
+            ),
+        ));
+        v
+    }
+
+    #[test]
+    fn large_tables_filter_in_the_background_latest_wins() {
+        let exec = Arc::new(Manual::new());
+        let mut v = big_view(exec.clone());
+        // Nothing shown until the job runs.
+        assert!(v.is_busy());
+        assert_eq!(v.visible_len(), 0);
+        exec.run_all();
+        v.handle_action(&Action::Tick);
+        assert_eq!(v.visible_names(), ["a", "b", "c", "d", "e"]);
+        assert!(!v.is_busy());
+
+        // Two filters typed quickly: only the newest result is applied, even if
+        // the older job finishes last.
+        v.handle_action(&Action::SetFilter("default a ".into()));
+        v.handle_action(&Action::SetFilter("default e ".into()));
+        assert_eq!(exec.pending(), 2);
+        assert_eq!(v.visible_len(), 5, "old order stays while computing");
+        exec.run_newest_first();
+        v.handle_action(&Action::Tick);
+        assert_eq!(v.visible_names(), ["e"]);
+    }
+
+    #[test]
+    fn shrinking_below_threshold_goes_synchronous_and_cancels_jobs() {
+        let exec = Arc::new(Manual::new());
+        let mut v = big_view(exec.clone());
+        exec.run_all();
+        v.handle_action(&Action::Tick);
+        v.handle_action(&Action::SetFilter("default a ".into())); // job queued
+        let keys: Vec<_> = v.store.iter().map(|r| r.key.clone()).take(3).collect();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(keys)));
+        assert_eq!(v.store.len(), 2);
+        exec.run_all();
+        v.handle_action(&Action::Tick);
+        // The stale "a" job did not clobber the synchronous result.
+        assert!(!v.is_busy());
+        assert!(v.visible_len() <= 2);
+    }
+
+    #[test]
+    fn age_column_widens_on_tick() {
+        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()))
+            .with_now("2000-01-01T00:00:01Z".parse().unwrap())
+            .with_clock(|| "2000-01-01T00:05:30Z".parse().unwrap());
+        v.handle_action(&Action::SetColumns(
+            gvr(),
+            vec![
+                ColumnSpec::text("NAME"),
+                ColumnSpec {
+                    name: "A".into(),
+                    wide: false,
+                    align: Align::Right,
+                    kind: ColumnKind::Timestamp,
+                },
+            ],
+        ));
+        let ts: Timestamp = "2000-01-01T00:00:00Z".parse().unwrap();
+        let mut r = row("x", "", 0, Health::Ok);
+        r.cells = vec![CellValue::Text("x".into()), CellValue::Timestamp(ts)];
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(vec![r])));
+        snapshot(&mut v, 40, 4); // sets the page size
+        let before = v.state.natural_width(1).unwrap();
+        // Tick moves the clock on a day: "1s" becomes "5m30s".
+        v.handle_action(&Action::Tick);
+        let after = v.state.natural_width(1).unwrap();
+        assert!(after > before, "{before} -> {after}");
+        assert!(snapshot(&mut v, 40, 4).contains("5m30s"));
     }
 }

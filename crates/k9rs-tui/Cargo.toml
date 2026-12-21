@@ -14,6 +14,8 @@ workspace = true
 [dependencies]
 k9rs-core.workspace = true
 k9rs-filter.workspace = true
+k9rs-config.workspace = true
+syntect.workspace = true
 jiff.workspace = true
 thiserror.workspace = true
 unicode-width.workspace = true

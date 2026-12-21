@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use k9rs_core::{Align, CellValue, ColumnSpec, Row, Timestamp};
+use k9rs_core::{Align, CellValue, ColumnKind, ColumnSpec, Row, Timestamp};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -183,6 +183,49 @@ impl TableState {
                 *w = (*w).min(MAX_COL);
             }
         }
+    }
+
+    /// Widen the natural width of time columns (`Timestamp`/`Duration`: AGE and
+    /// friends) when the visible rows now render wider than before, for example
+    /// `59s` becoming `1m10s`. Cheap: it measures only the visible window, and
+    /// never shrinks (shrinking would make columns jitter). Returns whether
+    /// anything changed. Call it on `Tick`.
+    pub fn grow_time_columns(
+        &mut self,
+        columns: &[ColumnSpec],
+        source: &dyn RowSource,
+        now: Timestamp,
+    ) -> bool {
+        let time_cols: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c.kind, ColumnKind::Timestamp | ColumnKind::Duration))
+            .map(|(i, _)| i)
+            .collect();
+        if time_cols.is_empty() {
+            return false;
+        }
+        let end = (self.offset + self.page.max(1)).min(source.len());
+        let mut changed = false;
+        for i in self.offset..end {
+            let Some(r) = source.get(i) else { continue };
+            for &c in &time_cols {
+                let (Some(cell), Some(nat)) = (r.row.cells.get(c), self.natural.get_mut(c)) else {
+                    continue;
+                };
+                let w = display_width(cell, now).min(MAX_COL);
+                if w > *nat {
+                    *nat = w;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// The natural width computed for column `col` (tests).
+    pub fn natural_width(&self, col: usize) -> Option<u16> {
+        self.natural.get(col).copied()
     }
 
     /// Final widths for the visible columns given the available width. Pure and

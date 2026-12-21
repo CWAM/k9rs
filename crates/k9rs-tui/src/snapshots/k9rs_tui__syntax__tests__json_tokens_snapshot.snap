@@ -1,0 +1,10 @@
+---
+source: crates/k9rs-tui/src/syntax.rs
+expression: "out.join(\"\\n\")"
+---
+:[{]
+_[  ]K["name"]:[:]_[ ]:["]s[nginx]:[",]
+_[  ]K["n"]:[:]_[ ]n[3]:[,]
+_[  ]K["ok"]:[:]_[ ]c[true]:[,]
+_[  ]K["l"]:[:]_[ ]:[[]n[1]:[,]_[ ]c[null]:[]]
+:[}]
