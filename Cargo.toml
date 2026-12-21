@@ -17,6 +17,7 @@ k9rs-core = { path = "crates/k9rs-core", version = "0.0.1" }
 k9rs-filter = { path = "crates/k9rs-filter", version = "0.0.1" }
 k9rs-config = { path = "crates/k9rs-config", version = "0.0.1" }
 k9rs-resources = { path = "crates/k9rs-resources", version = "0.0.1" }
+k9rs-helm = { path = "crates/k9rs-helm", version = "0.0.1" }
 k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
 k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
 k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
@@ -36,6 +37,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 futures = "0.3"
 
 # text / data
+base64 = "0.22"
+flate2 = "1"
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
@@ -46,6 +49,7 @@ schemars = "1.2"
 regex = "1.13"
 sha2 = "0.10"
 nucleo-matcher = "0.3"
+similar = "2"
 indexmap = "2"
 jiff = "1"
 compact_str = { version = "0.9", features = ["serde"] }

@@ -1,0 +1,23 @@
+---
+source: crates/k9rs-helm/tests/helm.rs
+expression: "diff(&a, &b)"
+---
+## values
+--- rev 1
++++ rev 2
+@@ -1,4 +1,4 @@
+ debug: null
+ image:
+   tag: v2
+-replicas: 3
++replicas: 5
+
+## manifest
+--- rev 1
++++ rev 2
+@@ -2,4 +2,4 @@
+ metadata:
+   name: web
+ spec:
+-  replicas: 1
++  replicas: 2

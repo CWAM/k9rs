@@ -1,0 +1,8 @@
+---
+source: crates/k9rs-helm/tests/helm.rs
+expression: "values_yaml(&r, true)"
+---
+image:
+  pull: Always
+  tag: v2
+replicas: 3

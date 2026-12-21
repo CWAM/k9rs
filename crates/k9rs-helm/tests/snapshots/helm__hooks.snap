@@ -1,0 +1,8 @@
+---
+source: crates/k9rs-helm/tests/helm.rs
+expression: hooks(&r)
+---
+---
+# Source: t/job.yaml
+# Events: pre-install
+kind: Job

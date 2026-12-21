@@ -1,0 +1,8 @@
+---
+source: crates/k9rs-helm/tests/helm.rs
+expression: "dump(&list, now)"
+---
+Warn | prod | db | 1 | pending-install | nginx-1.0.0 | 1.25 | chart is in an invalid state | 24h
+Completed | prod | gone | 1 | uninstalled | nginx-1.0.0 | 1.25 | chart is in an invalid state | 24h
+Ok | prod | ok | 4 | deployed | nginx-1.0.0 | 1.25 |  | 24h
+Error | prod | web | 2 | failed | nginx-1.0.0 | 1.25 | chart is in an invalid state | 24h
