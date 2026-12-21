@@ -1384,9 +1384,10 @@ version = "0.0.1"
 dependencies = [
  "http",
  "insta",
- "k9rs-core",
+ "k8s-openapi",
  "kube",
  "ratatui",
+ "serde_json",
  "tokio",
  "tower-test",
 ]
@@ -1399,6 +1400,7 @@ dependencies = [
  "futures",
  "k9rs-core",
  "k9rs-filter",
+ "k9rs-testkit",
  "ratatui",
  "tokio",
 ]
