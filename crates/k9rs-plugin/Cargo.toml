@@ -13,3 +13,4 @@ workspace = true
 
 [dependencies]
 k9rs-config.workspace = true
+thiserror.workspace = true

@@ -1,50 +1,26 @@
-//! Plugin model. Phase 0 provides only `$VAR` expansion for k9s-style shell
-//! plugins (ADR-0006, tier 1); the runner arrives with Phase 2.
+//! Plugin engine for k9rs, Tier 0 (ADR-0006): full k9s `plugins.yaml` compatibility.
+//!
+//! This crate is pure logic. It loads plugin definitions, normalises shortcuts,
+//! resolves which plugins bind in a view, expands variables, validates inputs,
+//! and produces argv-level [`CommandSpec`]s. It never starts a process and never
+//! builds a shell string; the binary executes the returned specs.
+//!
+//! Entry points: [`PluginSet::from_config`], [`PluginSet::plugins_for`],
+//! [`Vars::from_selection`], [`required_inputs`] / [`validate_inputs`] and
+//! [`build_command`].
 
-use std::collections::BTreeMap;
+pub mod command;
+pub mod inputs;
+pub mod key;
+pub mod scope;
+pub mod set;
+pub mod vars;
 
-use k9rs_config::Config;
-
-/// Expand `$NAME` references in `template` using `vars`. Unknown names are left as-is.
-pub fn expand_vars(template: &str, vars: &BTreeMap<String, String>) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    while let Some(i) = rest.find('$') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let end = after
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .unwrap_or(after.len());
-        let name = &after[..end];
-        match vars.get(name) {
-            Some(v) if !name.is_empty() => out.push_str(v),
-            _ => {
-                out.push('$');
-                out.push_str(name);
-            }
-        }
-        rest = &after[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Whether plugins may run mutating commands under `config`.
-pub fn plugins_allowed_to_mutate(config: &Config) -> bool {
-    !config.read_only
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expands() {
-        let vars = BTreeMap::from([("NAME".to_owned(), "web".to_owned())]);
-        assert_eq!(
-            expand_vars("kubectl logs $NAME -n $NS", &vars),
-            "kubectl logs web -n $NS"
-        );
-        assert_eq!(expand_vars("cost $5 $", &vars), "cost $5 $");
-    }
-}
+pub use command::{CommandSpec, PipeError, build_command, parse_pipe, split_words};
+pub use inputs::{
+    InputError, InputKind, InputSpec, check_definitions, required_inputs, validate_inputs,
+};
+pub use key::{KeyError, Shortcut, parse_shortcut};
+pub use scope::{ALL_SCOPE, ScopeCtx, scope_matches, scopes_overlap};
+pub use set::{PluginEntry, PluginSet, PluginWarning};
+pub use vars::{ClusterInfo, NA, Selection, Vars};
