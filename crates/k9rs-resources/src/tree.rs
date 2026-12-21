@@ -446,6 +446,8 @@ fn extract_links(resource: &str, obj: &Value) -> Links {
 /// Everything a Pod spec uses by name.
 fn pod_refs(spec: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
+    // TODO(phase-3): link ephemeral volumes (`volumes[].ephemeral`, PVC `<pod>-<volume>`)
+    // and StatefulSet `volumeClaimTemplates` (PVC `<template>-<sts>-<ordinal>`) directly.
     for vol in arr(spec, "volumes") {
         if let Some(n) = path_str(vol, &["configMap", "name"]) {
             out.push(("configmaps", n));
