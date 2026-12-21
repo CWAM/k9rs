@@ -1,7 +1,8 @@
 //! Messages between the UI root and the controller.
 
-use k9rs_core::Gvr;
+use k9rs_core::{Gvr, Key};
 use k9rs_tui::chrome::Rbac;
+use k9rs_tui::{Dialog, DialogValue, KeyHint, Selection};
 
 /// What the user wants done with the selected row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,21 @@ pub enum CtlMsg {
     LogWindow(crate::logs::Window),
     /// `x` in a secret's detail view: toggle decoded values.
     ToggleDecode,
+    /// A key the top table did not consume: the controller looks it up in the
+    /// action table and the plugins of the view.
+    Key {
+        /// The key.
+        key: Key,
+        /// What the view had selected when it was pressed.
+        selection: Selection,
+    },
+    /// The answer to a dialog opened with [`UiCmd::Dialog`]; `None` = cancelled.
+    Dialog {
+        /// Token of the dialog.
+        token: u64,
+        /// The answer.
+        value: Option<DialogValue>,
+    },
 }
 
 /// Controller → UI. Applied by [`crate::root::Root`] before it handles its next action.
@@ -75,4 +91,18 @@ pub enum UiCmd {
     Rbac(Rbac),
     /// Prompt completion words.
     Completions(Vec<String>),
+    /// Show a modal dialog; answer with [`CtlMsg::Dialog`].
+    Dialog {
+        /// Token to answer with.
+        token: u64,
+        /// The dialog.
+        dialog: Box<dyn Dialog>,
+    },
+    /// Footer hints (actions and plugins) of the table view `view`.
+    Hints {
+        /// The view's unique GVR.
+        view: Gvr,
+        /// Hints to show after the view's own.
+        hints: Vec<KeyHint>,
+    },
 }

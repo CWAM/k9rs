@@ -11,7 +11,7 @@ use ratatui::widgets::Block;
 use crate::chrome::{
     ChromeOptions, Flash, FlashLevel, Header, draw_crumbs, draw_footer, frame_block,
 };
-use crate::component::{Component, KeyHint};
+use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 use crate::keymap::{Keymap, Lookup, ids};
 use crate::prompt::{Prompt, PromptMode};
@@ -34,6 +34,7 @@ pub struct Shell {
     keymap: Arc<Keymap>,
     filter_active: bool,
     options: ChromeOptions,
+    extra_hints: Vec<KeyHint>,
 }
 
 impl Shell {
@@ -48,6 +49,7 @@ impl Shell {
             keymap,
             filter_active: false,
             options: ChromeOptions::default(),
+            extra_hints: Vec::new(),
         }
     }
 
@@ -57,6 +59,19 @@ impl Shell {
         self.header.logo = !options.logoless;
         self.options = options;
         self
+    }
+
+    /// Footer hints appended after the top view's own (action keys, plugin keys).
+    pub fn set_extra_hints(&mut self, hints: Vec<KeyHint>) {
+        self.extra_hints = hints;
+    }
+
+    /// Drop every view, keeping the header, prompt completions and flash line.
+    /// Push a view before the next draw.
+    pub fn reset_views(&mut self) {
+        self.filter_active = false;
+        self.extra_hints.clear();
+        self.stack = ViewStack::new();
     }
 
     /// Push a view on top of the stack (a fresh view clears the filter state).
@@ -199,7 +214,10 @@ impl Component for Shell {
         } else {
             self.flash.draw(frame, status, &self.theme);
         }
-        let mut hints = self.stack.hints();
+        // View-specific action and plugin keys first: they are what the footer
+        // drops last on narrow terminals.
+        let mut hints = self.extra_hints.clone();
+        hints.extend(self.stack.hints());
         hints.extend([
             KeyHint::new(first_key(&self.keymap, ids::COMMAND), "cmd"),
             KeyHint::new(first_key(&self.keymap, ids::FILTER), "filter"),
@@ -223,6 +241,10 @@ impl Component for Shell {
 
     fn title(&self) -> String {
         self.stack.title()
+    }
+
+    fn selection(&self) -> Option<Selection> {
+        self.stack.selection()
     }
 }
 

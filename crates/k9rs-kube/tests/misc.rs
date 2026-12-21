@@ -92,6 +92,22 @@ async fn namespaced_pod_metrics_path() {
 }
 
 #[tokio::test]
+async fn subresource_access_review_sends_resource_and_subresource() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req| {
+        let mut out = req.json_body().unwrap();
+        out["status"] = json!({"allowed": false});
+        Reply::Json(201, out)
+    });
+    let cache = AccessCache::new(client);
+    let exec = Gvr::pods().with_resource("pods/exec");
+    assert!(!cache.can_i("create", &exec, Some("ns")).await);
+    let sent = server.requests()[0].json_body().unwrap();
+    assert_eq!(sent["spec"]["resourceAttributes"]["resource"], "pods");
+    assert_eq!(sent["spec"]["resourceAttributes"]["subresource"], "exec");
+}
+
+#[tokio::test]
 async fn access_reviews_are_cached() {
     let (client, handle) = mock_client();
     let server = FakeServer::spawn(handle, |req| {

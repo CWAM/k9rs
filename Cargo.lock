@@ -1690,6 +1690,7 @@ dependencies = [
  "k9rs-core",
  "k9rs-filter",
  "k9rs-kube",
+ "k9rs-plugin",
  "k9rs-resources",
  "k9rs-testkit",
  "k9rs-tui",

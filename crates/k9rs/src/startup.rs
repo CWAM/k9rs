@@ -14,6 +14,7 @@ use k9rs_resources::{Registry, UserColumns};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::{App, ColorMode, terminal};
 
+use crate::actions::{self, Runtime, TuiSuspend};
 use crate::cli::{Cli, ImportArgs};
 use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
@@ -115,6 +116,13 @@ pub async fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .map(|d| UserFiles::load(d).value)
         .unwrap_or_default();
+    let builtin = actions::builtin_keys();
+    let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
+    let (plugin_set, plugin_warnings) =
+        k9rs_plugin::PluginSet::from_config(&files.plugins, &builtin);
+    for w in plugin_warnings {
+        tracing::warn!("plugin: {w:?}");
+    }
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
         tracing::warn!("{w}");
@@ -189,7 +197,12 @@ pub async fn run(cli: Cli) -> Result<()> {
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
     }
-    let controller = AppController::new(ccfg, ui_tx, app.action_sender());
+    let mut controller = AppController::new(ccfg, ui_tx, app.action_sender());
+    controller.set_runtime(Runtime {
+        suspend: std::sync::Arc::new(TuiSuspend(app.suspender())),
+        plugins: std::sync::Arc::new(plugin_set),
+        ..Runtime::default()
+    });
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
     let result = app.run(&mut tui).await;
