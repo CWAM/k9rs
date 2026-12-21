@@ -165,6 +165,24 @@ fn container_count(pod: &Value) -> usize {
         .sum()
 }
 
+/// The containers to offer in a picker before showing `pod`'s logs: `None` when
+/// there is no choice to make (one container, or an annotated default).
+pub fn container_choices(pod: &Value) -> Option<Vec<String>> {
+    let annotated = pod
+        .pointer("/metadata/annotations")
+        .is_some_and(|a| a.get(DEFAULT_CONTAINER).is_some());
+    if annotated || container_count(pod) < 2 {
+        return None;
+    }
+    let names = ["initContainers", "containers", "ephemeralContainers"]
+        .iter()
+        .filter_map(|k| pod.pointer(&format!("/spec/{k}")).and_then(Value::as_array))
+        .flatten()
+        .filter_map(|c| str_at(c, "/name").map(str::to_owned))
+        .collect();
+    Some(names)
+}
+
 /// The log target of one pod (k9s `podLogOptions`): the named container, else the
 /// annotated default, else the only container, else all of them.
 pub fn pod_request(pod: &Value, container: Option<&str>, previous: bool) -> Option<LogRequest> {

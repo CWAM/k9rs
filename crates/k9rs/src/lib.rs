@@ -23,6 +23,7 @@ pub mod command;
 pub mod controller;
 pub mod drill;
 pub mod editor;
+pub mod favorites;
 pub mod import_ui;
 pub mod live;
 pub mod logs;
