@@ -47,14 +47,14 @@ review from every crate owner.
 
 | Type | Path | Notes |
 |---|---|---|
-| `Gvr { group, version, resource }` | `k9rs_core::gvr` | `Display`/`FromStr`: `v1/pods`, `apps/v1/deployments`. `api_version()` gives `apps/v1`. |
+| `Gvr { group, version, resource }` | `k9rs_core::gvr` | `Display`/`FromStr`: `v1/pods`, `apps/v1/deployments`. `api_version()` gives `apps/v1`. Well-known ctors: `Gvr::pods()`, `deployments()`, `crds()`…, `well_known()`, `with_resource(..)`. |
 | `Scope { Cluster, Namespace(String), AllNamespaces }` | `k9rs_core::gvr` | Default is `AllNamespaces`. |
 | `ObjectKey { gvr, namespace: Option<String>, name }` | `k9rs_core::object` | `ObjectKey::from_value(&gvr, &json)`. Displays as `ns/name`. |
-| `Quantity` | `k9rs_core::quantity` | **Stub** (milli-units in an `i128`); completed in wave 2. `parse`, `Display`, `from_milli`, `as_milli` are the contract. |
-| `CellValue { Text, Int, Quantity, Timestamp, Duration, Percent, Bool, Missing }` | `k9rs_core::value` | `sort_cmp` is a total order, `Missing` last. `display(now)` renders ages. |
+| `Quantity` | `k9rs_core::quantity` | Nano-units in an `i128`: all SI/binary/exponent suffixes, `Ord`, `checked_add/sub`, `ratio`, `as_bytes/as_f64`, k9s formatters `format_cpu_k9s`/`format_mem_k9s` plus `format_cpu`/`format_mem`. `parse`, `Display`, `from_milli`, `as_milli` unchanged. |
+| `CellValue { Text, Int, Quantity, Timestamp, Duration, Percent, Bool, Missing }` | `k9rs_core::value` | `sort_cmp` is a total order, `Missing` last. `display(now)` renders ages (apimachinery `HumanDuration`, `<unknown>` for epoch). `parse_typed(kind, &str)`. |
 | `ColumnSpec { name, wide, align, kind }`, `Align`, `ColumnKind` | `k9rs_core::table` | |
 | `Row { key, cells, health, labels }`, `Health { Ok, Warn, Error, Completed, Unknown }` | `k9rs_core::table` | `cells` is index-aligned with the columns. |
-| `Delta { Reset(Vec<Row>), Upsert(Vec<Row>), Delete(Vec<ObjectKey>) }` | `k9rs_core::table` | |
+| `Delta { Reset(Vec<Row>), Upsert(Vec<Row>), Delete(Vec<ObjectKey>) }` | `k9rs_core::table` | `Delta::apply(&mut Vec<Row>)`; `RowStore` (IndexMap, O(1) upsert/delete) is the single owner of applying deltas; `sort_rows(rows, col, desc)` (Missing last, `(ns, name)` tiebreak). |
 | `WatchEvent { Init, InitApply(Value), InitDone, Apply(Value), Delete(Value), Status(ConnState) }` | `k9rs_core::event` | Mirrors kube's `watcher::Event` with raw objects. |
 | `ConnState { Connecting, Live, Reconnecting{attempt}, Stale{since}, Failed(String) }` | `k9rs_core::event` | |
 | `Action` (TEA) | `k9rs_core::action` | `Quit, Tick, Render, Resize, Key(Key), Navigate(Gvr, Scope), SetFilter, Command, Error, Status, SetColumns, TableDelta, ConnState`. No crossterm types. |

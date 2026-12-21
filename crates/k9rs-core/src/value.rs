@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use jiff::{SignedDuration, Timestamp};
 
 use crate::quantity::Quantity;
+use crate::table::ColumnKind;
 
 /// One cell of a table row. Sorting uses the typed value, never the rendered text.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -61,12 +62,44 @@ impl CellValue {
         }
     }
 
+    /// Parse raw text into the variant a column of `kind` holds. Empty text is
+    /// [`CellValue::Missing`]; unparseable text falls back to [`CellValue::Text`]
+    /// so no data is lost. Quantities use [`Quantity::parse`], timestamps RFC 3339,
+    /// durations ISO-8601 / `1h30m` (jiff friendly format), percentages accept a
+    /// trailing `%`.
+    pub fn parse_typed(kind: ColumnKind, raw: &str) -> Self {
+        let t = raw.trim();
+        if t.is_empty() {
+            return Self::Missing;
+        }
+        let parsed = match kind {
+            ColumnKind::Text => None,
+            ColumnKind::Int => t.parse().ok().map(Self::Int),
+            ColumnKind::Quantity => Quantity::parse(t).ok().map(Self::Quantity),
+            ColumnKind::Timestamp => t.parse().ok().map(Self::Timestamp),
+            ColumnKind::Duration => t.parse().ok().map(Self::Duration),
+            ColumnKind::Percent => t
+                .trim_end_matches('%')
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(Self::Percent),
+            ColumnKind::Bool => match t.to_ascii_lowercase().as_str() {
+                "true" => Some(Self::Bool(true)),
+                "false" => Some(Self::Bool(false)),
+                _ => None,
+            },
+        };
+        parsed.unwrap_or_else(|| Self::Text(raw.to_owned()))
+    }
+
     /// Render for display. Timestamps become ages relative to `now`.
     pub fn display(&self, now: Timestamp) -> String {
         match self {
             Self::Text(s) => s.clone(),
             Self::Int(i) => i.to_string(),
             Self::Quantity(q) => q.to_string(),
+            Self::Timestamp(t) if t.as_second() == 0 => UNKNOWN.to_owned(),
             Self::Timestamp(t) => format_age(now.duration_since(*t)),
             Self::Duration(d) => format_age(*d),
             Self::Percent(p) => format!("{p:.0}%"),
@@ -76,20 +109,60 @@ impl CellValue {
     }
 }
 
-/// k9s/kubectl-style compact age: `45s`, `5m30s`, `3h`, `2d4h`, `12d`.
-/// Negative durations clamp to `0s`.
+/// k9s `<unknown>` placeholder (zero/absent timestamp).
+pub const UNKNOWN: &str = "<unknown>";
+
+/// Port of apimachinery `duration.HumanDuration`, which k9s uses for AGE:
+/// `45s`, `5m30s`, `19m`, `3h5m`, `30h`, `3d4h`, `20d`, `2y10d`, `9y`.
+/// Durations below -1s render `<invalid>`; between -1s and 0 render `0s`.
 pub fn format_age(d: SignedDuration) -> String {
-    let s = d.as_secs().max(0);
-    let (m, h, days) = (s / 60, s / 3600, s / 86_400);
-    match s {
-        0..=59 => format!("{s}s"),
-        60..=599 => format!("{m}m{}s", s % 60).replace("m0s", "m"),
-        600..=3599 => format!("{m}m"),
-        3600..=35_999 => format!("{h}h{}m", m % 60).replace("h0m", "h"),
-        36_000..=86_399 => format!("{h}h"),
-        86_400..=863_999 => format!("{days}d{}h", h % 24).replace("d0h", "d"),
-        _ => format!("{days}d"),
+    let secs = d.as_secs();
+    if secs < -1 {
+        return "<invalid>".into();
     }
+    if secs < 0 {
+        return "0s".into();
+    }
+    if secs < 120 {
+        return format!("{secs}s");
+    }
+    let minutes = secs / 60;
+    if minutes < 10 {
+        return match secs % 60 {
+            0 => format!("{minutes}m"),
+            s => format!("{minutes}m{s}s"),
+        };
+    }
+    if minutes < 180 {
+        return format!("{minutes}m");
+    }
+    let hours = secs / 3600;
+    if hours < 8 {
+        return match minutes % 60 {
+            0 => format!("{hours}h"),
+            m => format!("{hours}h{m}m"),
+        };
+    }
+    if hours < 48 {
+        return format!("{hours}h");
+    }
+    if hours < 24 * 8 {
+        return match hours % 24 {
+            0 => format!("{}d", hours / 24),
+            h => format!("{}d{h}h", hours / 24),
+        };
+    }
+    if hours < 24 * 365 * 2 {
+        return format!("{}d", hours / 24);
+    }
+    if hours < 24 * 365 * 8 {
+        let years = hours / 24 / 365;
+        return match hours / 24 % 365 {
+            0 => format!("{years}y"),
+            d => format!("{years}y{d}d"),
+        };
+    }
+    format!("{}y", hours / 24 / 365)
 }
 
 #[cfg(test)]
@@ -150,9 +223,104 @@ mod tests {
         assert_eq!(t("2026-01-01T23:59:15Z"), "45s");
         assert_eq!(t("2026-01-01T23:54:30Z"), "5m30s");
         assert_eq!(t("2026-01-01T21:00:00Z"), "3h");
-        assert_eq!(t("2025-12-31T20:00:00Z"), "1d4h");
+        assert_eq!(t("2025-12-31T20:00:00Z"), "28h");
         assert_eq!(t("2025-12-01T00:00:00Z"), "32d");
         assert_eq!(CellValue::Missing.display(now), "");
         assert_eq!(CellValue::Percent(42.4).display(now), "42%");
+    }
+
+    #[test]
+    fn human_duration_matches_apimachinery() {
+        let f = |s: i64| format_age(SignedDuration::from_secs(s));
+        assert_eq!(f(-5), "<invalid>");
+        assert_eq!(f(0), "0s");
+        assert_eq!(f(119), "119s");
+        assert_eq!(f(120), "2m");
+        assert_eq!(f(150), "2m30s");
+        assert_eq!(f(599), "9m59s");
+        assert_eq!(f(600), "10m");
+        assert_eq!(f(179 * 60), "179m");
+        assert_eq!(f(3 * 3600), "3h");
+        assert_eq!(f(3 * 3600 + 5 * 60), "3h5m");
+        assert_eq!(f(8 * 3600), "8h");
+        assert_eq!(f(47 * 3600), "47h");
+        assert_eq!(f(48 * 3600), "2d");
+        assert_eq!(f(51 * 3600), "2d3h");
+        assert_eq!(f(8 * 86_400), "8d");
+        assert_eq!(f(729 * 86_400), "729d");
+        assert_eq!(f(730 * 86_400), "2y");
+        assert_eq!(f(740 * 86_400), "2y10d");
+        assert_eq!(f(8 * 365 * 86_400), "8y");
+    }
+
+    #[test]
+    fn unknown_timestamp() {
+        let now: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
+        assert_eq!(
+            CellValue::Timestamp(Timestamp::UNIX_EPOCH).display(now),
+            "<unknown>"
+        );
+    }
+
+    #[test]
+    fn parse_typed_cases() {
+        use ColumnKind as K;
+        assert_eq!(CellValue::parse_typed(K::Int, " 42 "), CellValue::Int(42));
+        assert_eq!(
+            CellValue::parse_typed(K::Int, "x"),
+            CellValue::Text("x".into())
+        );
+        assert_eq!(CellValue::parse_typed(K::Text, ""), CellValue::Missing);
+        assert_eq!(
+            CellValue::parse_typed(K::Percent, "12.5%"),
+            CellValue::Percent(12.5)
+        );
+        assert_eq!(
+            CellValue::parse_typed(K::Bool, "True"),
+            CellValue::Bool(true)
+        );
+        assert_eq!(
+            CellValue::parse_typed(K::Quantity, "1Gi"),
+            CellValue::Quantity(Quantity::parse("1Gi").unwrap())
+        );
+        assert!(matches!(
+            CellValue::parse_typed(K::Timestamp, "2026-01-01T00:00:00Z"),
+            CellValue::Timestamp(_)
+        ));
+        assert_eq!(
+            CellValue::parse_typed(K::Duration, "1h30m"),
+            CellValue::Duration(SignedDuration::from_secs(5400))
+        );
+    }
+
+    fn arb() -> impl proptest::strategy::Strategy<Value = CellValue> {
+        use proptest::prelude::*;
+        prop_oneof![
+            "[a-cA-C]{0,3}".prop_map(CellValue::Text),
+            any::<i8>().prop_map(|i| CellValue::Int(i.into())),
+            any::<i8>().prop_map(|i| q(i.into())),
+            any::<i8>()
+                .prop_map(|i| CellValue::Timestamp(Timestamp::from_second(i.into()).unwrap())),
+            any::<i8>().prop_map(|i| CellValue::Duration(SignedDuration::from_secs(i.into()))),
+            prop_oneof![Just(f64::NAN), Just(-0.0), Just(0.0), -3.0..3.0f64]
+                .prop_map(CellValue::Percent),
+            any::<bool>().prop_map(CellValue::Bool),
+            Just(CellValue::Missing),
+        ]
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn sort_cmp_is_total_order(a in arb(), b in arb(), c in arb()) {
+            use Ordering::{Equal, Less};
+            proptest::prop_assert_eq!(a.sort_cmp(&b), b.sort_cmp(&a).reverse());
+            proptest::prop_assert_eq!(a.sort_cmp(&a), Equal);
+            if a.sort_cmp(&b) != Ordering::Greater && b.sort_cmp(&c) != Ordering::Greater {
+                proptest::prop_assert_ne!(a.sort_cmp(&c), Ordering::Greater);
+            }
+            if matches!(a, CellValue::Missing) {
+                proptest::prop_assert_ne!(a.sort_cmp(&b), Less);
+            }
+        }
     }
 }
