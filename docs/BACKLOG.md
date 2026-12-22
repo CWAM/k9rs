@@ -82,6 +82,24 @@ See `docs/redundancy-report.md`. Open owners to decide:
 - `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
 - Unused TUI setters.
 
+## Release readiness
+
+- **Unfilled placeholders:**
+  - the Homebrew tap repo `k9rs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
+  - the Nix `fakeHash`;
+  - AUR `SKIP` sums;
+  - winget `InstallerSha256`.
+  See `docs/RELEASING.md`.
+- **Can't publish to crates.io yet:**
+  - `k9rs-kube`, `k9rs-tui` and `k9rs-mcp` have versioned dev-dependencies on unpublished crates (`k9rs-testkit`, `k9rs-fakeapi`), which must become path-only;
+  - `k9rs-testkit` needs `publish = false`.
+- **`k9rs-mcp` is in the release:** cargo-dist builds and releases it alongside `k9rs`, with its own archives and Homebrew formula. Decide whether to keep that, or set `[package.metadata.dist] dist = false`.
+- **Unverified:**
+  - the musl builds, which need `rustup target add`, blocked in the sandbox (and the ring/aws-lc-sys C builds under musl are a risk);
+  - Docker, Nix, makepkg, winget, `cargo binstall`;
+  - the CI `packaging` job's `cargo-dist@0.34.0` install.
+- **No `cliff.toml` yet:** changelog generation uses git-cliff defaults.
+
 ## Test and infrastructure
 
 - **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
