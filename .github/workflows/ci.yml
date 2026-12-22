@@ -76,6 +76,27 @@ jobs:
       - name: jscpd
         run: npx --yes jscpd@4 crates --config .jscpd.json --min-tokens 70 --threshold "$JSCPD_THRESHOLD"
 
+  packaging:
+    # Release-asset generation and the cargo-dist plan (see docs/RELEASING.md).
+    name: packaging (completions, man, dist plan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: completions and man pages
+        run: |
+          cargo xtask completions
+          cargo xtask man
+      - name: install cargo-dist
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-dist@0.34.0
+      - name: dist plan (checks the release configuration)
+        run: dist plan --output-format=json > /dev/null
+      - name: release workflow is up to date
+        run: dist generate --mode ci --check
+
   e2e:
     # Same entrypoint as local runs: `cargo xtask e2e` (kind cluster, fixtures, k9rs-e2e tests).
     name: e2e (kind)

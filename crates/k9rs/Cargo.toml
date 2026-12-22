@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+homepage = "https://github.com/k9rs/k9rs"
+readme = "README.md"
+keywords = ["kubernetes", "k8s", "tui", "terminal", "k9s"]
+categories = ["command-line-utilities", "command-line-interface"]
 
 [lints]
 workspace = true
@@ -24,6 +28,7 @@ k9rs-config.workspace = true
 k9rs-filter.workspace = true
 k9rs-helm.workspace = true
 k9rs-kube.workspace = true
+notify.workspace = true
 k9rs-plugin.workspace = true
 k9rs-resources.workspace = true
 k9rs-tui.workspace = true
@@ -49,7 +54,40 @@ tracing-appender.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+# Path-only on purpose: cargo strips a path-only dev-dependency from the published
+# manifest, so `k9rs-testkit` (publish = false) never has to exist on crates.io.
 [dev-dependencies]
-k9rs-testkit.workspace = true
+k9rs-testkit = { path = "../k9rs-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
+
+# Shell completions and man pages ship as separate release assets, built by the
+# xtask. Each file must exist after its build command (cargo-dist 0.34).
+[[package.metadata.dist.extra-artifacts]]
+build = ["cargo", "xtask", "completions"]
+artifacts = [
+    "../../target/dist-assets/completions/k9rs.bash",
+    "../../target/dist-assets/completions/_k9rs",
+    "../../target/dist-assets/completions/k9rs.fish",
+    "../../target/dist-assets/completions/_k9rs.ps1",
+    "../../target/dist-assets/completions/k9rs.elv",
+]
+
+[[package.metadata.dist.extra-artifacts]]
+build = ["cargo", "xtask", "man"]
+artifacts = [
+    "../../target/dist-assets/man/k9rs.1",
+    "../../target/dist-assets/man/k9rs-config.1",
+    "../../target/dist-assets/man/k9rs-config-import.1",
+]
+
+# `cargo binstall k9rs` downloads the cargo-dist archives (see docs/RELEASING.md).
+# Archive names: `{ name }-{ target }.tar.xz` (unix) and `.zip` (windows), each with
+# a top-level `{ name }-{ target }/` folder holding the binary.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "txz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
 

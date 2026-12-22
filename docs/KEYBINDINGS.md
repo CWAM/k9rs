@@ -36,6 +36,7 @@ may take a built-in key.
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
+| `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
 | `shift-h` | hide or show completed pods (pod tables) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
@@ -57,6 +58,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `s` | scale ✎ | deployments, statefulsets, replicasets |
 | `s` | suspend or resume ✎ | cronjobs |
 | `a` | attach ✎ | pods, containers |
+| `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
+| `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
+| `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm) | nodes |
@@ -163,7 +167,18 @@ and k9rs says so.
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
+| `:warnings` | problems in the configuration files, with line and column |
+| `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |
+| `:apply <file>` | server-side apply a (multi-document) manifest ✎ |
+| `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; needs `tar` in the container ✎ |
 | `:q` | quit |
+
+Read-only mode starts on with `--readonly`, else as the context's `readOnly`
+says, else as the global `readOnly`. `:readonly` changes it until the next
+context switch. `--readonly` can never be switched off. A configured
+`readOnly: true` (context or global) cannot be switched off from the UI unless
+`K9RS_ALLOW_READONLY_OVERRIDE=1` is set.
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects
 labels, `-f text` (or `~text`) is fuzzy. `k9rs.default_filters` in

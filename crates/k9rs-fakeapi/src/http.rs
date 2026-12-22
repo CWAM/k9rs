@@ -36,6 +36,7 @@ pub struct RequestCount {
 
 /// State shared by all handlers.
 pub struct Shared {
+    pub files: crate::files::SharedFs,
     /// Where opened streams are recorded.
     pub streams: StreamLog,
     /// The object store.
@@ -166,7 +167,7 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
         } if group.is_empty() && plural == "pods" => (ns, name, sub),
         _ => return err(&ApiError::not_found(format!("path {path}"))),
     };
-    if sh.deny.iter().any(|d| d == "*" || d == "create") {
+    if denies(&sh.deny, "create", &format!("pods/{sub}"), Some(&ns)) {
         return err(&ApiError::forbidden(format!("pods/{sub} is forbidden")));
     }
     let (_, pods) = sh.store.list("", "pods", Some(&ns));
@@ -185,7 +186,25 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(parts.uri.to_string());
     match sub.as_str() {
-        "exec" | "attach" => stream::exec(upgrade),
+        "exec" => {
+            let query: Vec<(String, String)> = parts
+                .uri
+                .query()
+                .into_iter()
+                .flat_map(|q| form_urlencoded::parse(q.as_bytes()).into_owned())
+                .collect();
+            let values = |key: &'static str| {
+                query
+                    .iter()
+                    .filter(move |(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let command: Vec<String> = values("command").collect();
+            let container = values("container").next().unwrap_or_default();
+            let target = format!("{ns}/{name}/{container}");
+            stream::command(upgrade, sh.files.clone(), target, command)
+        }
+        "attach" => stream::exec(upgrade),
         "portforward" => {
             let requested = parts
                 .uri
@@ -240,6 +259,31 @@ pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
     ctx.dispatch(&parts.method, parts.uri.path())
 }
 
+/// Is a request refused by the `--deny` rules `verb[:resource[:namespace]]`?
+///
+/// `*` matches anything. A rule naming only a verb (and resource) covers every
+/// namespace; the namespace `@cluster` covers only cluster-wide requests, which
+/// is what a user bound to some namespaces by `RoleBinding`s sees.
+fn denies(rules: &[String], verb: &str, resource: &str, ns: Option<&str>) -> bool {
+    let (base, _) = resource.split_once('/').unwrap_or((resource, ""));
+    rules.iter().any(|rule| {
+        let mut parts = rule.split(':');
+        let v = parts.next().unwrap_or_default();
+        if v != "*" && v != verb {
+            return false;
+        }
+        let r = parts.next().unwrap_or("*");
+        if r != "*" && r != resource && r != base {
+            return false;
+        }
+        match parts.next().unwrap_or("*") {
+            "*" => true,
+            "@cluster" => ns.is_none(),
+            n => ns == Some(n),
+        }
+    })
+}
+
 struct Ctx<'a> {
     sh: &'a Shared,
     q: Query,
@@ -249,8 +293,8 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn denied(&self, verb: &str) -> bool {
-        self.sh.deny.iter().any(|d| d == "*" || d == verb)
+    fn denied(&self, verb: &str, resource: &str, ns: Option<&str>) -> bool {
+        denies(&self.sh.deny, verb, resource, ns)
     }
 
     fn body_json(&self) -> Result<Value, ApiError> {
@@ -314,6 +358,10 @@ impl Ctx<'_> {
     // ---- discovery ------------------------------------------------------
 
     fn aggregated(&self) -> Option<&'static str> {
+        // A broken group only shows in the per-group-version documents.
+        if self.sh.deny.iter().any(|d| d.starts_with("discover:")) {
+            return None;
+        }
         self.accept.contains("as=APIGroupDiscoveryList").then(|| {
             if self.accept.contains("v=v2;")
                 || self.accept.contains("v=v2,")
@@ -450,6 +498,11 @@ impl Ctx<'_> {
     }
 
     fn group_version(&self, g: &str, v: &str) -> Response {
+        if self.denied("discover", g, None) {
+            return err(&ApiError::forbidden(format!(
+                "cannot discover the group {g}/{v}"
+            )));
+        }
         let all = self.sh.store.resources();
         let here: Vec<&Res> = all
             .iter()
@@ -503,7 +556,7 @@ impl Ctx<'_> {
             ("DELETE", None) => "deletecollection",
             _ => "",
         };
-        if self.denied(verb) {
+        if self.denied(verb, &res.plural, ns) {
             return err(&ApiError::forbidden(format!(
                 "{} is forbidden: User \"fake\" cannot {verb} resource \"{}\"",
                 res.plural, res.plural
@@ -553,6 +606,9 @@ impl Ctx<'_> {
                 self.replace(res_ref, ns, n, sub.is_some())
             }
             ("PATCH", Some(n), None | Some("status")) => self.patch(res_ref, ns, n),
+            ("PATCH", Some(n), Some("ephemeralcontainers")) if res.plural == "pods" => {
+                self.ephemeral(res_ref, ns, n)
+            }
             ("DELETE", Some(n), None) => self.delete(res_ref, ns, n),
             ("DELETE", None, None) => self.delete_collection(res_ref, ns),
             _ => err(&ApiError {
@@ -821,6 +877,36 @@ impl Ctx<'_> {
         r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
     }
 
+    /// Add ephemeral containers; they are running at once.
+    fn ephemeral(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        let body = match self.body_json() {
+            Ok(b) => b,
+            Err(e) => return err(&e),
+        };
+        let added = body
+            .pointer("/spec/ephemeralContainers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let r = self.sh.store.update(res, ns, name, |pod| {
+            for c in added {
+                let status = json!({"name": c["name"], "image": c["image"], "ready": false,
+                    "restartCount": 0, "state": {"running": {"startedAt": crate::store::now_rfc3339()}}});
+                for (path, key, item) in [
+                    ("spec", "ephemeralContainers", c),
+                    ("status", "ephemeralContainerStatuses", status),
+                ] {
+                    match pod[path][key].as_array_mut() {
+                        Some(list) => list.push(item),
+                        None => pod[path][key] = json!([item]),
+                    }
+                }
+            }
+            Ok(())
+        });
+        r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
+    }
+
     fn scale(&self, res: &Res, ns: Option<&str>, name: &str, set: Option<i64>) -> Response {
         let result = if let Some(n) = set {
             self.sh.store.update(res, ns, name, |o| {
@@ -909,10 +995,12 @@ impl Ctx<'_> {
             Err(e) => return err(&e),
         };
         if res.plural == "selfsubjectrulesreviews" {
+            let ns = body
+                .pointer("/spec/namespace")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let verbs: Vec<&str> = if self.sh.deny.is_empty() {
                 vec!["*"]
-            } else if self.denied("get") && self.sh.deny.iter().any(|d| d == "*") {
-                vec![]
             } else {
                 [
                     "get",
@@ -925,17 +1013,21 @@ impl Ctx<'_> {
                     "deletecollection",
                 ]
                 .into_iter()
-                .filter(|v| !self.denied(v))
+                .filter(|v| !self.denied(v, "*", ns.as_deref()))
                 .collect()
             };
             body["status"] = json!({"resourceRules": [{"verbs": verbs, "apiGroups": ["*"], "resources": ["*"]}],
                                     "nonResourceRules": [{"verbs": ["get"], "nonResourceURLs": ["*"]}], "incomplete": false});
         } else {
-            let verb = body
-                .pointer("/spec/resourceAttributes/verb")
-                .and_then(Value::as_str)
-                .unwrap_or("get");
-            let allowed = !self.denied(verb);
+            let attr = |k: &str| {
+                body.pointer(&format!("/spec/resourceAttributes/{k}"))
+                    .and_then(Value::as_str)
+            };
+            let allowed = !self.denied(
+                attr("verb").unwrap_or("get"),
+                attr("resource").unwrap_or("*"),
+                attr("namespace"),
+            );
             body["status"] = json!({"allowed": allowed,
                 "reason": if allowed { "fake API allows everything" } else { "denied by --deny" }});
         }

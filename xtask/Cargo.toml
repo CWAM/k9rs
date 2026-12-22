@@ -10,6 +10,9 @@ publish = false
 workspace = true
 
 [dependencies]
+clap_complete.workspace = true
+clap_mangen.workspace = true
 ctrlc.workspace = true
+k9rs = { path = "../crates/k9rs" }
 k9rs-config.workspace = true
 serde_json.workspace = true

@@ -317,3 +317,67 @@ fn priority_classes_open_with_their_descriptor_columns() {
     s.term.expect("urgent");
     s.term.expect("1000000");
 }
+
+/// `:readonly off` must be refused and leave the badge.
+fn stays_read_only(s: &mut Session, why: &str) {
+    s.term.expect("[read-only]");
+    s.term.send(":readonly off\r");
+    s.term.expect(why);
+    let screen = s.term.screen();
+    assert!(screen.contains("[read-only]"), "{screen}");
+    assert!(!screen.contains("Turn read-only mode off?"), "{screen}");
+}
+
+#[test]
+fn the_toggle_cannot_lift_the_readonly_flag_or_setting() {
+    // `--readonly` beats a context that allows writes, override or not.
+    let Some(mut s) = Session::start_with(Options::default(), &["--readonly"], |home| {
+        let dir = home.join("config/k9rs/clusters/k9rs-fake/k9rs-fake");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("config.yaml"), "k9s:\n  readOnly: false\n").expect("write");
+        vec![("K9RS_ALLOW_READONLY_OVERRIDE".into(), "1".into())]
+    }) else {
+        return;
+    };
+    stays_read_only(&mut s, "started with --readonly");
+
+    let files = &[("config.yaml", "k9s:\n  readOnly: true\n")];
+    let Some(mut s) = with_config(files, &[]) else {
+        return;
+    };
+    stays_read_only(&mut s, "the configuration sets readOnly: true");
+}
+
+#[test]
+fn syncing_the_context_does_not_reload_the_session() {
+    let files = &[("config.yaml", "k9rs:\n  sync_kubectl_context: true\n")];
+    let Some(mut s) = with_config(files, &[]) else {
+        return;
+    };
+    s.term.send(":ctx k9rs-fake-system\r");
+    s.term.expect("kubectl context is now k9rs-fake-system");
+    s.term.send(":deploy default\r");
+    s.term.expect("UP-TO-DATE");
+    // Well past the watcher's debounce.
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let output = s.term.output();
+    for reaction in [
+        "credentials reloaded",
+        "contexts updated",
+        "reconnected",
+        "cannot be read",
+    ] {
+        assert!(
+            !output.contains(reaction),
+            "{reaction}\n{}",
+            s.term.screen()
+        );
+    }
+    assert!(s.term.screen().contains("UP-TO-DATE"));
+    // The watch is still on: an edit by someone else is picked up.
+    let rotated = std::fs::read_to_string(s.kubeconfig())
+        .expect("kubeconfig")
+        .replace("fake-token", "rotated");
+    std::fs::write(s.kubeconfig(), rotated).expect("write");
+    s.term.expect("credentials reloaded");
+}

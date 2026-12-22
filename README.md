@@ -28,7 +28,33 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
   default.
 
-## Install from source
+## Install
+
+k9rs has no release yet (`0.0.1` is the first planned tag, see
+[docs/RELEASING.md](docs/RELEASING.md)). Once a release is tagged, these are the
+ways to install it; the packaging recipes live in [packaging/](packaging/README.md).
+
+| Method | Command |
+| --- | --- |
+| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/k9rs/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
+| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/k9rs/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
+| Homebrew | `brew install k9rs/tap/k9rs` (tap: [k9rs/homebrew-tap](https://github.com/k9rs/homebrew-tap)) |
+| `cargo binstall` (prebuilt, no compile) | `cargo binstall k9rs` |
+| `cargo install` (compiles) | `cargo install k9rs --locked` |
+| Static binaries | `k9rs-<target>.tar.xz` or `.zip` from the release page; musl builds for Linux are fully static |
+| Docker | build locally: `docker build -f packaging/Dockerfile -t k9rs .` |
+| Nix | `nix build ./packaging/nix` (stub, see its README) |
+| Arch Linux (AUR) | `k9rs-bin`, from [packaging/aur](packaging/aur/README.md) |
+| Windows (winget) | `winget install K9rs.K9rs` (once the manifest is accepted) |
+
+Shell completions (`bash`, `zsh`, `fish`, `powershell`, `elvish`) and man pages
+ship as release assets. From a checkout, `cargo xtask completions` and
+`cargo xtask man` write them to `target/dist-assets/`.
+
+The Homebrew tap, the installer URLs and the winget package are not published
+yet, so those commands fail until the first release.
+
+### From source
 
 Needs Rust 1.95 or newer. From a checkout:
 

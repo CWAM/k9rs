@@ -316,6 +316,27 @@ pub async fn open(
     run(ctx, rt, io, req).await;
 }
 
+/// Attach to a container with a TTY that was just started (a debug container).
+/// The caller has checked read-only mode and `pods/attach`.
+pub async fn attach_container(
+    ctx: &ViewCtx,
+    rt: &Runtime,
+    io: &Io,
+    ns: &str,
+    pod: &str,
+    container: String,
+) {
+    let req = Request {
+        mode: Mode::Attach,
+        ns: ns.to_owned(),
+        pod: pod.to_owned(),
+        container,
+        command: Vec::new(),
+        tty: true,
+    };
+    run(ctx, rt, io, req).await;
+}
+
 /// Run a request natively, falling back to `kubectl`, and flash how it ended.
 async fn run(ctx: &ViewCtx, rt: &Runtime, io: &Io, req: Request) {
     let what = format!(

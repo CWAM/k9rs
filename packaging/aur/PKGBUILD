@@ -1,0 +1,51 @@
+# Maintainer: k9rs contributors
+# Binary package from the cargo-dist release archives. Stub: the checksums are
+# SKIP until `updpkgsums` is run against a published release.
+pkgname=k9rs-bin
+pkgver=0.0.1
+pkgrel=1
+pkgdesc="A Kubernetes terminal UI, a Rust rewrite of k9s (binary release)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/k9rs/k9rs"
+license=('Unlicense' 'MIT')
+provides=('k9rs')
+conflicts=('k9rs')
+# The release binaries are static musl builds.
+depends=()
+options=('!debug')
+
+_release="$url/releases/download/v$pkgver"
+
+# Completions and man pages are separate release assets (cargo-dist extra-artifacts).
+source=(
+  "k9rs.bash::$_release/k9rs.bash"
+  "_k9rs::$_release/_k9rs"
+  "k9rs.fish::$_release/k9rs.fish"
+  "k9rs.1::$_release/k9rs.1"
+  "k9rs-config.1::$_release/k9rs-config.1"
+  "k9rs-config-import.1::$_release/k9rs-config-import.1"
+)
+source_x86_64=("k9rs-x86_64.tar.xz::$_release/k9rs-x86_64-unknown-linux-musl.tar.xz")
+source_aarch64=("k9rs-aarch64.tar.xz::$_release/k9rs-aarch64-unknown-linux-musl.tar.xz")
+
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local triple dir
+  case "$CARCH" in
+    x86_64)  triple=x86_64-unknown-linux-musl ;;
+    aarch64) triple=aarch64-unknown-linux-musl ;;
+    *) echo "unsupported architecture: $CARCH" >&2; return 1 ;;
+  esac
+  dir="$srcdir/k9rs-$triple"
+
+  install -Dm755 "$dir/k9rs" "$pkgdir/usr/bin/k9rs"
+  install -Dm644 "$srcdir/k9rs.bash" "$pkgdir/usr/share/bash-completion/completions/k9rs"
+  install -Dm644 "$srcdir/_k9rs" "$pkgdir/usr/share/zsh/site-functions/_k9rs"
+  install -Dm644 "$srcdir/k9rs.fish" "$pkgdir/usr/share/fish/vendor_completions.d/k9rs.fish"
+  install -Dm644 "$srcdir/k9rs.1" "$pkgdir/usr/share/man/man1/k9rs.1"
+  install -Dm644 "$srcdir/k9rs-config.1" "$pkgdir/usr/share/man/man1/k9rs-config.1"
+  install -Dm644 "$srcdir/k9rs-config-import.1" "$pkgdir/usr/share/man/man1/k9rs-config-import.1"
+}

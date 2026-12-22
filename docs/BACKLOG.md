@@ -44,15 +44,19 @@ may have been fixed in passing; check before working on it.
   - a test for the interactive pipe mode;
   - a PTY test for the `P` source list.
 - **Pulses:** the pods tile should open a phase-filtered list.
+- **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
+- **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
+- **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
 - **Drain:** a cancel handle.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Plugins:** warn about `bash -c` plugins that substitute `$INPUT_*` unescaped.
 - **Theme:** DetailView, chrome and prompt don't use all theme styles (`border*`, `title*`, `dialog*`).
-- **Phase 1 leftovers** *(unverified)*:
-  - config validation errors shown in the UI;
-  - exec-credential MFA prompt passthrough;
-  - limited-RBAC degraded mode beyond the badge;
-  - live kubeconfig reload.
+- **Phase 1 leftovers:**
+  - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
+  - a per-row event marker column;
+  - a `k9rs.allowReadOnlyOverride` setting (today only `K9RS_ALLOW_READONLY_OVERRIDE=1`);
+  - Ctrl-C at a credential prompt ends k9rs instead of cancelling the plugin;
+  - a kubeconfig file created in a directory that did not exist at startup is not noticed.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;
@@ -69,6 +73,24 @@ See `docs/redundancy-report.md`. Open owners to decide:
 - Kubeconfig path expansion overlaps between `k9rs-kube` and `k9rs-config`.
 - `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
 - Unused TUI setters.
+
+## Release readiness
+
+- **Unfilled placeholders:**
+  - the Homebrew tap repo `k9rs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
+  - the Nix `fakeHash`;
+  - AUR `SKIP` sums;
+  - winget `InstallerSha256`.
+  See `docs/RELEASING.md`.
+- **Can't publish to crates.io yet:**
+  - `k9rs-kube`, `k9rs-tui` and `k9rs-mcp` have versioned dev-dependencies on unpublished crates (`k9rs-testkit`, `k9rs-fakeapi`), which must become path-only;
+  - `k9rs-testkit` needs `publish = false`.
+- **`k9rs-mcp` is in the release:** cargo-dist builds and releases it alongside `k9rs`, with its own archives and Homebrew formula. Decide whether to keep that, or set `[package.metadata.dist] dist = false`.
+- **Unverified:**
+  - the musl builds, which need `rustup target add`, blocked in the sandbox (and the ring/aws-lc-sys C builds under musl are a risk);
+  - Docker, Nix, makepkg, winget, `cargo binstall`;
+  - the CI `packaging` job's `cargo-dist@0.34.0` install.
+- **No `cliff.toml` yet:** changelog generation uses git-cliff defaults.
 
 ## Test and infrastructure
 

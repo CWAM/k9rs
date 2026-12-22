@@ -10,7 +10,7 @@ use crate::actions::single_key;
 const VIEW_KEYS: &[&str] = &[
     ":", "/", "?", "q", "esc", "enter", "tab", "[", "]", "space", "ctrl-p", "ctrl-s", "shift-h",
     "shift-x", "a", "c", "f", "m", "p", "s", "t", "v", "w", "x", "shift-d", "shift-j", "shift-l",
-    "shift-p", "shift-t", "|",
+    "shift-p", "shift-t", "|", "shift-e", "ctrl-n",
 ];
 
 /// One usable hot key.
@@ -152,6 +152,17 @@ mod tests {
                 .command,
             "pods"
         );
+    }
+
+    #[test]
+    fn keys_the_views_handle_themselves_need_override() {
+        for short_cut in ["Shift-E", "Shift-D", "t", "Ctrl-N"] {
+            let config = HotKeys {
+                hot_keys: [("x".to_owned(), hot(short_cut, false))].into(),
+            };
+            let (keys, problems) = Hotkeys::new(&config, &[]);
+            assert_eq!((keys.iter().count(), problems.len()), (0, 1), "{short_cut}");
+        }
     }
 
     #[test]

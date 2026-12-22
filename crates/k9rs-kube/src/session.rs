@@ -1,11 +1,13 @@
 //! [`ClusterSession`]: one connection to one cluster context.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
+use futures::future::BoxFuture;
 use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
 use kube::Client;
-use kube::config::KubeConfigOptions;
+use kube::config::{ExecInteractiveMode, KubeConfigOptions, Kubeconfig};
 use kube::runtime::{WatchStreamExt, watcher};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -13,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::error::{Error, Result};
 use crate::kubeconfig::Kubeconfigs;
 use crate::reflector::{ReflectorConfig, ReflectorManager};
+use crate::swap::{ClientSwapper, is_auth_error};
 use crate::util::{convert_event, dynamic_api};
 
 /// Version information reported by the API server's `/version` endpoint.
@@ -28,14 +31,33 @@ pub struct ServerVersion {
     pub platform: String,
 }
 
+/// Runs a blocking job while the job owns the real terminal (the UI is
+/// suspended), and completes when it has run.
+pub type TerminalGate =
+    Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// Options for [`ClusterSession::connect_with`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConnectOptions {
     /// Deadline for every step of connecting (client construction, credential
     /// plugins, the `/version` request). Default 10 s.
     pub timeout: Duration,
     /// Settings of the session's [`ReflectorManager`].
     pub reflector: ReflectorConfig,
+    /// How to hand the terminal to an exec credential plugin that needs input
+    /// (MFA codes, passwords). `None`: plugins are never given a terminal,
+    /// unless their `interactiveMode` is `Always`.
+    pub terminal: Option<TerminalGate>,
+}
+
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOptions")
+            .field("timeout", &self.timeout)
+            .field("reflector", &self.reflector)
+            .field("terminal", &self.terminal.is_some())
+            .finish()
+    }
 }
 
 impl Default for ConnectOptions {
@@ -43,6 +65,7 @@ impl Default for ConnectOptions {
         Self {
             timeout: Duration::from_secs(10),
             reflector: ReflectorConfig::default(),
+            terminal: None,
         }
     }
 }
@@ -56,6 +79,7 @@ pub struct ClusterSession {
     default_namespace: String,
     server_version: Option<ServerVersion>,
     reflectors: ReflectorManager,
+    swapper: Option<ClientSwapper>,
 }
 
 impl ClusterSession {
@@ -79,28 +103,37 @@ impl ClusterSession {
         if kubeconfigs.context(&name).is_none() {
             return Err(Error::ContextNotFound(name));
         }
-        let options = KubeConfigOptions {
-            context: Some(name.clone()),
-            ..KubeConfigOptions::default()
+        let (client, default_namespace) = build_client(kubeconfigs, &name, opts).await?;
+        let (client, swapper) = ClientSwapper::wrap(client);
+        let mut session = Self::finish(client, Some(name), default_namespace, opts).await?;
+        session.swapper = Some(swapper);
+        Ok(session)
+    }
+
+    /// Build a new client from `kubeconfigs` for this session's context and put
+    /// it behind the existing one. Watches, streams and forwards carry on; their
+    /// next request uses the new credentials.
+    ///
+    /// # Errors
+    /// The new client cannot be built (the old one stays in use), or the session
+    /// was not made by [`connect`](Self::connect).
+    pub async fn reload_credentials(
+        &self,
+        kubeconfigs: &Kubeconfigs,
+        opts: &ConnectOptions,
+    ) -> Result<()> {
+        let (Some(name), Some(swapper)) = (&self.context, &self.swapper) else {
+            return Err(Error::NoContext);
         };
-        let kubeconfig = kubeconfigs.merged().clone();
-        let mut config = with_timeout(
-            "loading kubeconfig",
-            opts.timeout,
-            kube::Config::from_custom_kubeconfig(kubeconfig, &options),
-        )
-        .await?
-        .map_err(Error::Kubeconfig)?;
-        config.connect_timeout = Some(opts.timeout);
-        let default_namespace = config.default_namespace.clone();
-        let client = with_timeout(
-            "building client",
-            opts.timeout,
-            tokio::task::spawn_blocking(move || Client::try_from(config)),
-        )
-        .await?
-        .map_err(|e| Error::Discovery(format!("client builder task failed: {e}")))??;
-        Self::finish(client, Some(name), default_namespace, opts).await
+        let (client, _) = build_client(kubeconfigs, name, opts).await?;
+        swapper.replace(client);
+        Ok(())
+    }
+
+    /// Counts requests that failed for lack of credentials; `None` for sessions
+    /// not made by [`connect`](Self::connect).
+    pub fn auth_failures(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.swapper.as_ref().map(ClientSwapper::auth_failures)
     }
 
     /// Wrap an existing client without contacting the server (tests use
@@ -113,6 +146,7 @@ impl ClusterSession {
             context: None,
             default_namespace,
             server_version: None,
+            swapper: None,
         }
     }
 
@@ -140,6 +174,7 @@ impl ClusterSession {
             client,
             context,
             default_namespace,
+            swapper: None,
             server_version: Some(ServerVersion {
                 git_version: info.git_version,
                 major: info.major,
@@ -212,10 +247,105 @@ pub struct Subscription {
     task: JoinHandle<()>,
 }
 
+impl Subscription {
+    pub(crate) fn new(rx: mpsc::Receiver<WatchEvent>, task: JoinHandle<()>) -> Self {
+        Self { rx, task }
+    }
+}
+
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// The client of `context`, and its default namespace.
+///
+/// Exec credential plugins are first run without a terminal, so they cannot
+/// scribble over the UI or swallow keys. If that fails (or the plugin's
+/// `interactiveMode` is `Always`) and there is a [`TerminalGate`], the plugin
+/// runs again with the terminal, then once more quietly so that later token
+/// refreshes do not grab it; plugins that cache nothing keep the interactive
+/// client.
+async fn build_client(
+    kubeconfigs: &Kubeconfigs,
+    context: &str,
+    opts: &ConnectOptions,
+) -> Result<(Client, String)> {
+    let mode = kubeconfigs.exec_mode(context);
+    let may_prompt = matches!(
+        mode,
+        Some(ExecInteractiveMode::IfAvailable | ExecInteractiveMode::Always)
+    );
+    let Some(gate) = opts.terminal.as_ref().filter(|_| may_prompt) else {
+        let kubeconfig = if mode == Some(ExecInteractiveMode::IfAvailable) {
+            kubeconfigs.non_interactive()
+        } else {
+            kubeconfigs.merged().clone()
+        };
+        return quiet_client(kubeconfig, context, opts).await;
+    };
+    if mode == Some(ExecInteractiveMode::IfAvailable) {
+        match quiet_client(kubeconfigs.non_interactive(), context, opts).await {
+            Err(Error::Connect(e)) if is_auth_error(&e) => {
+                tracing::info!(error = %e, "credential plugin needs the terminal");
+            }
+            done => return done,
+        }
+    }
+    let config = load_config(kubeconfigs.merged().clone(), context, opts).await?;
+    let default_namespace = config.default_namespace.clone();
+    let (done, wait) = tokio::sync::oneshot::channel();
+    gate(Box::new(move || {
+        eprintln!("k9rs: running the credential plugin of this context…");
+        // Building the client runs the plugin, attached to this terminal.
+        let _ = done.send(Client::try_from(config));
+    }))
+    .await;
+    let interactive = wait
+        .await
+        .map_err(|_| Error::Discovery("the credential plugin did not run".into()))??;
+    match quiet_client(kubeconfigs.non_interactive(), context, opts).await {
+        Ok(quiet) => Ok(quiet),
+        Err(_) => Ok((interactive, default_namespace)),
+    }
+}
+
+async fn load_config(
+    kubeconfig: Kubeconfig,
+    context: &str,
+    opts: &ConnectOptions,
+) -> Result<kube::Config> {
+    let options = KubeConfigOptions {
+        context: Some(context.to_owned()),
+        ..KubeConfigOptions::default()
+    };
+    let mut config = with_timeout(
+        "loading kubeconfig",
+        opts.timeout,
+        kube::Config::from_custom_kubeconfig(kubeconfig, &options),
+    )
+    .await?
+    .map_err(Error::Kubeconfig)?;
+    config.connect_timeout = Some(opts.timeout);
+    Ok(config)
+}
+
+async fn quiet_client(
+    kubeconfig: Kubeconfig,
+    context: &str,
+    opts: &ConnectOptions,
+) -> Result<(Client, String)> {
+    let config = load_config(kubeconfig, context, opts).await?;
+    let default_namespace = config.default_namespace.clone();
+    let client = with_timeout(
+        "building client",
+        opts.timeout,
+        tokio::task::spawn_blocking(move || Client::try_from(config)),
+    )
+    .await?
+    .map_err(|e| Error::Discovery(format!("client builder task failed: {e}")))??;
+    Ok((client, default_namespace))
 }
 
 async fn with_timeout<T>(

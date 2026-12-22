@@ -40,6 +40,8 @@ pub struct HeaderInfo {
     /// Favourite namespaces, reachable with the keys `1`..`9` (`0` is all
     /// namespaces). Empty: no namespace keys are shown.
     pub favorites: Vec<String>,
+    /// Read-only mode: mutating actions are off.
+    pub read_only: bool,
 }
 
 /// Layout switches of the chrome (`--headless`, `--logoless`).
@@ -150,6 +152,10 @@ impl Header {
         l1.extend(kv("K8s", &or_dash(&self.info.k8s_version)));
         let mut l2 = Vec::new();
         l2.extend(kv("NS", &or_dash(&self.info.namespace)));
+        if self.info.read_only {
+            l2.push(Span::styled("[read-only]", theme.conn_warn));
+            l2.push(Span::raw("  "));
+        }
         let (rbac, rstyle) = match self.info.rbac {
             Rbac::Unknown => ("RBAC ?", theme.label),
             Rbac::Allowed => ("RBAC ✓", theme.conn_ok),
@@ -308,6 +314,7 @@ mod tests {
             namespace: "default".into(),
             rbac: Rbac::Allowed,
             favorites: Vec::new(),
+            read_only: false,
         };
         h
     }

@@ -26,7 +26,9 @@ struct Args {
     /// Churn interval in milliseconds.
     #[arg(long, default_value_t = 1500)]
     churn_interval_ms: u64,
-    /// Refuse (and report as not allowed) these verbs, comma separated; `*` = all.
+    /// Refuse (and report as not allowed) these, comma separated:
+    /// `verb[:resource[:namespace]]`, `*` = any, namespace `@cluster` =
+    /// cluster-wide requests only; `discover:<group>` breaks a group's discovery.
     #[arg(long, value_delimiter = ',')]
     deny: Vec<String>,
     /// Extra YAML fixture files to load.

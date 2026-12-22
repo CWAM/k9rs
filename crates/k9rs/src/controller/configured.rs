@@ -1,6 +1,8 @@
 //! What the user's files configure: hot keys, custom jumps and the kubectl
 //! context.
 
+use std::sync::Arc;
+
 use k9rs_config::k9s::Jump;
 use k9rs_core::Action;
 use serde_json::Value;
@@ -43,6 +45,7 @@ impl AppController {
                 | Command::Ctx(None)
                 | Command::Ns(None),
             ) => true,
+            Some(Command::Warnings) => !self.problems.is_empty(),
             Some(Command::Xray { kind, .. }) => self.resolve(&kind).is_some(),
             Some(Command::Resource(r)) => {
                 r.context.is_none()
@@ -73,12 +76,29 @@ impl AppController {
             .await;
     }
 
+    /// Take over the files as just written, so that the kubeconfig watch sees
+    /// nothing new in our own write. Anything else that changed meanwhile is
+    /// left for it to act on.
+    fn adopt_own_write(&mut self, context: &str) {
+        let Ok(new) = self.cfg.kubeconfigs.reload() else {
+            return;
+        };
+        let old = &self.cfg.kubeconfigs;
+        if new.contexts() == old.contexts() && new.fingerprint(context) == old.fingerprint(context)
+        {
+            self.cfg.kubeconfigs = Arc::new(new);
+        }
+    }
+
     /// `k9rs.sync_kubectl_context`: make `kubectl` follow a context switch.
-    pub(super) fn sync_kubectl_context(&self, context: &str) {
+    pub(super) fn sync_kubectl_context(&mut self, context: &str) {
         if !self.cfg.sync_kubectl_context || self.live.is_none() {
             return;
         }
-        match k9rs_config::kubectl::set_current_context(self.cfg.kubeconfigs.sources(), context) {
+        let done =
+            k9rs_config::kubectl::set_current_context(self.cfg.kubeconfigs.sources(), context);
+        self.adopt_own_write(context);
+        match done {
             Ok(done) => match done.shadowed_by {
                 Some(first) => self.err(format!(
                     "current-context set in {}, but kubectl uses the one in {}",

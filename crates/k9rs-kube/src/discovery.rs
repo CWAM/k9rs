@@ -63,6 +63,7 @@ pub struct Discovery {
     resources: BTreeMap<Gvr, ApiResourceInfo>,
     aliases: HashMap<String, Gvr>,
     fetched_at: Option<SystemTime>,
+    failed: Vec<String>,
 }
 
 const ACCEPT_AGGREGATED: &str = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList,application/json";
@@ -70,7 +71,7 @@ const ACCEPT_AGGREGATED: &str = "application/json;g=apidiscovery.k8s.io;v=v2;as=
 impl Discovery {
     /// Run discovery against the cluster.
     pub async fn fetch(client: &Client) -> Result<Self> {
-        let mut found = match fetch_aggregated(client).await {
+        let (mut found, failed) = match fetch_aggregated(client).await {
             Ok(Some(f)) => f,
             Ok(None) => fetch_legacy(client, None).await?,
             Err(e) => {
@@ -79,13 +80,15 @@ impl Discovery {
             }
         };
         found.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(Self::from_entries(found, Some(SystemTime::now())))
+        let mut out = Self::from_entries(found, Some(SystemTime::now()));
+        out.failed = failed;
+        Ok(out)
     }
 
     /// Re-run discovery for one `group` only (`""` = core) and replace its entries.
     /// Groups that no longer exist are removed.
     pub async fn refresh_group(&mut self, client: &Client, group: &str) -> Result<()> {
-        let fresh = fetch_legacy(client, Some(group)).await?;
+        let (fresh, failed) = fetch_legacy(client, Some(group)).await?;
         let mut entries: Vec<(Gvr, ApiResourceInfo)> = self
             .resources
             .iter()
@@ -94,6 +97,7 @@ impl Discovery {
             .collect();
         entries.extend(fresh);
         *self = Self::from_entries(entries, Some(SystemTime::now()));
+        self.failed = failed;
         Ok(())
     }
 
@@ -111,7 +115,10 @@ impl Discovery {
             return Ok(d);
         }
         let d = Self::fetch(client).await?;
-        if let Err(e) = d.save_cache(&path).await {
+        // A partial answer is not worth remembering.
+        if d.failed.is_empty()
+            && let Err(e) = d.save_cache(&path).await
+        {
             tracing::warn!(error = %e, path = %path.display(), "cannot write discovery cache");
         }
         Ok(d)
@@ -192,6 +199,7 @@ impl Discovery {
             aliases: best.into_iter().map(|(k, (_, g))| (k, g)).collect(),
             resources,
             fetched_at,
+            failed: Vec::new(),
         }
     }
 
@@ -226,6 +234,12 @@ impl Discovery {
     /// `true` if nothing was discovered.
     pub fn is_empty(&self) -> bool {
         self.resources.is_empty()
+    }
+
+    /// Group versions (`group/version`) the server could not describe; their
+    /// kinds are missing.
+    pub fn failed_groups(&self) -> &[String] {
+        &self.failed
     }
 
     /// When this data was fetched from the server.
@@ -443,6 +457,7 @@ struct AggMeta {
 #[derive(Deserialize)]
 struct AggVersion {
     version: String,
+    freshness: Option<String>,
     #[serde(default)]
     resources: Vec<AggResource>,
 }
@@ -467,12 +482,16 @@ struct AggKind {
     kind: String,
 }
 
-async fn fetch_aggregated(client: &Client) -> Result<Option<Vec<(Gvr, ApiResourceInfo)>>> {
+/// Resources found, and the group versions that could not be read.
+type Found = (Vec<(Gvr, ApiResourceInfo)>, Vec<String>);
+
+async fn fetch_aggregated(client: &Client) -> Result<Option<Found>> {
     let (core, apis) = tokio::try_join!(
         get_text(client, "/api", Some(ACCEPT_AGGREGATED)),
         get_text(client, "/apis", Some(ACCEPT_AGGREGATED)),
     )?;
     let mut out = Vec::new();
+    let mut failed = Vec::new();
     for text in [core, apis] {
         let list: AggList = serde_json::from_str(&text)
             .map_err(|e| Error::Discovery(format!("bad aggregated discovery: {e}")))?;
@@ -482,6 +501,9 @@ async fn fetch_aggregated(client: &Client) -> Result<Option<Vec<(Gvr, ApiResourc
         for g in list.items {
             let group = g.metadata.and_then(|m| m.name).unwrap_or_default();
             for (i, v) in g.versions.iter().enumerate() {
+                if v.freshness.as_deref() == Some("Stale") {
+                    failed.push(format!("{group}/{}", v.version));
+                }
                 for r in &v.resources {
                     out.push((
                         Gvr::new(group.clone(), v.version.clone(), r.resource.clone()),
@@ -504,7 +526,7 @@ async fn fetch_aggregated(client: &Client) -> Result<Option<Vec<(Gvr, ApiResourc
             }
         }
     }
-    Ok(Some(out))
+    Ok(Some((out, failed)))
 }
 
 #[derive(Deserialize)]
@@ -558,10 +580,7 @@ struct LegacyResource {
 }
 
 /// Classic discovery. `only_group` restricts it to one group (`""` = core).
-async fn fetch_legacy(
-    client: &Client,
-    only_group: Option<&str>,
-) -> Result<Vec<(Gvr, ApiResourceInfo)>> {
+async fn fetch_legacy(client: &Client, only_group: Option<&str>) -> Result<Found> {
     let mut targets: Vec<(String, String, bool)> = Vec::new(); // group, version, preferred
     if only_group.is_none_or(str::is_empty) {
         let doc: VersionsDoc = parse(&get_text(client, "/api", None).await?)?;
@@ -585,6 +604,7 @@ async fn fetch_legacy(
         }
     }
     let mut out = Vec::new();
+    let mut failed = Vec::new();
     for (group, version, preferred) in targets {
         let path = if group.is_empty() {
             format!("/api/{version}")
@@ -596,6 +616,7 @@ async fn fetch_legacy(
             Err(e) => {
                 // A broken aggregated APIService must not hide everything else.
                 tracing::warn!(%path, error = %e, "skipping group version");
+                failed.push(format!("{group}/{version}"));
                 continue;
             }
         };
@@ -614,7 +635,7 @@ async fn fetch_legacy(
             ));
         }
     }
-    Ok(out)
+    Ok((out, failed))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
