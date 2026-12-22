@@ -199,7 +199,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - RSS is under half of k9s on the same cluster (the benchmark records both).
 - Zero API-server list calls in steady state, only watches. Verified with apiserver audit logs.
 
-*Status 2026-12-22 (fake API, 2-core sandbox, see [performance.md](performance.md)):* first rows 1.67 s (fail), scrolling 29.3 FPS (marginal), filter 69 ms (pass), RSS 1.16 GiB with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
+*Status 2026-12-22 (fake API, 2-core sandbox, medians of 3 runs, see [performance.md](performance.md)):* first rows 345 ms (pass), scrolling 30.1 FPS (at the 30.3 redraw cap; one run of three 29.3), filter mean 91 ms (marginal; one run of three over 100 ms), RSS 1.17 GiB loaded with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
 
 ### Phase 2 — Daily-driver parity (`v0.5`, public beta)
 

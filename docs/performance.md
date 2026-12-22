@@ -7,77 +7,92 @@ stand-in that runs anywhere; **no criterion is formally verified yet**.
 
 ## Phase 1 criteria at 50 000 pods
 
+Median of 3 runs, with the range.
+
 | Criterion | Result | Verdict |
 |---|---|---|
-| First rows ≤ 1 s after watch sync | 1.67 s | **Fail** |
-| Scrolling ≥ 30 FPS | 29.3 FPS (redraws are capped at one per 33 ms, so 30.3 is the maximum) | **Marginal fail** |
-| Filter results ≤ 100 ms after a keystroke | mean 69 ms, max 73 ms (4 keystrokes) | Pass |
-| RSS under half of k9s | k9rs: 1.16 GiB loaded. k9s not measured | **Unknown** |
+| First rows ≤ 1 s after watch sync | 345 ms (321–361) | Pass |
+| Scrolling ≥ 30 FPS | 30.1 FPS (29.3–30.1); redraws are capped at one per 33 ms, so 30.3 is the maximum | **At the cap**: one run of three was below 30 |
+| Filter results ≤ 100 ms after a keystroke | mean 91 ms (90–137), slowest keystroke 97 ms (93–192) | **Marginal**: one run of three was over |
+| RSS under half of k9s | k9rs: 1.17 GiB loaded, 1.29 GiB at the end. k9s not measured | **Unknown** |
 | No list calls in steady state | 0 lists of watched resources | Pass, except that `metrics.k8s.io` is polled (it has no watch) |
 
-100 000 pods could not be measured: the machine ran out of memory (the fake
-server alone reached 3.9 GB and `k9rs` 2 GB before the kernel stopped the run).
+100 000 pods have not been measured since an earlier attempt ran out of memory
+(the fake server alone reached 3.9 GB and `k9rs` 2 GB). The fake server has no
+lower-memory mode.
 
 ## Before and after
 
-One run each, 50 000 pods. "Before" is `main` as of wave6/wire plus the
-benchmark instrumentation. "After" also includes the two changes below **and**
-the later merge of wave6/nav and wave6/dedupe, so not every difference is due to
-the performance work.
+Medians of 3 runs each on the same machine on the same day. "Before" is `main`
+at `d98f03c`; "after" adds the changes below.
 
 | Metric | Before | After |
 |---|--:|--:|
-| Launch → first rows | 6054 ms | 4646 ms |
-| Launch → watch synced | 3990 ms | 2971 ms |
-| Watch synced → first rows | 2063 ms | 1674 ms |
-| RSS after loading | 1728 MiB | 1158 MiB |
-| RSS at the end of the run | 2633 MiB | 1222 MiB |
-| Filter keystroke → screen, mean / max | 841 / 1269 ms | 69 / 73 ms |
-| `j` → screen, p50 / p95 | 32 / 34 ms | 33 / 34 ms |
-| Held `j` (1000 keys at 60 Hz) | 29.6 FPS | 29.3 FPS |
-| 1000 rows with `PgDn` | 64 ms | 64 ms |
-| CPU, idle (one core = 100 %) | 15 % | 16 % |
-| CPU, 100 pod updates/s | 174 % | 26 % |
-| Frames/s during those updates | 1.4 | 17.1 |
-| `j` → screen during updates, p50 / p95 | 495 / 1775 ms | 33 / 34 ms |
-| Pod list pages to load | 101 | 101 |
+| Launch → first rows | 4061 ms | 3322 ms |
+| Launch → watch synced | 2516 ms | 3000 ms |
+| Watch synced → first rows | 1544 ms | 345 ms |
+| Watch synced → every row rendered | 1544 ms | 1078 ms |
+| RSS after loading | 1156 MiB | 1197 MiB |
+| RSS at the end of the run | 1207 MiB | 1323 MiB |
+| Filter keystroke → screen, mean / max | 82 / 111 ms | 91 / 97 ms |
+| `j` → screen, p50 / p95 | 33 / 34 ms | 33 / 34 ms |
+| Held `j` (1000 keys at 60 Hz) | 29.3 FPS | 30.1 FPS |
+| 1000 rows with `PgDn` | 61 ms | 65 ms (one run: 296 ms) |
+| CPU, idle (one core = 100 %) | 19 % | 9 % |
+| CPU, 100 pod updates/s | 26 % | 19 % |
+| Frames/s during those updates | 17.0 | 18.6 |
 | Lists in steady state (without metrics) | 0 | 0 |
 
-At 20 000 pods (the regression guard's size) the final build takes 531 ms from
-sync to first rows, holds 30.1 FPS and uses 505 MiB.
+"Launch → watch synced" was 2.5, 3.0 and 2.5 s before and 3.0, 2.5 and 3.2 s
+after. The changes do not touch the list requests, so this is probably noise,
+but it was not isolated.
 
 ## What changed
 
-1. **Incremental table rows** (`k9rs-tui`, `row_index.rs`). Every delta used to
-   copy the whole row store while a sort job held it, then sort everything
-   again; under steady updates each job was superseded before it finished. Rows
-   are now shared, moved by binary search, and only a sort or filter change or a
-   bulk delta recomputes. Text comparison no longer allocates. Filters run
-   inline up to 150 000 rows: nothing wakes the UI when a background job ends,
-   so an asynchronous result waited for the next one-second tick.
-2. **One copy of each object** (`k9rs-kube`, `live.rs`).
-   `SharedSubscription::recv_shared()` hands the view the reflector's own
-   `Arc`s; the initial sync no longer queues a deep copy of every object.
+1. **First screen first** (`live.rs`). A large initial list renders the 500 rows
+   that sort first by name, sends them, then renders the rest on a blocking
+   thread, split over the cores. Rendering it on a runtime worker held back the
+   frame for the whole render.
+2. **Metrics polls patch cells** (`Descriptor::render_metrics`). Only the metric
+   columns are recomputed, only rows whose usage changed are sent, and the
+   object lock is held just long enough to collect `Arc`s.
+3. **Shared rows.** `Delta` carries `Arc<Row>`, so the table no longer copies
+   the rows it receives.
+4. **Background results wake the app** (`Root::with_wake`), so filtering and
+   sorting leave the UI task above 20 000 rows (was 150 000). This costs some
+   filter latency and keeps input responsive meanwhile.
+5. Text sorting no longer allocates; multi-namespace, mixed-kind and node pod
+   watches share the reflector's objects.
 
 ## Where the time and memory still go
 
-* **Rendering rows.** Turning 50 000 objects into rows takes about 1.1 s on the
-  live task, most of the 1.67 s from sync to screen. Rendering in parallel, or
-  only what is shown plus sort keys, would be the next step.
-* **Metrics polls.** Each poll re-renders every row (0.9–1.2 s of one core,
-  holding the view's object lock) even if few values changed. This is the idle
-  CPU. Only rows whose usage changed should be rendered.
-* **Memory** is about 23 KiB per pod. Objects are `serde_json::Value` trees,
-  which are expensive for small maps, and rows duplicate strings and labels.
-  The synthetic pods are small: expect more with real ones.
-* **Scrolling** sits at the redraw cap. Passing the criterion strictly needs a
-  shorter render interval (or a lower threshold).
+Memory per pod, from a one-off measurement of 20 000 pods (884 bytes of JSON
+each, glibc, RSS deltas):
+
+| Part | Bytes per pod |
+|---|--:|
+| The object as a `serde_json::Value` | 11 200 |
+| The rendered row | 2 600 |
+| Table key index | 340 |
+| Store map | 160 |
+| The same object as compact JSON text, for comparison | 920 |
+
+* **Objects** are the largest part: small JSON maps are expensive. Keeping them
+  as compact bytes or typed structures, parsed on demand, is the change that
+  would matter. `serde_json`'s `preserve_order` maps may be smaller (not
+  measured) but change the key order of the YAML view.
+* **Rows** repeat strings (`Gvr` in every key) and labels already in the object.
+* The parts above do not add up to the process's roughly 24 KiB per pod. The
+  rest is probably allocator overhead from the initial list; not measured.
+* **RSS rose slightly** with this round: the row cache for metrics patching and
+  the rows replaced on every poll are the likely causes (not verified).
+* **Metrics polls** still take 0.3–0.5 s of one core per poll at 50 000 pods.
 
 ## Method
 
 * Hardware: 2 vCPUs (Intel Xeon 2.10 GHz), 7.8 GiB RAM, no swap, Linux 6.18,
-  rustc 1.97.0. The machine was shared with other builds at times; load average
-  was below 2 when the runs started.
+  rustc 1.97.0, default release profile. Load average was below 2 when the runs
+  started.
 * The release `k9rs` binary runs with `-A` in a 220×40 pseudo-terminal. The fake
   API server runs in the test process, so it competes for the same two cores.
   Lists are paginated; metrics are served.
@@ -85,7 +100,7 @@ sync to first rows, holds 30.1 FPS and uses 505 MiB.
   changing, polled every millisecond, so they include up to 33 ms of frame
   pacing.
 * RSS is `VmRSS` and CPU is `utime + stime` of the `k9rs` process.
-* "Watch synced" and "first rows drawn" are log events written with
+* "Watch synced", "first rows drawn" and the flush that renders every row are log events written with
   `K9RS_PROFILE=1`, which also logs the duration of each batch of row updates.
 
 ## Reproducing

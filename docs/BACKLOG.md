@@ -29,15 +29,13 @@ may have been fixed in passing; check before working on it.
 
 ## Performance (see `docs/performance.md`)
 
-- **First rows at 50k pods:** 1.67 s against a 1 s target. Rendering 50k rows takes about 1.1 s, which is most of it.
-- **Metrics polls:** each poll re-renders every row (about 1 s of one core) while holding the view's object lock, causing ~16 % idle CPU.
-- **Background results:** give each `TableView` `.with_wake(..)` sending `Action::Render`, so background results don't wait for the next tick. Then the inline-filter threshold (150k rows) can come down.
-- **`CellValue::sort_cmp`** allocates two `to_lowercase()` strings per text comparison. Fix it in core so `row_index.rs` can drop its own ordering copy (ADR-0008).
-- **Fewer copies:**
-  - Consider `Delta::{Reset,Upsert}(Vec<Arc<Row>>)` to stop cloning rows.
-  - `RowStore` has no users outside core.
-  - Multi-namespace views and the nodes view's pod watch still copy objects.
-- **100k pods** OOM'd in the sandbox (the fake server alone used 3.9 GB). Measure on real hardware with `cargo xtask bench` (KWOK) and fill in the k9s column.
+- **Memory at 50k pods:** about 24 KiB per pod, and not reduced yet. Objects as `serde_json::Value` are about 11 KiB of it (12 times their JSON); store them compactly and parse on demand.
+- **Row size** (about 2.6 KiB): share the `Gvr` of `ObjectKey` and avoid copying labels.
+- **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.
+- **Scrolling** sits at the 30.3 FPS redraw cap; shorten the render interval for headroom.
+- **Metrics polls:** 0.3–0.5 s of one core per poll at 50k pods (about 9 % idle CPU).
+- **Mixed-kind views** still re-render every row on any change.
+- **100k pods** not measured: the fake server has no lower-memory mode (generate pods lazily). Measure on real hardware with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built
 
