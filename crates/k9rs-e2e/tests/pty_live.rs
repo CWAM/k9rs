@@ -62,3 +62,28 @@ fn restart_counter_updates_in_place() {
         .expect("update");
     s.term.expect("99");
 }
+
+/// A list this large is drawn in two steps (first screen, then everything).
+#[test]
+fn a_large_list_shows_its_first_screen_and_then_every_row() {
+    let opts = Options {
+        pods: 6000,
+        ..Options::default()
+    };
+    let Some(mut s) = Session::start(opts, &["-A"]) else {
+        return;
+    };
+    // Wide enough that the pod names are not truncated.
+    s.term.resize(k9rs_e2e::pty::ROWS, 220);
+    s.term.expect("synthetic-00000");
+    // Sorts last among the synthetic pods: not part of the first screen.
+    s.term.send("/synthetic-05999");
+    let row = |screen: &str| {
+        screen
+            .lines()
+            .any(|l| l.contains("load-9") && l.contains("synthetic-05999"))
+    };
+    s.term
+        .wait_until(Duration::from_mins(1), row)
+        .expect("the last pod");
+}
