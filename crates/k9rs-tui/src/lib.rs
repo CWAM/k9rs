@@ -29,6 +29,7 @@ pub mod log_json;
 pub mod log_view;
 pub mod palette;
 pub mod prompt;
+mod row_index;
 pub mod search;
 pub mod shell;
 pub mod syntax;
