@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::k9s::{Aliases, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views};
+use crate::k9s::{
+    Aliases, ContextConfig, ContextConfigFile, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views,
+};
 use crate::parse::{ConfigError, Loaded, Warning, load_file};
-use crate::paths::{Env, config_dir_in};
+use crate::paths::{Env, config_dir_in, context_config_path};
 
 /// File name of the main config inside the config dir.
 pub const CONFIG_FILE: &str = "config.yaml";
@@ -60,6 +62,8 @@ pub struct K9rsSection {
     pub metrics_interval_secs: u32,
     /// Key-map preset name (`default`, `vim`, `k9s`, ...).
     pub keymap: String,
+    /// Start the port-forwards saved in `state.yaml` when connecting.
+    pub restore_port_forwards: bool,
 }
 
 impl Default for K9rsSection {
@@ -70,6 +74,7 @@ impl Default for K9rsSection {
             fps: 30,
             metrics_interval_secs: 10,
             keymap: "default".to_owned(),
+            restore_port_forwards: false,
         }
     }
 }
@@ -298,6 +303,20 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
             T::default()
         }
     }
+}
+
+/// Load the per-context config of `cluster`/`context`
+/// ([`crate::paths::context_config_path`]); `Ok(None)` if there is none.
+pub fn load_context_config(
+    config_dir: &Path,
+    cluster: &str,
+    context: &str,
+) -> Result<Option<ContextConfig>, ConfigError> {
+    let path = context_config_path(config_dir, cluster, context);
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(load_file::<ContextConfigFile>(&path)?.value.k9s))
 }
 
 /// Load a skin by name from `<config dir>/skins/<name>.yaml`.

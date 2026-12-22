@@ -107,6 +107,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "restore_port_forwards": {
+          "default": false,
+          "description": "Start the port-forwards saved in `state.yaml` when connecting.",
+          "type": "boolean"
+        },
         "sync_kubectl_context": {
           "default": false,
           "description": "Also write the chosen context to kubectl's `current-context`.",
@@ -525,6 +530,7 @@
         "keymap": "default",
         "kubeconfigs": [],
         "metrics_interval_secs": 10,
+        "restore_port_forwards": false,
         "sync_kubectl_context": false
       },
       "description": "k9rs-only settings."

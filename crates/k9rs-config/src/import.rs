@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use crate::k9rs::{CONFIG_FILE, K9rsConfig, K9rsSection};
 use crate::k9s::{Aliases, ContextConfigFile, HotKeys, Jumps, K9sFile, Plugins, Views};
 use crate::parse::{ConfigError, Warning, parse_str, read_limited};
+use crate::paths::context_config_path;
 use crate::paths::{Env, Os, config_dir_in, state_dir_in};
 use crate::state::{ContextState, StateFile};
 
@@ -434,15 +435,6 @@ fn safe_name(s: &str) -> String {
     }
 }
 
-/// Destination of a per-context config inside the k9rs config dir.
-pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
-    config_dir
-        .join("contexts")
-        .join(safe_name(cluster))
-        .join(safe_name(context))
-        .join(CONFIG_FILE)
-}
-
 #[allow(clippy::too_many_lines)]
 /// Build the import preview. Reads and validates every source file but writes nothing.
 pub fn plan_import(d: &Discovery) -> ImportPlan {
@@ -731,6 +723,7 @@ pub fn apply_import(plan: &ImportPlan, selected: &Selection) -> ImportReport {
                     let st = ContextState {
                         namespace: std::mem::take(&mut c.k9s.namespace.active),
                         view: std::mem::take(&mut c.k9s.view.active),
+                        ..ContextState::default()
                     };
                     if !st.namespace.is_empty() || !st.view.is_empty() {
                         state.contexts.insert(format!("{cluster}/{context}"), st);
@@ -805,21 +798,23 @@ pub fn apply_import(plan: &ImportPlan, selected: &Selection) -> ImportReport {
     }
 
     if let Some(dir) = plan.dest_state_dir.as_ref().filter(|_| state_dirty) {
-        {
-            let sp = dir.join(crate::state::STATE_FILE);
-            // Never clobber state the user already has.
-            let mut merged = StateFile::load(&sp).unwrap_or_default();
+        let sp = dir.join(crate::state::STATE_FILE);
+        // Never clobber state the user already has: only fill what is empty.
+        let merged = StateFile::update(&sp, |st| {
             for (k, v) in state.contexts {
-                merged.contexts.entry(k).or_insert(v);
+                let have = st.contexts.entry(k).or_default();
+                if have.namespace.is_empty() {
+                    have.namespace = v.namespace;
+                }
+                if have.view.is_empty() {
+                    have.view = v.view;
+                }
             }
-            if let Err(e) = serde_saphyr::to_string(&merged)
-                .map_err(|e| e.to_string())
-                .and_then(|b| write_file(&sp, b.as_bytes(), &roots))
-            {
-                report
-                    .warnings
-                    .push(Warning::new(sp.display().to_string(), e));
-            }
+        });
+        if let Err(e) = merged {
+            report
+                .warnings
+                .push(Warning::new(sp.display().to_string(), e.to_string()));
         }
     }
 

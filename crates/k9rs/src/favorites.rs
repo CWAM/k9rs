@@ -2,21 +2,17 @@
 //! most-recently-added list per context, seeded from `namespace.favorites` of
 //! the per-context `config.yaml`.
 //!
-//! The list the user built up lives next to `state.yaml`, in `favorites.yaml`
-//! (`k9rs_config::state::ContextState` has no field for it yet).
+//! The list the user built up lives in `state.yaml`
+//! (`k9rs_config::state::ContextState::favorites`).
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use k9rs_config::state::StateFile;
 
 /// k9s `MaxFavoritesNS`.
 pub const MAX: usize = 9;
 /// The namespace k9s starts every list with.
 const DEFAULT: &str = "default";
-/// File name, in the directory of `state.yaml`.
-const FILE: &str = "favorites.yaml";
-
-/// `cluster/context` → favourites.
-type Saved = BTreeMap<String, Vec<String>>;
 
 /// The favourites of one context.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,15 +23,8 @@ pub struct Favorites {
     store: Option<(PathBuf, String)>,
 }
 
-fn load(path: &Path) -> Saved {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_saphyr::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
 impl Favorites {
-    /// The list of context `key`: what was saved (next to `state_path`), then
+    /// The list of context `key`: what was saved in `state_path`, then
     /// whatever `configured` adds; `default` when there is neither.
     pub fn open(
         state_path: Option<&Path>,
@@ -43,13 +32,14 @@ impl Favorites {
         configured: Vec<String>,
         locked: bool,
     ) -> Self {
-        let store = state_path.map(|p| (p.with_file_name(FILE), key));
+        let store = state_path.map(|p| (p.to_owned(), key));
         let mut list = if locked {
             Vec::new()
         } else {
             store
                 .as_ref()
-                .and_then(|(path, key)| load(path).remove(key))
+                .and_then(|(path, key)| StateFile::load(path).ok()?.contexts.remove(key))
+                .map(|c| c.favorites)
                 .unwrap_or_default()
         };
         for ns in configured {
@@ -88,16 +78,14 @@ impl Favorites {
         let Some((path, key)) = &self.store else {
             return;
         };
-        let mut all = load(path);
-        all.insert(key.clone(), self.list.clone());
-        let write = || -> Result<(), String> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let text = serde_saphyr::to_string(&all).map_err(|e| e.to_string())?;
-            std::fs::write(path, text).map_err(|e| e.to_string())
-        };
-        if let Err(e) = write() {
+        let saved = StateFile::update(path, |st| {
+            st.contexts
+                .entry(key.clone())
+                .or_default()
+                .favorites
+                .clone_from(&self.list);
+        });
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot save favourite namespaces");
         }
     }

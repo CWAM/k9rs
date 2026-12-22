@@ -1,15 +1,15 @@
 //! Startup theme selection: terminal colour depth, skin lookup and fallback.
 //!
-//! Skin precedence: the context's own skin (`clusters/<cluster>/<context>/config.yaml`,
-//! key `k9s.skin`) beats `ui.skin` from `config.yaml`. A skin is a k9s skin file
+//! Skin precedence: the context's own skin (key `k9s.skin` of its per-context
+//! `config.yaml`, see [`k9rs_config::paths::context_config_path`]) beats `ui.skin` from `config.yaml`. A skin is a k9s skin file
 //! at `<config dir>/skins/<name>.yaml`. Any problem falls back to the default
 //! theme and is reported as a warning for the flash line; a missing *default*
 //! (`stock`) skin is not a problem.
 
 use std::path::{Path, PathBuf};
 
-use k9rs_config::k9s::{ContextConfig, ContextConfigFile};
-use k9rs_config::{load_file, load_skin};
+use k9rs_config::k9s::ContextConfig;
+use k9rs_config::{load_context_config, load_skin};
 use k9rs_tui::{ColorMode, Theme};
 
 /// The skin name used when none is configured.
@@ -48,12 +48,10 @@ impl ThemeSource {
 
 /// The per-context `config.yaml`, if there is a readable one.
 pub fn context_config(config_dir: &Path, cluster: &str, context: &str) -> Option<ContextConfig> {
-    let path = config_dir
-        .join("clusters")
-        .join(cluster)
-        .join(context)
-        .join("config.yaml");
-    Some(load_file::<ContextConfigFile>(&path).ok()?.value.k9s)
+    load_context_config(config_dir, cluster, context).unwrap_or_else(|e| {
+        tracing::warn!("context config: {}", e.summary());
+        None
+    })
 }
 
 /// The per-context skin name, if the context's config file sets one.
@@ -159,6 +157,37 @@ mod tests {
             Some("night")
         );
         assert_eq!(context_skin(d.path(), "eks", "dev"), None);
+    }
+
+    #[test]
+    fn an_imported_context_skin_is_applied() {
+        use k9rs_config::{Env, Os, import};
+
+        let home = tempfile::tempdir().unwrap();
+        let write = |rel: &str, text: &str| {
+            let p = home.path().join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write(".config/k9s/skins/night.yaml", SKIN);
+        // A context whose name is not a valid file name, stored the k9s way.
+        write(
+            ".local/share/k9s/clusters/arn-eks-cluster-a/prod-admin/config.yaml",
+            "k9s:\n  skin: night\n",
+        );
+        let env = Env::new(Os::Linux, home.path());
+        let plan = import::plan_import(&import::discover(&env));
+        let report = import::apply_import(&plan, &plan.default_selection());
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+
+        let source = ThemeSource {
+            config_dir: k9rs_config::paths::config_dir_in(&env),
+            config_skin: String::new(),
+            mode: ColorMode::TrueColor,
+        };
+        let c = source.for_context("arn:eks:cluster/a", "prod:admin");
+        assert_eq!(c.skin.as_deref(), Some("night"), "{:?}", c.warning);
+        assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
     }
 
     #[test]
