@@ -100,6 +100,13 @@
           },
           "type": "array"
         },
+        "logs": {
+          "$ref": "#/$defs/LogsSection",
+          "default": {
+            "json_pretty": true
+          },
+          "description": "Log settings."
+        },
         "metrics_interval_secs": {
           "default": 10,
           "description": "How often to poll metrics-server, in seconds.",
@@ -320,6 +327,17 @@
       },
       "type": "object"
     },
+    "LogsSection": {
+      "description": "`k9rs.logs:` section.",
+      "properties": {
+        "json_pretty": {
+          "default": true,
+          "description": "Start log views with JSON records rendered in pretty form (`J` toggles).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "ScanExclusions": {
       "description": "Image-scan exclusions.",
       "properties": {
@@ -529,6 +547,9 @@
         "fps": 30,
         "keymap": "default",
         "kubeconfigs": [],
+        "logs": {
+          "json_pretty": true
+        },
         "metrics_interval_secs": 10,
         "restore_port_forwards": false,
         "sync_kubectl_context": false

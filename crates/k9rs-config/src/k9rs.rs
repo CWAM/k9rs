@@ -64,6 +64,22 @@ pub struct K9rsSection {
     pub keymap: String,
     /// Start the port-forwards saved in `state.yaml` when connecting.
     pub restore_port_forwards: bool,
+    /// Log settings.
+    pub logs: LogsSection,
+}
+
+/// `k9rs.logs:` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LogsSection {
+    /// Start log views with JSON records rendered in pretty form (`J` toggles).
+    pub json_pretty: bool,
+}
+
+impl Default for LogsSection {
+    fn default() -> Self {
+        Self { json_pretty: true }
+    }
 }
 
 impl Default for K9rsSection {
@@ -75,6 +91,7 @@ impl Default for K9rsSection {
             metrics_interval_secs: 10,
             keymap: "default".to_owned(),
             restore_port_forwards: false,
+            logs: LogsSection::default(),
         }
     }
 }

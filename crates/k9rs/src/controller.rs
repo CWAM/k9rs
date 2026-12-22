@@ -36,6 +36,7 @@ use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::{self, ThemeSource};
 
 mod extras;
+mod panels;
 use extras::Extra;
 
 /// Read-only switch and friends that mutating actions must check (none exist yet).
@@ -72,6 +73,8 @@ pub struct ControllerConfig {
     pub connect: ConnectOptions,
     /// `logger:` settings (tail, buffer, window, wrapping, …).
     pub logger: Logger,
+    /// `k9rs.logs.json_pretty`: log views start with JSON pretty-printed.
+    pub json_pretty: bool,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
     /// Shell and port-forward settings.
@@ -98,6 +101,7 @@ impl ControllerConfig {
             metrics_interval: std::time::Duration::from_secs(10),
             connect: ConnectOptions::default(),
             logger: Logger::default(),
+            json_pretty: true,
             theme: Theme::default(),
             exec: Arc::default(),
             config_dir: None,
@@ -132,6 +136,8 @@ enum ViewKind {
     Detail,
     Log,
     Tree,
+    /// `:pulses` and `:capacity`: a view fed by its own task.
+    Panel,
 }
 
 struct ViewState {
@@ -206,6 +212,8 @@ pub struct AppController {
     /// another namespace.
     filters: HashMap<Gvr, RowFilter>,
     pick: Option<ContainerPick>,
+    /// The log pipe's dialog and results.
+    pipe: panels::PipeState,
     /// Mutation guard.
     pub state: AppState,
     /// Runs actions and plugins.
@@ -244,6 +252,7 @@ impl AppController {
             favorites: Favorites::default(),
             filters: HashMap::new(),
             pick: None,
+            pipe: panels::PipeState::default(),
             state,
             svc,
             marks: watch::Sender::new(Arc::default()),
@@ -283,6 +292,7 @@ impl AppController {
                     None => break,
                 },
                 Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
+                Some(done) = self.pipe.done.1.recv() => self.pipe_finished(done),
             }
         }
     }
@@ -327,6 +337,7 @@ impl AppController {
             }
             CtlMsg::Dialog { token, value } => match self.pick.take_if(|p| p.token == token) {
                 Some(pick) => self.picked(pick, value).await,
+                None if self.pipe.owns(token) => self.pipe_answered(value),
                 None => self.svc.answer(token, value),
             },
             CtlMsg::CancelAction => self.svc.reset(),
@@ -607,6 +618,7 @@ impl AppController {
             .chain(
                 [
                     "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
+                    "pulses", "capacity",
                 ]
                 .map(str::to_owned),
             )
@@ -627,6 +639,9 @@ impl AppController {
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
+            Command::Pulses(ns) => self.open_pulses(ns),
+            Command::Capacity => self.open_capacity(),
+            Command::Pipe => self.ask_pipe(),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
                     .await;
@@ -1017,6 +1032,10 @@ impl AppController {
                 "logs / previous logs (pods, containers, workloads)",
             ),
             ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
+            ("J / L / P (logs)", "JSON pretty, level filter, sources"),
+            ("| (logs)", "pipe the shown lines into a command"),
+            (":pulses / :pu [ns]", "live cluster health tiles"),
+            (":capacity / :cap", "requests, limits and usage per node"),
             ("x", "decode a secret (again to toggle back)"),
             (
                 "c",
@@ -1063,6 +1082,7 @@ impl AppController {
         self.views.clear();
         self.filters.clear();
         self.pick = None;
+        self.pipe.forget();
         self.live = None;
         self.cfg.namespace = None;
         self.ui(UiCmd::ResetAll);
@@ -1398,17 +1418,23 @@ impl AppController {
                 .pointer("/metadata/namespace")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            match cluster::pod_names(&client, ns, &sel).await {
-                Ok(pods) if pods.is_empty() => {
-                    self.err(format!("no pods match {sel}"));
-                    return;
+            // Following watches the selector; previous logs need the pods now.
+            let pods = if previous {
+                match cluster::pod_names(&client, ns, &sel).await {
+                    Ok(pods) if pods.is_empty() => {
+                        self.err(format!("no pods match {sel}"));
+                        return;
+                    }
+                    Ok(pods) => pods,
+                    Err(e) => {
+                        self.err(e);
+                        return;
+                    }
                 }
-                Ok(pods) => logs::workload_request(obj, &pods, previous),
-                Err(e) => {
-                    self.err(e);
-                    return;
-                }
-            }
+            } else {
+                Vec::new()
+            };
+            logs::workload_request(obj, &sel, &pods, previous)
         } else {
             self.act(Action::Status(format!(
                 "logs are not available for {}",
@@ -1427,6 +1453,7 @@ impl AppController {
             &self.cfg.logger,
             window,
             &self.cfg.theme,
+            self.cfg.json_pretty,
             self.actions.clone(),
         );
         self.views.push(ViewState {
