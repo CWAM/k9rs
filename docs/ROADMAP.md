@@ -26,8 +26,8 @@ The app covers browsing, logs, the common actions, shell/attach,
 port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is
 an MCP server. Testing so far is against the fake API server and mocks. It is not yet at k9s parity, and **none of the
 phase exit criteria has been met**: nothing has been released, the scale targets
-have not been measured, and the kind end-to-end suite and CI are written but
-have no recorded run.
+have only been measured against the fake API (see [performance.md](performance.md)),
+and the kind end-to-end suite and CI are written but have no recorded run.
 
 A ticked box means the item works in the app. An unticked box with a *Partial*
 note says what exists and what is missing.
