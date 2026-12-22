@@ -435,3 +435,206 @@
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: crd_health
   capabilities: [delete, describe, edit, yaml]
+
+# ---------------------------------------------------------------------------
+# Cluster-scoped and control-plane kinds (wave 7). k9s has no `Header()` for
+# these; it shows the server's Table columns, which follow `kubectl get`.
+# Columns are those printer columns, plus LABELS/VALID wide like the rest.
+
+- gvr: scheduling.k8s.io/v1/priorityclasses
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: VALUE, path: .value, type: int }
+    - { name: GLOBAL-DEFAULT, path: .globalDefault, type: bool }
+    - { name: PREEMPTIONPOLICY, path: .preemptionPolicy, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: coordination.k8s.io/v1/leases
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: HOLDER, path: .spec.holderIdentity }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: networking.k8s.io/v1/ingressclasses
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: CONTROLLER, path: .spec.controller }
+    - { name: PARAMETERS, fn: ingressclass_parameters }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: admissionregistration.k8s.io/v1/mutatingwebhookconfigurations
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: WEBHOOKS, fn: webhook_count, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: admissionregistration.k8s.io/v1/validatingwebhookconfigurations
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: WEBHOOKS, fn: webhook_count, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/limitranges
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/resourcequotas
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: REQUEST, fn: quota_requests }
+    - { name: LIMIT, fn: quota_limits }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: node.k8s.io/v1/runtimeclasses
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: HANDLER, path: .handler }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: certificates.k8s.io/v1/certificatesigningrequests
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: SIGNERNAME, path: .spec.signerName }
+    - { name: REQUESTOR, path: .spec.username }
+    - { name: REQUESTEDDURATION, path: .spec.expirationSeconds, type: duration }
+    - { name: CONDITION, fn: csr_condition }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: csr_health
+  capabilities: [describe, delete, edit, yaml]
+
+- gvr: storage.k8s.io/v1/csidrivers
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: ATTACHREQUIRED, path: .spec.attachRequired, type: bool }
+    - { name: PODINFOONMOUNT, path: .spec.podInfoOnMount, type: bool }
+    - { name: STORAGECAPACITY, path: .spec.storageCapacity, type: bool }
+    - { name: TOKENREQUESTS, fn: csi_token_requests, type: bool }
+    - { name: REQUIRESREPUBLISH, path: .spec.requiresRepublish, type: bool }
+    - { name: MODES, fn: csi_modes }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: storage.k8s.io/v1/csinodes
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: DRIVERS, fn: csinode_drivers, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: storage.k8s.io/v1/volumeattachments
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: ATTACHER, path: .spec.attacher }
+    - { name: PV, path: .spec.source.persistentVolumeName }
+    - { name: NODE, path: .spec.nodeName }
+    - { name: ATTACHED, path: .status.attached, type: bool }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: volumeattachment_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: apps/v1/controllerrevisions
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: CONTROLLER, fn: controller_ref }
+    - { name: REVISION, path: .revision, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: v1/podtemplates
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: CONTAINERS, fn: containers, wide: true }
+    - { name: IMAGES, fn: images, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: apiregistration.k8s.io/v1/apiservices
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: SERVICE, fn: apiservice_service }
+    - { name: AVAILABLE, fn: apiservice_available }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: apiservice_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: flowcontrol.apiserver.k8s.io/v1/flowschemas
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: PRIORITYLEVEL, path: .spec.priorityLevelConfiguration.name }
+    - { name: MATCHINGPRECEDENCE, path: .spec.matchingPrecedence, type: int }
+    - { name: DISTINGUISHERMETHOD, fn: flowschema_distinguisher }
+    - { name: MISSINGPL, fn: flowschema_missing_pl }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: flowschema_health
+  capabilities: [delete, describe, edit, yaml]
+
+- gvr: flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations
+  namespaced: false
+  columns:
+    - { name: NAME, path: .metadata.name }
+    - { name: TYPE, path: .spec.type }
+    - { name: NOMINALCONCURRENCYSHARES, path: .spec.limited.nominalConcurrencyShares, type: int }
+    - { name: QUEUES, path: .spec.limited.limitResponse.queuing.queues, type: int }
+    - { name: HANDSIZE, path: .spec.limited.limitResponse.queuing.handSize, type: int }
+    - { name: QUEUELENGTHLIMIT, path: .spec.limited.limitResponse.queuing.queueLengthLimit, type: int }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [delete, describe, edit, yaml]

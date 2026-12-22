@@ -16,7 +16,7 @@ may have been fixed in passing; check before working on it.
   - Scrolling with hidden (filtered) lines steps over invisible entries.
   - `FilterSpec::matches` ignores labels, so `app=web` in a log view matches every line.
 - **Plugins:**
-  - An `override: true` plugin on a key the table itself binds (sort, movement) never fires.
+  - An `override: true` plugin on a key the table itself binds (sort, movement) never fires (now also `shift-o`, `shift-left`, `shift-right`).
   - User hotkeys don't override action keys.
 - **Exec:**
   - On Windows the stdin reader thread swallows the first key after a session.

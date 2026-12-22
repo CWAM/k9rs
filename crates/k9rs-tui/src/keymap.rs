@@ -47,6 +47,12 @@ pub mod ids {
     pub const SORT_AGE: &str = "table.sort_age";
     /// Sort by the STATUS column.
     pub const SORT_STATUS: &str = "table.sort_status";
+    /// Sort by the selected column; repeating flips the direction (k9s `shift-o`).
+    pub const SORT_SELECTED: &str = "table.sort_selected";
+    /// Move the column selection one visible column left, wrapping (k9s `shift-left`).
+    pub const COLUMN_PREV: &str = "table.column_prev";
+    /// Move the column selection one visible column right, wrapping (k9s `shift-right`).
+    pub const COLUMN_NEXT: &str = "table.column_next";
     /// Hide or show completed pods.
     pub const HIDE_COMPLETED: &str = "table.hide_completed";
     /// Drill down into the selected row.
@@ -225,6 +231,9 @@ const TABLE_ONLY: &[&str] = &[
     ids::SORT_NAME,
     ids::SORT_AGE,
     ids::SORT_STATUS,
+    ids::SORT_SELECTED,
+    ids::COLUMN_PREV,
+    ids::COLUMN_NEXT,
     ids::HIDE_COMPLETED,
     ids::ENTER,
 ];
@@ -307,6 +316,9 @@ fn preset_bindings(preset: Preset, ctx: Context) -> Vec<(&'static str, Vec<&'sta
         (SORT_NAME, vec!["shift-n"]),
         (SORT_AGE, vec!["shift-a"]),
         (SORT_STATUS, vec!["shift-s"]),
+        (ids::SORT_SELECTED, vec!["shift-o"]),
+        (ids::COLUMN_PREV, vec!["shift-left"]),
+        (ids::COLUMN_NEXT, vec!["shift-right"]),
         (ENTER, vec!["enter"]),
         (COMMAND, vec![":"]),
         (FILTER, vec!["/"]),
