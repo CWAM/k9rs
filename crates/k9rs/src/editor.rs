@@ -228,25 +228,18 @@ pub async fn edit_object(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::env_of;
 
     #[test]
     fn editor_resolution_order() {
-        let env = |pairs: &'static [(&str, &str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        assert_eq!(resolve_editor(env(&[])), "vi");
-        assert_eq!(resolve_editor(env(&[("EDITOR", "nano")])), "nano");
+        assert_eq!(resolve_editor(env_of(&[])), "vi");
+        assert_eq!(resolve_editor(env_of(&[("EDITOR", "nano")])), "nano");
         assert_eq!(
-            resolve_editor(env(&[("EDITOR", "nano"), ("KUBE_EDITOR", "code -w")])),
+            resolve_editor(env_of(&[("EDITOR", "nano"), ("KUBE_EDITOR", "code -w")])),
             "code -w"
         );
         assert_eq!(
-            resolve_editor(env(&[("KUBE_EDITOR", "  "), ("EDITOR", "e")])),
+            resolve_editor(env_of(&[("KUBE_EDITOR", "  "), ("EDITOR", "e")])),
             "e"
         );
     }
