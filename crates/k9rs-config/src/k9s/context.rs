@@ -1,4 +1,5 @@
-//! Per-context config: `clusters/<cluster>/<context>/config.yaml`.
+//! Per-context config: `clusters/<cluster>/<context>/config.yaml`, in k9s's
+//! data dir and in the k9rs config dir ([`crate::paths::context_config_path`]).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

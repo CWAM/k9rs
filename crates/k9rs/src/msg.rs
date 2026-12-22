@@ -89,6 +89,10 @@ pub enum UiCmd {
     },
     /// Push a streaming log view.
     PushLog(crate::logs::SharedLog),
+    /// Push the `:pulses` view.
+    PushPulses(crate::pulses::SharedPulses),
+    /// Push the `:capacity` view.
+    PushCapacity(crate::capacity_view::SharedCapacity),
     /// Push a text view with a diff gutter.
     PushDiff {
         /// Crumb title.

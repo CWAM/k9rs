@@ -20,6 +20,26 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ---
 
+## Status as of 2026-12-21
+
+The app covers browsing, logs, the common actions, shell/attach,
+port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is
+an MCP server. Testing so far is against the fake API server and mocks. It is not yet at k9s parity, and **none of the
+phase exit criteria has been met**: nothing has been released, the scale targets
+have not been measured, and the kind end-to-end suite and CI are written but
+have no recorded run.
+
+A ticked box means the item works in the app. An unticked box with a *Partial*
+note says what exists and what is missing.
+
+- **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
+- **Phase 1:** import, discovery, commands and filtering done; the rest partial.
+- **Phase 2:** most items partial; see the notes. No packaging.
+- **Phase 3:** early pieces only (JSON logs, xray, diff, Helm, node shell).
+- **Phase 4:** the `k9rs-mcp` server.
+
+---
+
 ## 1. Why a rewrite, not a port
 
 k9s is about 50.6k lines of Go in `internal/`, and much of it repeats itself:
@@ -123,7 +143,9 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
   - MSRV check and the duplication gate (§6)
 - [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`; `wiremock` variant still to do) plus a `TestBackend` → `insta` snapshot helper.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
-- [ ] `xtask` (`ci` done; `schema` is a TODO stub): generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
+  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job) and `cargo xtask bench` (KWOK) exist; the benchmark is not in CI and no results are recorded.
+- [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
+  - *Partial:* `ci`, `schema`, `e2e`, `bench` and `demo` done; no shell completions, man pages or syntect dump.
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
 **Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
@@ -137,8 +159,10 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
+  - *Partial:* multiple kubeconfig files, contexts and namespaces work. No live reload of kubeconfigs, no MFA prompt pass-through; limited-RBAC behaviour is not systematically handled.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
-- [ ] **Discovery:**
+  - *Note:* `config import --update` is accepted but shows no diff, and `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are not used yet.
+- [x] **Discovery:**
   - aggregated discovery at startup, cached on disk
   - CRDs added after startup are picked up live (#4274)
   - an alias registry built from short names, singulars and `aliases.yaml`
@@ -147,22 +171,27 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
   - incremental row deltas, batched per frame
   - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
+  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. No `metadata_watcher` for tables; RBAC and kubeconfig changes are not watched.
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
+  - *Partial:* 29 built-in descriptors (of about 40 planned); every other kind uses the server-side `Table`.
 - [ ] **Virtualised table:**
   - format only the visible window
   - sort with typed values (`Quantity`, durations, ints), fixing #3793 and #4423
   - wide mode, column sort keys, marks
-- [ ] **Command and filter:**
+  - *Partial:* windowed rendering, typed sorting, wide mode and marks work. Sort keys exist only for name, age and status.
+- [x] **Command and filter:**
   - `:` grammar (`:pod kube-system /re -l app=x @ctx`) with a single tested parser
   - `/` filter: regex with smart case (ripgrep), `!` inverse, `-l`, `-f` fuzzy (nucleo)
-- [ ] **Detail views:**
+- [x] **Detail views:**
   - YAML and describe with syntect highlighting, search with `n`/`N`, and copy that keeps brackets intact (#4379)
   - secret decode toggle (#1017, #4080)
 - [ ] **Events view** and an events tab per resource (#784, #1678).
-- [ ] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
+  - *Partial:* `:events` lists events and `d` describe includes the object's events; there is no events tab.
+- [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
+  - *Partial:* runtime errors reach the status line; `config.yaml` warnings only reach the log file.
 
 **Exit (measured on KWOK):**
 - With 50k pods across all namespaces, the first rows render ≤ 1 s after watch sync.
@@ -179,28 +208,37 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - automatic reconnect that resumes with `sinceTime` (#1228, #1399, #901)
   - follow, previous, timestamps, wrap, fast horizontal scroll (#1705, #4337)
   - container picker, time ranges, save with a configurable path (#343), local-timezone timestamps (#1302)
+  - *Partial:* ring buffer with a dropped-line counter, reconnect with `sinceTime`, follow, previous, timestamps (local/UTC), wrap, container picker, time windows and save work. A workload's pod list is fixed when the view opens.
 - [ ] **Native operations ([ADR-0004](adr/0004-native-operations.md)):**
   - exec/shell and attach over WebSocket v5, with a `kubectl` fallback for SPDY-only clusters
   - edit with `$EDITOR` and server-side apply, with a conflict view on failure
   - robust suspend and resume, including when the terminal is resized during the edit (#4425)
+  - *Partial:* exec, attach and `$EDITOR` + server-side apply with conflict handling work, with `--legacy-exec` / automatic `kubectl` fallback. Behaviour on resize and on Windows is not verified on a real cluster.
 - [ ] **Actions:**
   - delete with propagation and force, using typed-name confirmation for dangerous deletes
   - scale and restart; set image (#603); ReplicaSet rollback
   - CronJob trigger and suspend; node cordon and drain; kill
   - quick scale (#12); bracketed paste can't trigger actions (#4292)
+  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is implemented but no kind offers it.
 - [ ] **Port-forward manager:**
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
+  - *Partial:* native forwards for pods and services (workloads in the library only), `:pf`, auto-reconnect and opt-in restore. Service forwards and restore are untested in the app.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
+  - *Partial:* enforced by the action table, with an RBAC cache. Not switchable in the UI, and the per-context `readOnly` setting is not applied.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
   - key-conflict detection for plugins (#4234)
+  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are imported but not applied; per-context alias and plugin files are not read.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
+  - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
 - [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).
+  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, but the app does not read the `keymap` setting.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
+  - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
 
 **Exit:**
@@ -214,8 +252,11 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Logs v2 — best-in-class**
 - [ ] Combined streams from several pods and containers, coloured per source, selected by workload, label or regex (#827; stern and kubetui).
+  - *Partial:* all pods of a workload, coloured per source, with a source list. No label or regex selection.
 - [ ] JSON log mode: detect, pretty-print, filter by field and level, optional `jaq` expressions (#364, 147 👍).
+  - *Partial:* detection, pretty form and level filter; no `jaq` expressions.
 - [ ] Pipe the visible buffer to an external command (#785). Search and highlighting work like ripgrep.
+  - *Partial:* the log view has the `|` key and search, but the app does not run the command yet.
 
 **Navigation and workspace**
 - [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
@@ -229,14 +270,18 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 **Insight**
 - [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
+  - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
+  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. No gutter for managed-field owners; the view is not live.
 - [ ] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512).
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
+  - *Partial:* node shell (behind the k9s `nodeShell` feature gate). No ephemeral debug containers.
 - [ ] File copy between a pod and your machine with progress, over a native tar stream (#658).
 - [ ] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969).
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
+  - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret storage driver only.
 
 **Theming:** per-cluster skin selected by a regex (#1487), the system 16-colour theme (#1234), correct truecolor and 256-colour detection under tmux (#4285).
 

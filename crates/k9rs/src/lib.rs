@@ -16,6 +16,7 @@
 )]
 
 pub mod actions;
+pub mod capacity_view;
 pub mod cli;
 pub mod clipboard;
 pub mod cluster;
@@ -31,7 +32,9 @@ pub mod live;
 pub mod logs;
 pub mod msg;
 pub mod pf;
+pub mod pipe;
 pub mod plugin_exec;
+pub mod pulses;
 pub mod root;
 pub mod secret;
 pub mod shell;

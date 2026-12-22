@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! command  := special | resource { arg }
+//! panel    := ("pulses" | "pu") [namespace] | "capacity" | "cap" | "pipe"
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "ctx" [name] | "ns" [name]
 //! xray     := "xray" resource [namespace]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
@@ -48,6 +49,12 @@ pub enum Command {
     Crd,
     /// `:pf`, `:portforwards`.
     PortForwards,
+    /// `:pulses [ns]`, `:pu`.
+    Pulses(Option<NsArg>),
+    /// `:capacity`, `:cap`.
+    Capacity,
+    /// `:pipe` (also the `|` key of the log view).
+    Pipe,
     /// `:ctx [name]`.
     Ctx(Option<String>),
     /// `:ns [name]`.
@@ -171,6 +178,11 @@ pub fn parse(input: &str) -> Option<Command> {
         "aliases" | "alias" | "a" => return Some(Command::Aliases),
         "crd" | "crds" => return Some(Command::Crd),
         "pf" | "portforward" | "portforwards" => return Some(Command::PortForwards),
+        "pulses" | "pulse" | "pu" => {
+            return Some(Command::Pulses(rest.first().map(|s| ns_arg(s))));
+        }
+        "capacity" | "cap" => return Some(Command::Capacity),
+        k9rs_tui::log_view::PIPE_COMMAND => return Some(Command::Pipe),
         "ctx" | "context" | "contexts" => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }

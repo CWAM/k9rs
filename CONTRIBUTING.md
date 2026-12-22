@@ -16,7 +16,16 @@ behaviour, but do not paste its code.
 * Rust stable. MSRV is **1.95** (set in `Cargo.toml`; there is deliberately no
   `rust-toolchain.toml`, so your installed stable is used).
 * Optional: `cargo-nextest`, `cargo-insta`, `cargo-deny`, `cargo-machete`, Node (for `jscpd`).
-* Tip: `export CARGO_TARGET_DIR=~/target-shared` to share build output across checkouts.
+
+### Parallel work in several worktrees
+
+Give each worktree its **own** target directory. A shared one lets artefacts
+from one branch be picked up by another.
+
+```sh
+export CARGO_TARGET_DIR="$HOME/target-k9rs-$(basename "$PWD")"
+export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0  # saves disk
+```
 
 ## Testing locally
 
@@ -41,7 +50,7 @@ e2e tests in `crates/k9rs-e2e` print `SKIP` and return unless `K9RS_E2E_KUBECONF
 ### Tier 2: fake API server and PTY tests (no Docker needed)
 
 `crates/k9rs-fakeapi` is an in-memory Kubernetes API server (discovery, list/watch, create,
-patch, delete, scale, logs, metrics, access reviews) seeded from
+patch, delete, scale, logs, metrics, access reviews, exec, attach and port-forward) seeded from
 `crates/k9rs-fakeapi/fixtures/*.yaml`. The `crates/k9rs-e2e/tests/pty_*.rs` tests run the
 real `k9rs` binary against it in a pseudo-terminal, send keys and check the screen text.
 They are part of `cargo test --workspace` (and so of tier 1), run on Unix only, and dump the
@@ -50,7 +59,6 @@ screen on failure.
 ```sh
 cargo test -p k9rs-fakeapi                                   # the server itself
 cargo test -p k9rs-e2e --test pty_basic --test pty_live      # the UI
-cargo test -p k9rs-e2e --test pty_basic -- --ignored         # known app bugs (these fail)
 ```
 
 The tests run `cargo build -p k9rs` themselves. Set `K9RS_BIN=/path/to/k9rs` to test a
@@ -71,7 +79,7 @@ cargo run -p k9rs-fakeapi -- --write-kubeconfig /tmp/fake-kubeconfig --churn
 ```
 
 The fake is not a cluster: it speaks plain HTTP, runs no controllers (a deleted pod is not
-recreated), has no exec or port-forward, and treats strategic-merge patches as merge
+recreated), answers exec, attach and port-forward with a stand-in, and treats strategic-merge patches as merge
 patches. Use tier 3 for anything that depends on real API server behaviour.
 
 ### Tier 3: `cargo xtask e2e`
@@ -132,16 +140,14 @@ first snapshot and RSS to `target/bench/results.jsonl`. Options: `--nodes`, `--p
 
 The target is **one descriptor entry and no new view code** (ADR-0002).
 
-1. Open `crates/k9rs-resources/src/lib.rs` and add a `Descriptor` to `Registry::builtin()`:
-   the `Gvr`, whether it is namespaced, and its `ColumnSpec`s.
+1. Add an entry to `crates/k9rs-resources/descriptors/builtin.yaml`: the GVR,
+   whether it is namespaced, its columns and capabilities.
 2. If a column needs a computed value (like pod status), add **one** function in
-   `k9rs-resources` and reference it from the descriptor. Do not compute it in the UI.
-3. Add a unit test that renders a sample JSON object into a `Row`.
+   `crates/k9rs-resources/src/funcs/` and reference it from the entry. Do not
+   compute it in the UI.
+3. Add a test that renders a sample JSON object into a `Row`.
 4. Kinds with no descriptor still work through the generic fallback (server-side
    `Table` columns), so only add one when you need custom columns, health or actions.
-
-Phase 0 ships only the descriptor skeleton; the full column/health/action model
-arrives in Phase 1.
 
 ## Duplication gate and the ratchet
 

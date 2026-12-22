@@ -1,29 +1,105 @@
 # k9rs
 
-A Kubernetes terminal UI written in Rust — a ground-up rewrite of
-[k9s](https://github.com/derailed/k9s), aiming to be faster, leaner, and more
-capable, borrowing ideas from Lens and from best-in-class Rust CLIs such as
-ripgrep and bat.
+A Kubernetes terminal UI written in Rust: a ground-up rewrite of
+[k9s](https://github.com/derailed/k9s) that keeps its keys and config formats.
 
-> Status: **Phase 0 (foundations)**. The workspace, core contracts, TEA loop and CI exist; the binary opens an empty TUI and quits. No cluster features yet — see the roadmap.
+> Status: early (0.0.1, unreleased). The features below work, mostly tested
+> against an in-memory fake API server. k9rs is not yet at k9s parity; see
+> [what is missing](docs/ROADMAP.md#status-as-of-2026-12-21).
+
+## Features
+
+- **Watch-driven tables** for any kind, CRDs included, with built-in columns for
+  29 common kinds, custom columns from `views.yaml` and CPU/memory from
+  metrics-server.
+- **k9s-style commands and filters:** `:pods kube-system`, `-l app=web`,
+  `@context`, regex filters with smart case, `!` inverse, `-f` fuzzy.
+- **Drill-down, YAML and describe** with syntax highlighting, search, copy and
+  secret decoding.
+- **Logs** for pods and workloads: time windows, previous, timestamps, JSON mode,
+  level filter, per-source muting, save.
+- **Actions:** edit, delete, kill, scale, restart, rollback, cronjob
+  trigger and suspend, cordon, drain. RBAC-aware, and all gone in read-only mode.
+- **Shell, attach, node shell and port-forwards** (`:pf`) without `kubectl`,
+  which remains an optional fallback.
+- **Helm** releases (`:helm`), an **xray** tree (`:xray`), and **diffs** against
+  last-applied or across namespaces and contexts (`:diff`).
+- **k9s plugins, skins and aliases**, imported on first run.
+- An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
+  default.
+
+## Install from source
+
+Needs Rust 1.95 or newer. From a checkout:
+
+```sh
+cargo install --path crates/k9rs --locked        # the TUI
+cargo install --path crates/k9rs-mcp --locked    # optional: the MCP server
+```
+
+## Quick start
+
+No cluster? Try it against the built-in fake API (your own config is not touched):
+
+```sh
+cargo xtask demo                  # add --churn --pods 5000 for a busier cluster
+```
+
+With a cluster:
+
+```sh
+k9rs                              # current context; offers to import k9s config on first run
+k9rs --context prod -n web        # pick context and namespace
+k9rs -A -c deploy --readonly      # all namespaces, open deployments, no changes
+k9rs config import                # (re)run the k9s import
+```
+
+Then `:help` inside the app. Kubeconfigs come from the `k9rs.kubeconfigs` setting
+or `--kubeconfig`, else `$KUBECONFIG`, else `~/.kube/config`. `k9rs --help`
+lists all flags (`--refresh` is accepted but has no effect yet).
+
+## Keys
+
+The essentials; the [full list](docs/KEYBINDINGS.md) covers every view.
+
+| Key | Does |
+|---|---|
+| `:` / `/` | command / filter |
+| `enter` / `esc` / `q` | drill down / back / back, quit at the top |
+| `y` `d` `l` | YAML, describe, logs |
+| `e` `ctrl-d` `s` | edit, delete, shell (or scale, per kind) |
+| `shift-f` | port-forward |
+| `0`–`9` | all namespaces / favourite namespaces |
+
+## Coming from k9s
+
+On first run k9rs previews and copies your k9s config into its own directory
+(`~/.config/k9rs` on Linux, `~/Library/Application Support/k9rs` on macOS). It
+never writes to k9s files or kubeconfigs; kubeconfigs are referenced by path.
+
+| k9s | In k9rs |
+|---|---|
+| Skins, `aliases.yaml`, `plugins.yaml` and `plugins/` | Used |
+| `views.yaml` | Columns used; keys with `@namespace` are ignored |
+| `config.yaml` | Read-only, skin, mouse, header/logo, default view, shell pod, port-forward address and logger settings are used |
+| Per-context config | Skin, favourites, `lockFavorites`, `nodeShell` gate and port-forward address are used; per-context `readOnly` is **not** |
+| Active namespace | Kept in `state.yaml` |
+| `hotkeys.yaml`, `jumps.yaml` | Imported but **not applied yet** |
+| Pulses, popeye, benchmarks, image scans | Not available |
+
+k9rs-only settings go under `k9rs:` in `config.yaml`, for example
+`restore_port_forwards: true` to restart saved forwards on connect. The `fps`,
+`keymap` and `sync_kubectl_context` keys are accepted but not applied yet.
 
 ## Docs
 
 | Doc | What it is |
 |---|---|
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crate graph, core contracts, data flow |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, adding a resource kind, PR checklist |
-| [docs/ROADMAP.md](docs/ROADMAP.md) | Phased plan from skeleton to 1.0 and beyond |
-| [docs/research/](docs/research/) | Source research: k9s architecture, GitHub feature requests, Lens & competitors, Rust ecosystem |
-| [docs/adr/](docs/adr/) | Architecture Decision Records |
-
-## Goals
-
-1. Feature parity with k9s for daily workflows, with less code: one generic
-   resource pipeline instead of per-kind copy-paste.
-2. Fast on big clusters: bounded memory, virtualized tables, incremental updates.
-3. Features k9s users have asked for for years, plus the best of Lens, in a terminal.
-4. Compatible where it counts: reads existing k9s config, skins, aliases and plugins.
+| [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md) | All keys and commands |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crate graph, data flow, where features live |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, testing, PR checklist |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Status and plan |
+| [docs/adr/](docs/adr/) | Architecture decisions |
 
 ## License
 

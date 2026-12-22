@@ -100,12 +100,24 @@
           },
           "type": "array"
         },
+        "logs": {
+          "$ref": "#/$defs/LogsSection",
+          "default": {
+            "json_pretty": true
+          },
+          "description": "Log settings."
+        },
         "metrics_interval_secs": {
           "default": 10,
           "description": "How often to poll metrics-server, in seconds.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "restore_port_forwards": {
+          "default": false,
+          "description": "Start the port-forwards saved in `state.yaml` when connecting.",
+          "type": "boolean"
         },
         "sync_kubectl_context": {
           "default": false,
@@ -310,6 +322,17 @@
         "textWrap": {
           "default": false,
           "description": "Wrap long lines.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogsSection": {
+      "description": "`k9rs.logs:` section.",
+      "properties": {
+        "json_pretty": {
+          "default": true,
+          "description": "Start log views with JSON records rendered in pretty form (`J` toggles).",
           "type": "boolean"
         }
       },
@@ -524,7 +547,11 @@
         "fps": 30,
         "keymap": "default",
         "kubeconfigs": [],
+        "logs": {
+          "json_pretty": true
+        },
         "metrics_interval_secs": 10,
+        "restore_port_forwards": false,
         "sync_kubectl_context": false
       },
       "description": "k9rs-only settings."
