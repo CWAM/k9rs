@@ -27,7 +27,8 @@ use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::normalize;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
-    Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, Selection, Shell, TableView, Theme,
+    Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, PromptMode, Selection, Shell,
+    TableView, Theme,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -40,6 +41,7 @@ use crate::clipboard::{Clipboard, Method};
 use crate::diff_view::Gutter;
 use crate::logs::{SharedLogView, Window};
 use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::multi;
 use crate::terminal_title::TerminalTitle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -62,6 +64,8 @@ struct ViewMeta {
     text: Option<String>,
     /// Keys taken over by `override: true` plugins.
     overrides: Vec<Key>,
+    /// Saved filters of a table's kind.
+    saved: Vec<String>,
 }
 
 impl ViewMeta {
@@ -73,8 +77,18 @@ impl ViewMeta {
             title: String::new(),
             text: None,
             overrides: Vec::new(),
+            saved: Vec::new(),
         }
     }
+}
+
+/// How to build the next table view.
+#[derive(Default)]
+struct Prepared {
+    filter: String,
+    is_default: bool,
+    selected: Option<(Option<String>, String)>,
+    saved: Vec<String>,
 }
 
 /// See the module docs.
@@ -96,6 +110,9 @@ pub struct Root {
     /// An action is being prepared; keys are dropped.
     busy: bool,
     read_only: bool,
+    prepared: Prepared,
+    /// A key the command palette asked for.
+    replay: Option<Key>,
 }
 
 impl Root {
@@ -131,6 +148,8 @@ impl Root {
             modals: VecDeque::new(),
             busy: false,
             read_only: false,
+            prepared: Prepared::default(),
+            replay: None,
         }
     }
 
@@ -193,6 +212,9 @@ impl Root {
     fn sync_hints(&mut self) {
         let hints = self.views.last().map(|v| v.hints.clone());
         self.shell.set_extra_hints(hints.unwrap_or_default());
+        if let Some(v) = self.views.last() {
+            self.shell.prompt_mut().set_saved_filters(&v.saved);
+        }
     }
 
     fn detail_view(&self, title: &str, text: &str) -> DetailView {
@@ -233,12 +255,18 @@ impl Root {
         while let Ok(cmd) = self.ui_rx.try_recv() {
             match cmd {
                 UiCmd::PushTable { gvr, title } => {
-                    let v = TableView::new(gvr.clone(), self.table_map.clone())
+                    let prepared = std::mem::take(&mut self.prepared);
+                    let mut v = TableView::new(gvr.clone(), self.table_map.clone())
                         .with_title(title)
                         .with_theme(self.theme.clone())
-                        .with_mouse(self.mouse);
+                        .with_mouse(self.mouse)
+                        .with_filter(&prepared.filter, prepared.is_default);
+                    if let Some((ns, name)) = prepared.selected {
+                        v = v.with_selection(ns, name);
+                    }
                     let meta = ViewMeta {
                         gvr: Some(gvr),
+                        saved: prepared.saved,
                         ..ViewMeta::new(Kind::Table)
                     };
                     self.push(meta, Box::new(v));
@@ -283,6 +311,26 @@ impl Root {
                         self.sync_hints();
                     }
                 }
+                UiCmd::PrepareTable {
+                    filter,
+                    is_default,
+                    selected,
+                    saved,
+                } => {
+                    self.prepared = Prepared {
+                        filter,
+                        is_default,
+                        selected,
+                        saved,
+                    };
+                }
+                UiCmd::SavedFilters(saved) => {
+                    if let Some(v) = self.views.last_mut() {
+                        v.saved = saved;
+                    }
+                    self.sync_hints();
+                }
+                UiCmd::Replay(k) => self.replay = Some(k),
                 UiCmd::Theme(theme) => self.set_theme(*theme),
                 UiCmd::Busy(busy) => self.busy = busy,
                 UiCmd::Overrides { view, keys } => {
@@ -342,21 +390,51 @@ impl Root {
         }]
     }
 
+    /// Tell the controller where the cursor is before leaving the view.
+    fn snapshot(&self) {
+        if let Some(s) = self.shell.selection() {
+            let _ = self.ctl.send(CtlMsg::Snapshot {
+                filter: s.filter,
+                selected: s.key,
+            });
+        }
+    }
+
+    /// The top view's GVR (rows of mixed views need it to name their kind).
+    fn top_gvr(&self) -> Option<&Gvr> {
+        self.views.last().and_then(|v| v.gvr.as_ref())
+    }
+
     /// Route shell follow-ups: selections, commands and unbound keys go to the controller.
     fn process(&mut self, out: Vec<Action>) -> Vec<Action> {
         let mut keep = Vec::new();
         for a in out {
             match a {
                 Action::Command(c) => {
+                    self.snapshot();
                     let _ = self.ctl.send(CtlMsg::Command(c));
                 }
                 Action::Select(key) if self.views.last().is_some_and(|v| v.kind == Kind::Tree) => {
                     let _ = self.ctl.send(CtlMsg::Node(key));
                 }
                 Action::Select(key) => {
-                    let _ = self.ctl.send(CtlMsg::Select {
-                        key: key.to_string(),
-                        intent: Intent::Drill,
+                    self.snapshot();
+                    let marked: Vec<String> = self
+                        .shell
+                        .selection()
+                        .map(|s| s.marked)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|k| k.name)
+                        .collect();
+                    let namespaces = self.top_gvr().is_some_and(|g| g.resource == "namespaces");
+                    let _ = self.ctl.send(if namespaces && !marked.is_empty() {
+                        CtlMsg::Namespaces(marked)
+                    } else {
+                        CtlMsg::Select {
+                            key: multi::row_ref(self.top_gvr(), &key),
+                            intent: Intent::Drill,
+                        }
                     });
                 }
                 Action::Key(k) => keep.extend(self.unhandled_key(k)),
@@ -387,10 +465,13 @@ impl Root {
             _ => None,
         };
         let msg = match (intent, &selection.key) {
-            (Some(intent), Some(key)) => CtlMsg::Select {
-                key: key.to_string(),
-                intent,
-            },
+            (Some(intent), Some(key)) => {
+                self.snapshot();
+                CtlMsg::Select {
+                    key: multi::row_ref(self.top_gvr(), key),
+                    intent,
+                }
+            }
             (Some(_), None) => return Vec::new(),
             (None, _) => CtlMsg::Key { key: k, selection },
         };
@@ -439,7 +520,40 @@ impl Root {
             return vec![Action::Render];
         }
         let plain = !k.ctrl && !k.alt;
-        if self.shell.prompt().is_active() || !plain {
+        let prompt = self.shell.prompt().mode();
+        if prompt == Some(PromptMode::Filter) && k.ctrl && k.code == KeyCode::Char('s') {
+            let text = self.shell.prompt().text().to_owned();
+            let _ = self.ctl.send(CtlMsg::SaveFilter(text));
+            // Accept the filter too: the prompt would hide the confirmation.
+            let out = self
+                .shell
+                .handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+            return self.process(out);
+        }
+        if prompt.is_none() {
+            // ctrl-k is *kill* on pod tables, so the palette is on ctrl-p.
+            if k.ctrl && k.code == KeyCode::Char('p') {
+                self.snapshot();
+                let mut hints = self.views.last().map_or_else(Vec::new, |v| v.hints.clone());
+                if self.views.last().is_some_and(|v| v.kind == Kind::Table) {
+                    hints.extend(palette_keys(self.top_gvr()));
+                }
+                let _ = self.ctl.send(CtlMsg::Palette { hints });
+                return Vec::new();
+            }
+            // Same keys as k9s.
+            if plain && matches!(k.code, KeyCode::Char('[' | ']') | KeyCode::Esc) {
+                self.snapshot();
+                if k.code != KeyCode::Esc {
+                    let back = k.code == KeyCode::Char('[');
+                    let _ = self
+                        .ctl
+                        .send(if back { CtlMsg::Back } else { CtlMsg::Forward });
+                    return Vec::new();
+                }
+            }
+        }
+        if prompt.is_some() || !plain {
             let out = self.shell.handle_action(&Action::Key(k));
             return self.process(out);
         }
@@ -449,6 +563,7 @@ impl Root {
                 if self.shell.depth() <= 1 {
                     vec![Action::Quit]
                 } else {
+                    self.snapshot();
                     let out = self
                         .shell
                         .handle_action(&Action::Key(Key::new(KeyCode::Esc)));
@@ -495,6 +610,13 @@ impl Root {
 impl Component for Root {
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         self.drain_ui();
+        if let Some(k) = self.replay.take() {
+            let out = self.on_key(k);
+            self.sync_depth();
+            if *action == Action::Render {
+                return out;
+            }
+        }
         let out = match action {
             Action::Key(k) => self.on_key(*k),
             Action::Paste(t) => self.handle_paste(t),
@@ -552,6 +674,22 @@ impl Component for Root {
     }
 }
 
+/// Built-in table keys the palette lists besides the view's actions.
+fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
+    let mut keys = vec![
+        ("y", "YAML"),
+        ("d", "Describe"),
+        ("c", "Copy name"),
+        ("ctrl-w", "Wide columns"),
+        ("[", "Back"),
+        ("]", "Forward"),
+    ];
+    if view.is_some_and(|g| g.resource == "pods") {
+        keys.extend([("l", "Logs"), ("shift-h", "Hide/show completed")]);
+    }
+    keys.into_iter().map(|(k, d)| KeyHint::new(k, d)).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,7 +736,7 @@ mod tests {
         root.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
         root.handle_action(&key('y'));
         root.handle_action(&key('d'));
-        let got: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let got = ctl_msgs(&mut rx);
         let sel = |intent| CtlMsg::Select {
             key: "ns/web".into(),
             intent,
@@ -619,7 +757,7 @@ mod tests {
         }
         let out = root.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
         assert!(!out.iter().any(|a| matches!(a, Action::Command(_))));
-        assert_eq!(rx.try_recv().unwrap(), CtlMsg::Command("ctx".into()));
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Command("ctx".into())]);
     }
 
     // ---- new keys, clipboard, terminal title, highlighting ----
@@ -640,7 +778,9 @@ mod tests {
     }
 
     fn ctl_msgs(rx: &mut UnboundedReceiver<CtlMsg>) -> Vec<CtlMsg> {
-        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|m| !matches!(m, CtlMsg::Snapshot { .. }))
+            .collect()
     }
 
     #[test]
