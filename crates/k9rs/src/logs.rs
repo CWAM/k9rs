@@ -16,6 +16,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::cluster;
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::Action;
 use k9rs_filter::selector_string;
@@ -486,10 +487,15 @@ impl LogSession {
             }
             _ => LogStreamer::spawn(client, self.request.targets.clone(), &opts),
         };
+        // A followed selector may match nothing; say so while the watch waits.
+        let waiting = (self.request.selector.clone())
+            .filter(|_| !self.request.previous)
+            .map(|selector| (client.clone(), self.request.namespace.clone(), selector));
         self.task = Some(tokio::spawn(pump(
             stream,
             self.view.clone(),
             self.request.with_pod,
+            waiting,
             actions,
         )));
     }
@@ -533,8 +539,19 @@ async fn pump(
     mut stream: LogStream,
     view: SharedLog,
     with_pod: bool,
+    selector: Option<(kube::Client, String, String)>,
     actions: UnboundedSender<Action>,
 ) {
+    let no_pods = async {
+        let (client, ns, selector) = selector?;
+        match cluster::pod_names(&client, &ns, &selector).await {
+            Ok(pods) if pods.is_empty() => Some(format!("no pods match {selector} (waiting)")),
+            // Errors are reported by the stream's own watch.
+            _ => None,
+        }
+    };
+    tokio::pin!(no_pods);
+    let mut checked = false;
     let mut adapter = LogAdapter::new(with_pod);
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -546,6 +563,14 @@ async fn pump(
                 None => open = false,
             },
             _ = tick.tick() => flush(&mut adapter, &view, &actions),
+            reason = &mut no_pods, if !checked => {
+                checked = true;
+                // A pod that showed up meanwhile has the last word.
+                if let Some(reason) = reason.filter(|_| adapter.states.is_empty()) {
+                    view.lock().set_status(LogStatus::Waiting { reason });
+                    let _ = actions.send(Action::Render);
+                }
+            }
         }
     }
     flush(&mut adapter, &view, &actions);

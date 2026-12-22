@@ -28,6 +28,13 @@ pub enum Intent {
 pub enum CtlMsg {
     /// A `:command` from the prompt.
     Command(String),
+    /// A hot key of `hotkeys.yaml`.
+    Hotkey {
+        /// The command, variables filled in.
+        command: String,
+        /// Keep the views below.
+        keep_history: bool,
+    },
     /// A row was chosen: `ns/name` (or `name`) with what to do about it.
     Select {
         /// Row key as the table shows it.
@@ -167,6 +174,8 @@ pub enum UiCmd {
     /// An action is being prepared (`true`) or is no longer (`false`). While it
     /// is, keys are dropped so they cannot hit the table behind a coming dialog.
     Busy(bool),
+    /// Read-only mode of the connected context.
+    ReadOnly(bool),
     /// Update only the RBAC badge.
     Rbac(Rbac),
     /// Prompt completion words.

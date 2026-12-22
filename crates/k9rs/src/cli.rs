@@ -38,7 +38,7 @@ pub struct Cli {
     /// Hide the logo.
     #[arg(long)]
     pub logoless: bool,
-    /// Refresh rate in seconds.
+    /// Seconds between metrics-server polls (k9rs watches everything else).
     #[arg(short, long)]
     pub refresh: Option<f32>,
     /// Do not offer the first-run import of k9s configuration.
@@ -76,7 +76,8 @@ pub struct ImportArgs {
     /// Import everything importable without asking.
     #[arg(long, short = 'y')]
     pub yes: bool,
-    /// Re-import over existing files.
+    /// Show what changed since the last import and apply it after a
+    /// confirmation (`--yes` skips the question).
     #[arg(long)]
     pub update: bool,
 }

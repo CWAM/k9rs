@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::{Result, WrapErr, eyre};
 use k9rs_config::import::{self, ImportPlan};
 use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
@@ -14,13 +14,16 @@ use k9rs_kube::Kubeconfigs;
 use k9rs_plugin::PluginWarning;
 use k9rs_resources::{Registry, UserColumns};
 use k9rs_tui::chrome::ChromeOptions;
+use k9rs_tui::keymap::Preset;
 use k9rs_tui::{App, ColorMode, terminal};
+use std::io::Write as _;
 
 use crate::actions::{self, Runtime, TuiSuspend};
 use crate::cli::{Cli, ImportArgs};
 use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
 use crate::controller::{AppController, AppState, ControllerConfig};
+use crate::hotkeys::Hotkeys;
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
 use crate::root::Root;
@@ -63,11 +66,59 @@ pub async fn config_import(args: &ImportArgs) -> Result<()> {
         eprintln!("nothing to import");
         return Ok(());
     }
+    if args.update {
+        return update_import(&env, &plan, args.yes);
+    }
     if args.yes {
         report(&import::apply_import(&plan, &plan.default_selection()));
         return Ok(());
     }
     interactive_import(&plan).await
+}
+
+/// `config import --update`: show what changed since the last import, then
+/// apply the changed and new items once confirmed.
+fn update_import(env: &Env, plan: &ImportPlan, yes: bool) -> Result<()> {
+    let lock = import::ImportLock::load(&plan.dest_config_dir)
+        .map_err(|e| eyre!("cannot read the import lock: {}", e.summary()))?;
+    match &lock {
+        Some(lock) => {
+            let changes = import::diff_since_lock(lock, &import::discover(env));
+            if changes.is_empty() {
+                println!("no imported source changed or was removed");
+            }
+            for c in changes {
+                println!("{:?}: {} {}", c.change, c.kind, c.source.display());
+            }
+        }
+        None => println!("nothing was imported before"),
+    }
+    let selection = plan.default_selection();
+    if selection.is_empty() {
+        println!("nothing to apply");
+        return Ok(());
+    }
+    println!("would write:");
+    for item in selection.iter().filter_map(|i| plan.items.get(*i)) {
+        println!(
+            "  {:?} {} <- {}",
+            item.action,
+            item.dest.display(),
+            item.source.display()
+        );
+    }
+    if !yes {
+        print!("apply? [y/N] ");
+        std::io::stdout().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("nothing changed");
+            return Ok(());
+        }
+    }
+    report(&import::apply_import(plan, &selection));
+    Ok(())
 }
 
 async fn interactive_import(plan: &ImportPlan) -> Result<()> {
@@ -130,8 +181,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         .as_deref()
         .map(|d| UserFiles::load(d).value)
         .unwrap_or_default();
-    let builtin = actions::builtin_keys();
-    let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
+    let mut taken = actions::builtin_keys();
+    let builtin: Vec<&str> = taken.iter().map(String::as_str).collect();
     let (plugin_set, plugin_warnings) =
         k9rs_plugin::PluginSet::from_config(&files.plugins, &builtin);
     let mut conflicts = Vec::new();
@@ -141,6 +192,20 @@ pub async fn run(cli: Cli) -> Result<()> {
             conflicts.push(format!("{plugin} ({key})"));
         }
     }
+    taken.extend(files.plugins.plugins.values().map(|p| p.short_cut.clone()));
+    let (hotkeys, hotkey_problems) = Hotkeys::new(&files.hotkeys, &taken);
+    for p in &hotkey_problems {
+        tracing::warn!("hotkey: {p}");
+    }
+    let hotkeys = std::sync::Arc::new(hotkeys);
+    let preset = match config.k9rs.keymap.as_str() {
+        "vim" => Preset::Vim,
+        "" | "default" | "k9s" => Preset::K9s,
+        other => {
+            tracing::warn!("unknown k9rs.keymap {other:?}; using the k9s keys");
+            Preset::K9s
+        }
+    };
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
         tracing::warn!("{w}");
@@ -179,8 +244,16 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.views.clone_from(&config.k9rs.views);
     ccfg.default_filters
         .clone_from(&config.k9rs.default_filters);
-    ccfg.metrics_interval =
-        std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1)));
+    // k9rs watches, so there is no view to refresh: `--refresh` paces the one
+    // thing that is polled.
+    ccfg.metrics_interval = match cli.refresh.filter(|r| r.is_finite() && *r > 0.0) {
+        Some(secs) => std::time::Duration::from_secs_f32(secs.clamp(1.0, 3600.0)),
+        None => std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1))),
+    };
+    ccfg.force_read_only = cli.readonly;
+    ccfg.hotkeys = hotkeys.clone();
+    ccfg.jumps.clone_from(&files.jumps.jumps);
+    ccfg.sync_kubectl_context = config.k9rs.sync_kubectl_context;
 
     let themes = ThemeSource {
         config_dir: config_dir.clone(),
@@ -223,10 +296,14 @@ pub async fn run(cli: Cli) -> Result<()> {
         })
         .with_terminal_title(title)
         .with_read_only(config.read_only)
+        .with_preset(preset)
+        .with_hotkeys(hotkeys)
         .with_clipboard(Box::new(SystemClipboard::from_env(Box::new(
             std::io::stdout(),
         ))));
-    let mut app = App::new(Box::new(root)).with_mouse(mouse);
+    let mut app = App::new(Box::new(root))
+        .with_mouse(mouse)
+        .with_fps(config.k9rs.fps);
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
     }
@@ -244,6 +321,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         let _ = app.action_sender().send(k9rs_core::Action::Error(format!(
             "plugin key is built in (set override: true): {}",
             conflicts.join(", ")
+        )));
+    }
+    if !hotkey_problems.is_empty() {
+        let _ = app.action_sender().send(k9rs_core::Action::Error(format!(
+            "hotkeys not bound: {}",
+            hotkey_problems.join(", ")
         )));
     }
     let task = tokio::spawn(controller.run(ctl_rx));

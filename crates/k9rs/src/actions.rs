@@ -32,7 +32,7 @@ use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResul
 use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
 use k9rs_resources::Descriptor;
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
-use k9rs_tui::keymap::{ids, normalize};
+use k9rs_tui::keymap::{Preset, ids, normalize};
 use k9rs_tui::{
     ConfirmDialog, Dialog, DialogValue, FieldKind, FieldSpec, InputDialog, KeyHint, KeySpec,
     Keymap, Selection, TypeNameDialog,
@@ -52,6 +52,11 @@ use crate::plugin_exec::{self, Runner, SystemRunner};
 /// would shadow action keys (`ctrl-d` is *delete* in k9s, not half-page-down;
 /// `l` is *logs*, not "right").
 pub fn table_keymap() -> Keymap {
+    table_keymap_for(Preset::K9s)
+}
+
+/// [`table_keymap`] for a `k9rs.keymap` preset.
+pub fn table_keymap_for(preset: Preset) -> Keymap {
     let mut over: HashMap<String, Vec<KeySpec>> = HashMap::new();
     over.insert(ids::HALF_DOWN.to_owned(), Vec::new());
     for (id, key) in [(ids::RIGHT, "right"), (ids::LEFT, "left")] {
@@ -59,7 +64,7 @@ pub fn table_keymap() -> Keymap {
             over.insert(id.to_owned(), vec![spec]);
         }
     }
-    Keymap::k9s().with_overrides(&over).0
+    Keymap::preset(preset).with_overrides(&over).0
 }
 
 /// Keys that plugins must not silently shadow: the table keymap plus the
