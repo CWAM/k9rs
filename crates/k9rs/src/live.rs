@@ -88,11 +88,16 @@ fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
 
 /// Build a [`MetricsSet`] from a poll result.
 pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
+    let mut set = MetricsSet::new();
+    fill_metrics(&mut set, state).then_some(set)
+}
+
+/// Add a poll result to `set`; `false` when it holds no data.
+pub fn fill_metrics(set: &mut MetricsSet, state: &MetricsState) -> bool {
     let sample = |u: &k9rs_kube::metrics::Usage| MetricsSample {
         cpu: Quantity::parse(&u.cpu).unwrap_or_default(),
         memory: Quantity::parse(&u.memory).unwrap_or_default(),
     };
-    let mut set = MetricsSet::new();
     match state {
         MetricsState::Pods(pods) => {
             for p in pods.iter() {
@@ -112,9 +117,9 @@ pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
                 set.insert_object(key, sample(&n.usage));
             }
         }
-        MetricsState::Pending | MetricsState::Unavailable => return None,
+        MetricsState::Pending | MetricsState::Unavailable => return false,
     }
-    Some(set)
+    true
 }
 
 /// Counts pods per node from a pods watch.

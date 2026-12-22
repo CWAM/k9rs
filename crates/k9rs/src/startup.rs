@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use color_eyre::eyre::{Result, WrapErr};
 use k9rs_config::import::{self, ImportPlan};
+use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
 use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
 use k9rs_core::Gvr;
@@ -32,6 +33,15 @@ pub fn plan(env: &Env) -> ImportPlan {
     import::plan_import(&import::discover(env))
 }
 
+/// Move files written by earlier builds to their current places (ADR-0011).
+fn migrate(env: &Env) {
+    let config = paths::config_dir_in(env);
+    let state = paths::state_dir_in(env);
+    for line in migrate_legacy(config.as_deref(), state.as_deref()) {
+        tracing::warn!("migration: {line}");
+    }
+}
+
 fn report(r: &import::ImportReport) {
     eprintln!(
         "imported {} item(s), skipped {}, failed {}",
@@ -47,6 +57,7 @@ fn report(r: &import::ImportReport) {
 /// `k9rs config import`: non-interactive with `--yes`, otherwise the preview screen.
 pub async fn config_import(args: &ImportArgs) -> Result<()> {
     let env = Env::from_process();
+    migrate(&env);
     let plan = plan(&env);
     if plan.items.is_empty() {
         eprintln!("nothing to import");
@@ -88,28 +99,10 @@ fn user_views(files: &UserFiles) -> Vec<UserColumns> {
         .collect()
 }
 
-/// `k9rs.restore_port_forwards` of `config.yaml`.
-// TODO(phase-2): a field of `K9rsSection` (k9rs-config).
-fn restore_port_forwards(config_dir: Option<&std::path::Path>) -> bool {
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct Section {
-        restore_port_forwards: bool,
-    }
-    #[derive(Default, serde::Deserialize)]
-    #[serde(default)]
-    struct File {
-        k9rs: Section,
-    }
-    config_dir
-        .and_then(|d| std::fs::read_to_string(d.join(k9rs_config::k9rs::CONFIG_FILE)).ok())
-        .and_then(|t| serde_saphyr::from_str::<File>(&t).ok())
-        .is_some_and(|f| f.k9rs.restore_port_forwards)
-}
-
 /// Run the application.
 pub async fn run(cli: Cli) -> Result<()> {
     let env = Env::from_process();
+    migrate(&env);
     let mut loaded = K9rsConfig::load(&env);
     if loaded.first_run && !cli.no_import {
         let p = plan(&env);
@@ -198,11 +191,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         legacy_exec: cli.legacy_exec,
         shell_pod: config.shell_pod.clone(),
         port_forward_address: config.port_forward_address.clone(),
-        restore_port_forwards: restore_port_forwards(config_dir.as_deref()),
-        forwards_path: ccfg
-            .state_path
-            .as_ref()
-            .map(|p| p.with_file_name("port_forwards.yaml")),
+        restore_port_forwards: config.k9rs.restore_port_forwards,
+        forwards_path: ccfg.state_path.clone(),
         ..ExecSettings::default()
     });
     let context = cli
@@ -215,6 +205,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.themes = Some(themes);
     ccfg.config_dir.clone_from(&config_dir);
     ccfg.logger = config.logger.clone();
+    ccfg.json_pretty = config.k9rs.logs.json_pretty;
     ccfg.theme = theme.theme.clone();
 
     let mouse = config.ui.enable_mouse;

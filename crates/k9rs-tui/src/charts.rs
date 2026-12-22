@@ -6,25 +6,28 @@
 //! * [`CellSparkline`] — a one-row sparkline widget for table cells.
 //! * [`LineChart`] — a braille line chart; axis labels come from [`AxisFormat`].
 //! * [`PulseView`] — a grid of small live charts (k9s "pulses"), fed by [`PulseView::record`].
-//! * [`CapacityView`] — the [`CapacityReport`] as totals gauges plus node and
-//!   namespace tables, fed by [`CapacityView::set_report`].
+//! * [`CapacityView`] — the [`CapacityReport`] as totals gauges plus a sortable,
+//!   scrollable node or namespace table (`Tab` switches), fed by
+//!   [`CapacityView::set_report`].
 //!
 //! Nothing here talks to the cluster; the application feeds the views.
 
 use std::collections::VecDeque;
 
-use k9rs_core::{Align, ColumnSpec, Quantity, Row, Timestamp};
+use k9rs_core::table::sort_rows;
+use k9rs_core::{Action, Align, ColumnSpec, Key, KeyCode, Quantity, Row, Timestamp};
 use k9rs_resources::capacity::CapacityReport;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Axis, Block, Cell, Chart, Dataset, Gauge, GraphType, Row as TableRow, Table, Widget,
 };
 
+use crate::component::{Component, KeyHint};
 use crate::theme::Theme;
 
 /// The eight sparkline levels, lowest first.
@@ -309,9 +312,29 @@ pub struct PulseView {
     deployments: MetricHistory,
     events: MetricHistory,
     latest: Option<PulseSample>,
+    focus: Option<usize>,
+    no_metrics: bool,
 }
 
 impl PulseView {
+    /// Number of tiles: CPU, MEMORY, PODS, DEPLOYMENTS, WARNING EVENTS.
+    pub const TILES: usize = 5;
+
+    /// Highlight tile `focus` (in the order above); `None` highlights nothing.
+    pub fn set_focus(&mut self, focus: Option<usize>) {
+        self.focus = focus;
+    }
+
+    /// The highlighted tile.
+    pub fn focus(&self) -> Option<usize> {
+        self.focus
+    }
+
+    /// Say that there are no usage metrics: CPU and MEMORY read `n/a`.
+    pub fn set_metrics_unavailable(&mut self, unavailable: bool) {
+        self.no_metrics = unavailable;
+    }
+
     /// A pulse grid keeping `capacity` samples per chart.
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -323,6 +346,8 @@ impl PulseView {
             deployments: MetricHistory::new(capacity),
             events: MetricHistory::new(capacity),
             latest: None,
+            focus: None,
+            no_metrics: false,
         }
     }
 
@@ -354,27 +379,38 @@ impl PulseView {
         let have = self.latest.is_some();
         let dash = |text: String| if have { text } else { "-".to_owned() };
 
-        let inner = tile(frame, cpu, theme, "CPU");
+        let usage = |text: String| {
+            if self.no_metrics {
+                "n/a".to_owned()
+            } else {
+                dash(text)
+            }
+        };
+        let tile = |frame: &mut Frame, area, title, i| {
+            tile(frame, area, theme, title, self.focus == Some(i))
+        };
+
+        let inner = tile(frame, cpu, "CPU", 0);
         series_tile(
             frame,
             inner,
             theme,
-            &dash(AxisFormat::Cpu.format(s.cpu_cores)),
+            &usage(AxisFormat::Cpu.format(s.cpu_cores)),
             &self.cpu,
             AxisFormat::Cpu,
         );
 
-        let inner = tile(frame, mem, theme, "MEMORY");
+        let inner = tile(frame, mem, "MEMORY", 1);
         series_tile(
             frame,
             inner,
             theme,
-            &dash(AxisFormat::Memory.format(s.memory_bytes)),
+            &usage(AxisFormat::Memory.format(s.memory_bytes)),
             &self.memory,
             AxisFormat::Memory,
         );
 
-        let inner = tile(frame, pods, theme, "PODS");
+        let inner = tile(frame, pods, "PODS", 2);
         let header = dash(format!(
             "run {}  pend {}  fail {}",
             s.pods_running, s.pods_pending, s.pods_failed
@@ -402,7 +438,7 @@ impl PulseView {
             frame.render_widget(CellSparkline::new(&values).style(theme.value), spark);
         }
 
-        let inner = tile(frame, deploy, theme, "DEPLOYMENTS");
+        let inner = tile(frame, deploy, "DEPLOYMENTS", 3);
         series_tile(
             frame,
             inner,
@@ -415,7 +451,7 @@ impl PulseView {
             AxisFormat::Count,
         );
 
-        let inner = tile(frame, events, theme, "WARNING EVENTS");
+        let inner = tile(frame, events, "WARNING EVENTS", 4);
         series_tile(
             frame,
             inner,
@@ -428,10 +464,15 @@ impl PulseView {
 }
 
 /// Draw a bordered tile and return its inner area.
-fn tile(frame: &mut Frame, area: Rect, theme: &Theme, title: &str) -> Rect {
+fn tile(frame: &mut Frame, area: Rect, theme: &Theme, title: &str, focused: bool) -> Rect {
+    let (border, title) = if focused {
+        (theme.title, format!(" ▶ {title} "))
+    } else {
+        (theme.border, format!(" {title} "))
+    };
     let block = Block::bordered()
-        .border_style(theme.border)
-        .title(Span::styled(format!(" {title} "), theme.title));
+        .border_style(border)
+        .title(Span::styled(title, theme.title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     inner
@@ -463,22 +504,81 @@ fn series_tile(
     }
 }
 
+/// Which table of the [`CapacityView`] is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CapacityTab {
+    /// One row per node.
+    #[default]
+    Nodes,
+    /// One row per namespace.
+    Namespaces,
+}
+
 /// The capacity report: a cluster totals box with CPU and memory gauges, then
-/// the node table and the namespace table.
+/// the node or the namespace table.
+///
+/// Keys: `Tab` switches tables; arrows / `j` `k` / page keys / `g` `G` move;
+/// `h` `l` scroll columns; `N` `C` `M` `P` sort by name, CPU requests, memory
+/// requests and pods; `<` `>` change the sort column and `I` reverses it.
+/// `Enter` asks the application (with [`Action::Command`]) for the node or the
+/// namespace's pods. [`Action::SetFilter`] narrows rows by name.
 #[derive(Debug, Clone)]
 pub struct CapacityView {
     report: CapacityReport,
+    loaded: bool,
+    tab: CapacityTab,
+    /// `(column, descending)`; `None` keeps the report's order.
+    sort: [Option<(usize, bool)>; 2],
+    cursor: usize,
+    offset: usize,
+    hscroll: usize,
+    page: usize,
+    filter: String,
+    theme: Theme,
+}
+
+impl Default for CapacityView {
+    /// A view that says it is loading until [`CapacityView::set_report`].
+    fn default() -> Self {
+        let mut view = Self::new(CapacityReport::build(&[], &[], None));
+        view.loaded = false;
+        view
+    }
 }
 
 impl CapacityView {
     /// A view over `report`.
     pub fn new(report: CapacityReport) -> Self {
-        Self { report }
+        Self {
+            report,
+            loaded: true,
+            tab: CapacityTab::Nodes,
+            sort: [None; 2],
+            cursor: 0,
+            offset: 0,
+            hscroll: 0,
+            page: 10,
+            filter: String::new(),
+            theme: Theme::default(),
+        }
     }
 
-    /// Replace the report shown.
+    /// Replace the theme.
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// Replace the report shown; the cursor stays on the same name.
     pub fn set_report(&mut self, report: CapacityReport) {
+        let selected = self.selected();
         self.report = report;
+        self.loaded = true;
+        if let Some(name) = selected
+            && let Some(i) = self.rows().iter().position(|r| r.key.name == name)
+        {
+            self.cursor = i;
+        }
     }
 
     /// The report shown.
@@ -486,20 +586,124 @@ impl CapacityView {
         &self.report
     }
 
-    /// Draw the view into `area`.
-    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        let [totals, nodes, namespaces] = Layout::vertical([
-            Constraint::Length(4),
-            Constraint::Ratio(3, 5),
-            Constraint::Min(3),
-        ])
-        .areas(area);
+    /// The table shown.
+    pub fn tab(&self) -> CapacityTab {
+        self.tab
+    }
+
+    /// The rows of the current table as shown: filtered, then sorted.
+    pub fn rows(&self) -> Vec<Row> {
+        let mut rows = match self.tab {
+            CapacityTab::Nodes => self.report.node_rows(),
+            CapacityTab::Namespaces => self.report.namespace_rows(),
+        };
+        if !self.filter.is_empty() {
+            let needle = self.filter.to_lowercase();
+            rows.retain(|r| r.key.name.to_lowercase().contains(&needle));
+        }
+        if let Some((col, desc)) = self.sort[self.tab as usize] {
+            sort_rows(&mut rows, col, desc);
+        }
+        rows
+    }
+
+    /// The name under the cursor.
+    pub fn selected(&self) -> Option<String> {
+        self.rows().get(self.cursor).map(|r| r.key.name.clone())
+    }
+
+    fn columns(&self) -> Vec<ColumnSpec> {
+        match self.tab {
+            CapacityTab::Nodes => CapacityReport::node_columns(),
+            CapacityTab::Namespaces => CapacityReport::namespace_columns(),
+        }
+    }
+
+    /// Sort by the column called `name`: descending first for numbers, and the
+    /// other way round when it already is the sort column.
+    fn sort_by(&mut self, name: &str) {
+        if let Some(col) = self.columns().iter().position(|c| c.name == name) {
+            let slot = &mut self.sort[self.tab as usize];
+            *slot = Some(match *slot {
+                Some((c, desc)) if c == col => (col, !desc),
+                _ => (col, col != 0),
+            });
+        }
+    }
+
+    fn move_sort(&mut self, forward: bool) {
+        let n = self.columns().len();
+        let slot = &mut self.sort[self.tab as usize];
+        let (col, desc) = slot.unwrap_or((0, false));
+        let col = if forward { col + 1 } else { col + n - 1 } % n;
+        *slot = Some((col, desc));
+    }
+
+    fn handle_key(&mut self, key: Key) -> Vec<Action> {
+        if key.ctrl || key.alt {
+            return Vec::new();
+        }
+        let last = self.rows().len().saturating_sub(1);
+        match key.code {
+            KeyCode::Tab => {
+                self.tab = match self.tab {
+                    CapacityTab::Nodes => CapacityTab::Namespaces,
+                    CapacityTab::Namespaces => CapacityTab::Nodes,
+                };
+                (self.cursor, self.offset, self.hscroll) = (0, 0, 0);
+            }
+            KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
+            KeyCode::PageUp => self.cursor = self.cursor.saturating_sub(self.page),
+            KeyCode::PageDown => self.cursor = (self.cursor + self.page).min(last),
+            KeyCode::Home | KeyCode::Char('g') => self.cursor = 0,
+            KeyCode::End | KeyCode::Char('G') => self.cursor = last,
+            KeyCode::Left | KeyCode::Char('h') => self.hscroll = self.hscroll.saturating_sub(1),
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.hscroll = (self.hscroll + 1).min(self.columns().len().saturating_sub(2));
+            }
+            KeyCode::Char('N') => self.sort_by(match self.tab {
+                CapacityTab::Nodes => "NODE",
+                CapacityTab::Namespaces => "NAMESPACE",
+            }),
+            KeyCode::Char('C') => self.sort_by("CPU REQ"),
+            KeyCode::Char('M') => self.sort_by("MEM REQ"),
+            KeyCode::Char('P') => self.sort_by("PODS"),
+            KeyCode::Char('>') => self.move_sort(true),
+            KeyCode::Char('<') => self.move_sort(false),
+            KeyCode::Char('I') => {
+                if let Some((_, desc)) = &mut self.sort[self.tab as usize] {
+                    *desc = !*desc;
+                }
+            }
+            KeyCode::Enter => {
+                return match self.selected() {
+                    Some(name) => vec![Action::Command(match self.tab {
+                        CapacityTab::Nodes => format!("nodes /{name}"),
+                        CapacityTab::Namespaces => format!("pods {name}"),
+                    })],
+                    None => Vec::new(),
+                };
+            }
+            _ => return Vec::new(),
+        }
+        vec![Action::Render]
+    }
+
+    /// Draw the view into `area` with `theme`.
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let [totals, table] =
+            Layout::vertical([Constraint::Length(4), Constraint::Min(3)]).areas(area);
 
         let block = Block::bordered()
             .border_style(theme.border)
             .title(Span::styled(" Cluster totals ", theme.title));
         let inner = block.inner(totals);
         frame.render_widget(block, totals);
+        if !self.loaded {
+            frame.render_widget(Span::styled("loading…", theme.value), inner);
+            return;
+        }
         let [cpu_row, mem_row] = Layout::vertical([Constraint::Length(1); 2]).areas(inner);
 
         let t = self.report.totals;
@@ -529,25 +733,63 @@ impl CapacityView {
             ),
         );
 
-        let node_cols = CapacityReport::node_columns();
-        let node_table = report_table(
-            &node_cols,
-            &self.report.node_rows(),
-            " Nodes ",
+        let rows = self.rows();
+        // Border and header take three lines.
+        self.page = usize::from(table.height.saturating_sub(3)).max(1);
+        self.cursor = self.cursor.min(rows.len().saturating_sub(1));
+        self.offset = self
+            .offset
+            .clamp(self.cursor.saturating_sub(self.page - 1), self.cursor);
+        let title = match self.tab {
+            CapacityTab::Nodes => " Nodes (tab: namespaces) ",
+            CapacityTab::Namespaces => " Namespaces (tab: nodes) ",
+        };
+        let widget = report_table(
+            &self.columns(),
+            &rows,
+            title,
             theme,
-            Timestamp::now(),
+            &TableState {
+                sort: self.sort[self.tab as usize],
+                cursor: self.cursor,
+                offset: self.offset,
+                hscroll: self.hscroll,
+            },
         );
-        frame.render_widget(node_table, nodes);
+        frame.render_widget(widget, table);
+    }
+}
 
-        let ns_cols = CapacityReport::namespace_columns();
-        let ns_table = report_table(
-            &ns_cols,
-            &self.report.namespace_rows(),
-            " Namespaces ",
-            theme,
-            Timestamp::now(),
-        );
-        frame.render_widget(ns_table, namespaces);
+impl Component for CapacityView {
+    fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        match action {
+            Action::Key(k) => self.handle_key(*k),
+            Action::SetFilter(f) => {
+                self.filter.clone_from(f);
+                (self.cursor, self.offset) = (0, 0);
+                vec![Action::Render]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        let theme = self.theme.clone();
+        self.render(frame, area, &theme);
+    }
+
+    fn title(&self) -> String {
+        "capacity".to_owned()
+    }
+
+    fn hints(&self) -> Vec<KeyHint> {
+        vec![
+            KeyHint::new("tab", "nodes/namespaces"),
+            KeyHint::new("enter", "open"),
+            KeyHint::new("N/C/M/P", "sort"),
+            KeyHint::new("I", "reverse"),
+            KeyHint::new("h/l", "columns"),
+        ]
     }
 }
 
@@ -579,47 +821,72 @@ fn gauge(
     frame.render_widget(gauge, area);
 }
 
-/// A bordered table of report columns and rows.
+/// Where the user is in a report table.
+struct TableState {
+    sort: Option<(usize, bool)>,
+    cursor: usize,
+    offset: usize,
+    hscroll: usize,
+}
+
+/// A bordered table of report columns and rows. The first column always shows;
+/// `hscroll` hides that many of the following ones.
 fn report_table<'a>(
     columns: &[ColumnSpec],
     rows: &[Row],
     title: &'a str,
     theme: &Theme,
-    now: Timestamp,
+    state: &TableState,
 ) -> Table<'a> {
-    let widths: Vec<Constraint> = columns
+    let now = Timestamp::now();
+    let shown: Vec<usize> = (0..columns.len())
+        .filter(|&i| i == 0 || i > state.hscroll)
+        .collect();
+    let widths: Vec<Constraint> = shown
         .iter()
-        .enumerate()
-        .map(|(i, c)| {
+        .map(|&i| {
             if i == 0 {
                 Constraint::Min(12)
             } else {
-                // Header width plus the column gap, never narrower than a value needs.
-                let w = u16::try_from(c.name.len() + 1).unwrap_or(9);
+                // Header width plus the sort arrow, never narrower than a value needs.
+                let w = u16::try_from(columns[i].name.len() + 1).unwrap_or(9);
                 Constraint::Length(w.max(6))
             }
         })
         .collect();
-    let header = TableRow::new(columns.iter().map(|c| {
-        let line = match c.align {
-            Align::Right => Line::from(c.name.clone()).right_aligned(),
-            _ => Line::from(c.name.clone()),
+    let aligned = |text: String, align: Align| match align {
+        Align::Right => Cell::from(Line::from(text).right_aligned()),
+        _ => Cell::from(Line::from(text)),
+    };
+    let header = TableRow::new(shown.iter().map(|&i| {
+        let c = &columns[i];
+        let arrow = match state.sort {
+            Some((col, desc)) if col == i => {
+                if desc {
+                    "▼"
+                } else {
+                    "▲"
+                }
+            }
+            _ => "",
         };
-        Cell::from(line)
+        aligned(format!("{}{arrow}", c.name), c.align)
     }))
     .style(theme.header);
     let body: Vec<TableRow> = rows
         .iter()
-        .map(|row| {
-            let cells = row.cells.iter().zip(columns).map(|(cell, spec)| {
-                let text = cell.display(now);
-                let line = match spec.align {
-                    Align::Right => Line::from(text).right_aligned(),
-                    _ => Line::from(text),
-                };
-                Cell::from(line)
-            });
-            TableRow::new(cells).style(theme.health_style(row.health))
+        .enumerate()
+        .skip(state.offset)
+        .map(|(n, row)| {
+            let cells = shown
+                .iter()
+                .filter_map(|&i| Some(aligned(row.cells.get(i)?.display(now), columns[i].align)));
+            let style = theme.health_style(row.health);
+            TableRow::new(cells).style(if n == state.cursor {
+                style.add_modifier(Modifier::REVERSED)
+            } else {
+                style
+            })
         })
         .collect();
     Table::new(body, widths)
@@ -794,11 +1061,34 @@ mod tests {
 
     #[test]
     fn capacity_view_snapshot() {
-        let view = CapacityView::new(fixture_report());
+        let mut view = CapacityView::new(fixture_report());
         let theme = Theme::default();
-        let out = k9rs_testkit::render_to_string(150, 22, |f| {
-            view.draw(f, f.area(), &theme);
+        let out = k9rs_testkit::render_to_string(150, 12, |f| {
+            view.render(f, f.area(), &theme);
         });
         k9rs_testkit::insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn capacity_view_switches_tabs_sorts_and_moves() {
+        let key = |code| Action::Key(Key::new(code));
+        let mut view = CapacityView::new(fixture_report());
+        assert_eq!(view.selected().as_deref(), Some("node-a"));
+        view.handle_action(&key(KeyCode::Down));
+        assert_eq!(view.selected().as_deref(), Some("node-b"));
+        assert_eq!(
+            view.handle_action(&key(KeyCode::Enter)),
+            [Action::Command("nodes /node-b".into())]
+        );
+        view.handle_action(&key(KeyCode::Tab));
+        assert_eq!(view.tab(), CapacityTab::Namespaces);
+        assert_eq!(view.selected().as_deref(), Some("batch"));
+        // Memory requests, largest first: shop asks for 3Gi.
+        view.handle_action(&key(KeyCode::Char('M')));
+        assert_eq!(view.rows()[0].key.name, "shop");
+        view.handle_action(&key(KeyCode::Char('I')));
+        assert_eq!(view.rows()[0].key.name, "batch");
+        view.handle_action(&Action::SetFilter("SHO".into()));
+        assert_eq!(view.rows().len(), 1);
     }
 }

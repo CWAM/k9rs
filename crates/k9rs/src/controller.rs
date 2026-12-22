@@ -39,6 +39,7 @@ use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::{self, ThemeSource};
 
 mod extras;
+mod panels;
 use extras::Extra;
 mod nav;
 
@@ -76,6 +77,8 @@ pub struct ControllerConfig {
     pub connect: ConnectOptions,
     /// `logger:` settings (tail, buffer, window, wrapping, …).
     pub logger: Logger,
+    /// `k9rs.logs.json_pretty`: log views start with JSON pretty-printed.
+    pub json_pretty: bool,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
     /// Shell and port-forward settings.
@@ -106,6 +109,7 @@ impl ControllerConfig {
             metrics_interval: std::time::Duration::from_secs(10),
             connect: ConnectOptions::default(),
             logger: Logger::default(),
+            json_pretty: true,
             theme: Theme::default(),
             exec: Arc::default(),
             config_dir: None,
@@ -144,6 +148,8 @@ enum ViewKind {
     Detail,
     Log,
     Tree,
+    /// `:pulses` and `:capacity`: a view fed by its own task.
+    Panel,
 }
 
 struct ViewState {
@@ -233,6 +239,8 @@ pub struct AppController {
     /// another namespace.
     filters: HashMap<Gvr, RowFilter>,
     pick: Option<ContainerPick>,
+    /// The log pipe's dialog and results.
+    pipe: panels::PipeState,
     /// Mutation guard.
     pub state: AppState,
     /// Runs actions and plugins.
@@ -280,6 +288,7 @@ impl AppController {
             favorites: Favorites::default(),
             filters: HashMap::new(),
             pick: None,
+            pipe: panels::PipeState::default(),
             state,
             svc,
             marks: watch::Sender::new(Arc::default()),
@@ -319,6 +328,7 @@ impl AppController {
                     None => break,
                 },
                 Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
+                Some(done) = self.pipe.done.1.recv() => self.pipe_finished(done),
             }
         }
     }
@@ -378,6 +388,8 @@ impl AppController {
                     self.palette_answer(p, value).await;
                 } else if let Some(pick) = self.pick.take_if(|p| p.token == token) {
                     self.picked(pick, value).await;
+                } else if self.pipe.owns(token) {
+                    self.pipe_answered(value);
                 } else {
                     self.svc.answer(token, value);
                 }
@@ -574,20 +586,12 @@ impl AppController {
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
             return;
         };
-        let mut st = StateFile::load(path).unwrap_or_default();
         let ns = self.ns_label();
-        st.contexts
-            .entry(self.state_key(&live.cluster, &live.context))
-            .or_default()
-            .namespace = ns;
-        let write = || -> Result<(), String> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let text = serde_saphyr::to_string(&st).map_err(|e| e.to_string())?;
-            std::fs::write(path, text).map_err(|e| e.to_string())
-        };
-        if let Err(e) = write() {
+        let key = self.state_key(&live.cluster, &live.context);
+        let saved = StateFile::update(path, |st| {
+            st.contexts.entry(key).or_default().namespace = ns;
+        });
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot persist namespace");
         }
     }
@@ -651,7 +655,7 @@ impl AppController {
             .chain(
                 [
                     "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "history",
+                    "history", "pulses", "capacity",
                 ]
                 .map(str::to_owned),
             )
@@ -669,8 +673,10 @@ impl AppController {
             return;
         };
         // Views without their own history target are reopened by their command.
-        let again = matches!(&cmd, Command::Xray { .. } | Command::PortForwards)
-            || matches!(cmd, Command::Ctx(None) | Command::Aliases)
+        let again = matches!(
+            &cmd,
+            Command::Xray { .. } | Command::PortForwards | Command::Pulses(_) | Command::Capacity
+        ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
             || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
         let depth = self.views.len();
         match cmd {
@@ -678,6 +684,9 @@ impl AppController {
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
+            Command::Pulses(ns) => self.open_pulses(ns),
+            Command::Capacity => self.open_capacity(),
+            Command::Pipe => self.ask_pipe(),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
                     .await;
@@ -1097,6 +1106,10 @@ impl AppController {
                 "logs / previous logs (pods, containers, workloads)",
             ),
             ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
+            ("J / L / P (logs)", "JSON pretty, level filter, sources"),
+            ("| (logs)", "pipe the shown lines into a command"),
+            (":pulses / :pu [ns]", "live cluster health tiles"),
+            (":capacity / :cap", "requests, limits and usage per node"),
             ("x", "decode a secret (again to toggle back)"),
             (
                 "c",
@@ -1143,6 +1156,7 @@ impl AppController {
         self.views.clear();
         self.filters.clear();
         self.pick = None;
+        self.pipe.forget();
         self.live = None;
         self.cfg.namespace = None;
         self.ui(UiCmd::ResetAll);
@@ -1526,17 +1540,23 @@ impl AppController {
                 .pointer("/metadata/namespace")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            match cluster::pod_names(&client, ns, &sel).await {
-                Ok(pods) if pods.is_empty() => {
-                    self.err(format!("no pods match {sel}"));
-                    return;
+            // Following watches the selector; previous logs need the pods now.
+            let pods = if previous {
+                match cluster::pod_names(&client, ns, &sel).await {
+                    Ok(pods) if pods.is_empty() => {
+                        self.err(format!("no pods match {sel}"));
+                        return;
+                    }
+                    Ok(pods) => pods,
+                    Err(e) => {
+                        self.err(e);
+                        return;
+                    }
                 }
-                Ok(pods) => logs::workload_request(obj, &pods, previous),
-                Err(e) => {
-                    self.err(e);
-                    return;
-                }
-            }
+            } else {
+                Vec::new()
+            };
+            logs::workload_request(obj, &sel, &pods, previous)
         } else {
             self.act(Action::Status(format!(
                 "logs are not available for {}",
@@ -1555,6 +1575,7 @@ impl AppController {
             &self.cfg.logger,
             window,
             &self.cfg.theme,
+            self.cfg.json_pretty,
             self.actions.clone(),
         );
         self.views.push(ViewState {

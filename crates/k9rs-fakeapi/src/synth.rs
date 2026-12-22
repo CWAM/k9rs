@@ -94,7 +94,23 @@ pub fn synthetic_pod(i: usize, nodes: &[String]) -> Value {
     pod
 }
 
-/// `PodMetrics` for `pod`, derived deterministically from its name.
+/// `base` with a slow wave on top (±30 %, one period a minute, phase from the
+/// name), so usage charts move.
+fn wobble(base: u64, h: u64) -> u64 {
+    let now = jiff::Timestamp::now().as_millisecond();
+    #[allow(clippy::cast_precision_loss)]
+    let t = (now.rem_euclid(60_000) as f64 / 60_000.0 + (h % 100) as f64 / 100.0)
+        * std::f64::consts::TAU;
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    let v = (base as f64 * (1.0 + 0.3 * t.sin())).round() as u64;
+    v.max(1)
+}
+
+/// `PodMetrics` for `pod`, derived from its name and the time.
 pub fn pod_metrics(pod: &Value) -> Option<Value> {
     if pod.pointer("/status/phase").and_then(Value::as_str) != Some("Running") {
         return None;
@@ -109,8 +125,8 @@ pub fn pod_metrics(pod: &Value) -> Option<Value> {
         .map(|c| {
             let h = hash(&format!("{name}/{}", c["name"]));
             json!({"name": c["name"], "usage": {
-                "cpu": format!("{}m", 1 + h % 250),
-                "memory": format!("{}Mi", 4 + (h >> 8) % 400),
+                "cpu": format!("{}m", wobble(1 + h % 250, h)),
+                "memory": format!("{}Mi", wobble(4 + (h >> 8) % 400, h)),
             }})
         })
         .collect();
@@ -129,6 +145,6 @@ pub fn node_metrics(node: &Value) -> Option<Value> {
         "apiVersion": "metrics.k8s.io/v1beta1", "kind": "NodeMetrics",
         "metadata": {"name": name, "creationTimestamp": crate::store::now_rfc3339()},
         "timestamp": crate::store::now_rfc3339(), "window": "30s",
-        "usage": {"cpu": format!("{}m", 150 + h % 900), "memory": format!("{}Mi", 1200 + (h >> 8) % 2500)},
+        "usage": {"cpu": format!("{}m", wobble(150 + h % 900, h)), "memory": format!("{}Mi", wobble(1200 + (h >> 8) % 2500, h))},
     }))
 }

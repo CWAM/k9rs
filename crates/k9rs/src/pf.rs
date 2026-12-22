@@ -2,10 +2,11 @@
 //! `PortForwardManager`, the `:pf` view, the `●` markers and saved forwards.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use k9rs_config::state::{SavedForwardConfig, StateFile};
 use k9rs_core::{
     Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Key, ObjectKey, Row,
 };
@@ -38,64 +39,87 @@ struct Meta {
     started: jiff::Timestamp,
 }
 
-/// Where this context's forwards are remembered.
+/// Where this context's forwards are remembered: `state.yaml`.
 #[derive(Debug, Clone)]
 pub struct Saved {
     path: PathBuf,
     key: String,
 }
 
-type SavedFile = BTreeMap<String, Vec<SavedForward>>;
+fn to_config(f: SavedForward) -> SavedForwardConfig {
+    SavedForwardConfig {
+        kind: f.kind,
+        gvr: f.gvr,
+        namespace: f.namespace,
+        name: f.name,
+        container_port: f.container_port,
+        local_address: f.local_address,
+        local_port: f.local_port,
+        extra: BTreeMap::new(),
+    }
+}
 
-fn read_saved(path: &Path) -> SavedFile {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return SavedFile::new();
-    };
-    serde_saphyr::from_str(&text).unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "cannot read saved port-forwards");
-        SavedFile::new()
-    })
+fn from_config(f: &SavedForwardConfig) -> SavedForward {
+    SavedForward {
+        kind: f.kind.clone(),
+        gvr: f.gvr.clone(),
+        namespace: f.namespace.clone(),
+        name: f.name.clone(),
+        container_port: f.container_port,
+        local_address: match f.local_address.as_str() {
+            "" => "localhost".to_owned(),
+            a => a.to_owned(),
+        },
+        local_port: f.local_port,
+    }
 }
 
 impl Saved {
-    /// The forwards of context `key` (`cluster/context`) in the file at `path`.
+    /// The forwards of context `key` (`cluster/context`) in the state file at
+    /// `path`.
     pub fn new(path: PathBuf, key: String) -> Self {
         Self { path, key }
     }
 
     /// What is remembered.
     pub fn load(&self) -> Vec<SavedForward> {
-        read_saved(&self.path).remove(&self.key).unwrap_or_default()
+        match StateFile::load(&self.path) {
+            Ok(mut st) => st
+                .contexts
+                .remove(&self.key)
+                .map(|c| c.port_forwards.iter().map(from_config).collect())
+                .unwrap_or_default(),
+            Err(e) => {
+                tracing::warn!("cannot read saved port-forwards: {}", e.summary());
+                Vec::new()
+            }
+        }
     }
 
-    fn update(&self, change: impl FnOnce(&mut Vec<SavedForward>)) {
-        let mut file = read_saved(&self.path);
-        let list = file.entry(self.key.clone()).or_default();
-        change(list);
-        if list.is_empty() {
-            file.remove(&self.key);
-        }
-        let write = || -> Result<(), String> {
-            if let Some(dir) = self.path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let text = serde_saphyr::to_string(&file).map_err(|e| e.to_string())?;
-            std::fs::write(&self.path, text).map_err(|e| e.to_string())
-        };
-        if let Err(e) = write() {
+    fn update(&self, change: impl FnOnce(&mut Vec<SavedForwardConfig>)) {
+        let saved = StateFile::update(&self.path, |st| {
+            change(
+                &mut st
+                    .contexts
+                    .entry(self.key.clone())
+                    .or_default()
+                    .port_forwards,
+            );
+        });
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot save port-forwards");
         }
     }
 
     fn remember(&self, f: SavedForward) {
         self.update(|list| {
-            list.retain(|o| *o != f);
-            list.push(f);
+            list.retain(|o| from_config(o) != f);
+            list.push(to_config(f));
         });
     }
 
     fn forget(&self, f: &SavedForward) {
-        self.update(|list| list.retain(|o| o != f));
+        self.update(|list| list.retain(|o| from_config(o) != *f));
     }
 }
 
@@ -708,7 +732,7 @@ mod tests {
     #[test]
     fn saved_forwards_are_kept_per_context() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("sub/port_forwards.yaml");
+        let path = dir.path().join("sub/state.yaml");
         let a = Saved::new(path.clone(), "c/a".into());
         let b = Saved::new(path, "c/b".into());
         let spec = PortForwardSpec::new(

@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::k9s::{Aliases, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views};
+use crate::k9s::{
+    Aliases, ContextConfig, ContextConfigFile, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views,
+};
 use crate::parse::{ConfigError, Loaded, Warning, load_file};
-use crate::paths::{Env, config_dir_in};
+use crate::paths::{Env, config_dir_in, context_config_path};
 
 /// File name of the main config inside the config dir.
 pub const CONFIG_FILE: &str = "config.yaml";
@@ -65,6 +67,24 @@ pub struct K9rsSection {
     pub views: std::collections::BTreeMap<String, Vec<String>>,
     /// Filter applied when a kind (plural resource name, e.g. `pods`) is opened.
     pub default_filters: std::collections::BTreeMap<String, String>,
+    /// Start the port-forwards saved in `state.yaml` when connecting.
+    pub restore_port_forwards: bool,
+    /// Log settings.
+    pub logs: LogsSection,
+}
+
+/// `k9rs.logs:` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct LogsSection {
+    /// Start log views with JSON records rendered in pretty form (`J` toggles).
+    pub json_pretty: bool,
+}
+
+impl Default for LogsSection {
+    fn default() -> Self {
+        Self { json_pretty: true }
+    }
 }
 
 impl Default for K9rsSection {
@@ -77,6 +97,8 @@ impl Default for K9rsSection {
             keymap: "default".to_owned(),
             views: std::collections::BTreeMap::new(),
             default_filters: std::collections::BTreeMap::new(),
+            restore_port_forwards: false,
+            logs: LogsSection::default(),
         }
     }
 }
@@ -305,6 +327,20 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
             T::default()
         }
     }
+}
+
+/// Load the per-context config of `cluster`/`context`
+/// ([`crate::paths::context_config_path`]); `Ok(None)` if there is none.
+pub fn load_context_config(
+    config_dir: &Path,
+    cluster: &str,
+    context: &str,
+) -> Result<Option<ContextConfig>, ConfigError> {
+    let path = context_config_path(config_dir, cluster, context);
+    if !path.exists() {
+        return Ok(None);
+    }
+    Ok(Some(load_file::<ContextConfigFile>(&path)?.value.k9s))
 }
 
 /// Load a skin by name from `<config dir>/skins/<name>.yaml`.

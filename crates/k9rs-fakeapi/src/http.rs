@@ -1034,18 +1034,29 @@ impl Ctx<'_> {
             .min(1000);
         let interval = self.sh.log_interval;
         let label = format!("{name}/{container}");
+        let json = pod
+            .pointer("/metadata/annotations/k9rs.fake~1log-format")
+            .and_then(Value::as_str)
+            == Some("json");
+        let line = move |label: &str, i, back| {
+            if json {
+                json_log_line(i, stamps, back)
+            } else {
+                log_line(label, i, stamps, back)
+            }
+        };
         let stream = async_stream::stream! {
             let mut i = 0usize;
             let initial = tail;
             while i < initial {
                 let back = i64::try_from(initial - i).unwrap_or(0);
-                yield Ok::<_, Infallible>(Bytes::from(log_line(&label, i, stamps, back)));
+                yield Ok::<_, Infallible>(Bytes::from(line(&label, i, back)));
                 i += 1;
             }
             if follow {
                 loop {
                     tokio::time::sleep(interval).await;
-                    yield Ok(Bytes::from(log_line(&label, i, stamps, 0)));
+                    yield Ok(Bytes::from(line(&label, i, 0)));
                     i += 1;
                 }
             }
@@ -1078,6 +1089,26 @@ fn log_line(label: &str, i: usize, stamps: bool, seconds_ago: i64) -> String {
         ),
     };
     format!("{ts}{label} #{i} {msg}\n")
+}
+
+/// A structured log record (`level`, `msg` and a few fields); levels cycle
+/// through info, info, warn, info, error.
+fn json_log_line(i: usize, stamps: bool, seconds_ago: i64) -> String {
+    let now = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(seconds_ago);
+    let ts = if stamps {
+        format!("{now} ")
+    } else {
+        String::new()
+    };
+    let (level, msg, status) = match i % 5 {
+        2 => ("warn", "slow request", 200),
+        4 => ("error", "upstream reset", 502),
+        _ => ("info", "request handled", 200),
+    };
+    let record = serde_json::json!({
+        "time": now.to_string(), "level": level, "msg": msg, "status": status, "seq": i,
+    });
+    format!("{ts}{record}\n")
 }
 
 /// Mark pod `ns/name` as started.

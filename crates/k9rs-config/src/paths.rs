@@ -150,6 +150,48 @@ pub fn state_dir_in(env: &Env) -> Option<PathBuf> {
         .or_else(|| env.xdg_state_home().map(|d| d.join("k9rs")))
 }
 
+/// Sub-directory of the config dir holding per-context files, as in k9s.
+pub const CLUSTERS_DIR: &str = "clusters";
+
+/// One path component for a cluster or context name. Like k9s, a run of `:`
+/// and `/` becomes a single `-`; other characters that are not safe in a file
+/// name become `-` too, and leading dots are dropped (no traversal).
+pub fn sanitize_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut separator = false;
+    for c in name.chars() {
+        if matches!(c, ':' | '/') {
+            if !separator {
+                out.push('-');
+            }
+            separator = true;
+            continue;
+        }
+        separator = false;
+        out.push(
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '+') {
+                c
+            } else {
+                '-'
+            },
+        );
+    }
+    match out.trim_start_matches('.') {
+        "" => "_".to_owned(),
+        s => s.to_owned(),
+    }
+}
+
+/// The per-context config of `cluster`/`context`:
+/// `<config dir>/clusters/<cluster>/<context>/config.yaml` (ADR-0011).
+pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
+    config_dir
+        .join(CLUSTERS_DIR)
+        .join(sanitize_name(cluster))
+        .join(sanitize_name(context))
+        .join(crate::k9rs::CONFIG_FILE)
+}
+
 /// Directory holding `config.yaml`, skins, plugins (real process environment).
 pub fn config_dir() -> Option<PathBuf> {
     config_dir_in(&Env::from_process())
@@ -183,6 +225,26 @@ mod tests {
             config_dir_in(&e),
             Some("/Users/me/Library/Application Support/k9rs".into())
         );
+    }
+
+    #[test]
+    fn context_config_paths_follow_k9s_and_cannot_escape() {
+        let d = Path::new("/c");
+        assert_eq!(
+            context_config_path(d, "eks", "prod"),
+            Path::new("/c/clusters/eks/prod/config.yaml")
+        );
+        // k9s: `[:/]+` is one dash.
+        assert_eq!(
+            sanitize_name("arn:aws:eks:eu:1:cluster/x"),
+            "arn-aws-eks-eu-1-cluster-x"
+        );
+        assert_eq!(sanitize_name("https://h:6443"), "https-h-6443");
+        for evil in ["..", "../..", "a/../../b", ""] {
+            let n = sanitize_name(evil);
+            assert!(!n.contains('/') && n != ".." && !n.is_empty(), "{n:?}");
+            assert_eq!(sanitize_name(&n), n, "idempotent");
+        }
     }
 
     #[test]

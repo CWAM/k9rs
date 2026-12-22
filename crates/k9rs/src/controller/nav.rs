@@ -269,21 +269,15 @@ impl AppController {
         if text.is_empty() {
             return;
         }
-        let save = || -> Result<Vec<String>, String> {
-            let mut st = StateFile::load(&path).map_err(|e| e.to_string())?;
-            let list = st.filters.entry(kind.clone()).or_default();
-            list.retain(|f| f != text);
-            list.push(text.to_owned());
-            let list = list.clone();
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let yaml = serde_saphyr::to_string(&st).map_err(|e| e.to_string())?;
-            std::fs::write(&path, yaml).map_err(|e| e.to_string())?;
-            Ok(list)
-        };
-        match save() {
-            Ok(list) => {
+        let mut list = Vec::new();
+        let saved = StateFile::update(&path, |st| {
+            let entry = st.filters.entry(kind.clone()).or_default();
+            entry.retain(|f| f != text);
+            entry.push(text.to_owned());
+            list.clone_from(entry);
+        });
+        match saved {
+            Ok(()) => {
                 self.ui(UiCmd::SavedFilters(list));
                 self.act(Action::Status(format!("saved filter {text:?} for {kind}")));
             }
