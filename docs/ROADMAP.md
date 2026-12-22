@@ -161,7 +161,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - kubeconfig files watched and reloaded live
   - *Partial:* multiple kubeconfig files, contexts and namespaces work. No live reload of kubeconfigs, no MFA prompt pass-through; limited-RBAC behaviour is not systematically handled.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
-  - *Note:* `config import --update` is accepted but shows no diff, and `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are not used yet.
+  - *Note:* `config import --update` shows what changed and asks before applying; `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are applied (see Phase 2).
 - [x] **Discovery:**
   - aggregated discovery at startup, cached on disk
   - CRDs added after startup are picked up live (#4274)
@@ -221,24 +221,24 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - scale and restart; set image (#603); ReplicaSet rollback
   - CronJob trigger and suspend; node cordon and drain; kill
   - quick scale (#12); bracketed paste can't trigger actions (#4292)
-  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is implemented but no kind offers it.
+  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments, replicasets), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is offered on pods and workloads.
 - [ ] **Port-forward manager:**
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
   - *Partial:* native forwards for pods and services (workloads in the library only), `:pf`, auto-reconnect and opt-in restore. Service forwards and restore are untested in the app.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-  - *Partial:* enforced by the action table, with an RBAC cache. Not switchable in the UI, and the per-context `readOnly` setting is not applied.
+  - *Partial:* enforced by the action table, with an RBAC cache. Not switchable in the UI. The per-context `readOnly` setting is applied.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
   - key-conflict detection for plugins (#4234)
-  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are imported but not applied; per-context alias and plugin files are not read.
+  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are not read.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
   - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
 - [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).
-  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, but the app does not read the `keymap` setting.
+  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, and `k9rs.keymap: vim` selects the latter. No other remapping yet.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
   - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
