@@ -143,7 +143,10 @@ pub async fn run(cli: Cli) -> Result<()> {
     let mut conflicts = Vec::new();
     for w in plugin_warnings {
         tracing::warn!("plugin: {w:?}");
-        problems.push(Problem::new("plugins.yaml", format!("{w:?}")));
+        let mut problem = Problem::new("plugins.yaml", format!("{w:?}"));
+        // Key conflicts get their own message below.
+        problem.announced = matches!(w, PluginWarning::BuiltinConflict { .. });
+        problems.push(problem);
         if let PluginWarning::BuiltinConflict { plugin, key } = w {
             conflicts.push(format!("{plugin} ({key})"));
         }
@@ -223,6 +226,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         && let Err(e) = k9rs_config::load_context_config(dir, cluster, &context)
     {
         problems.push(Problem::new(format!("{context} config.yaml"), e.summary()));
+    }
+    if let Some(w) = &theme.warning {
+        problems.push(Problem::new("skin", w.clone()));
     }
     ccfg.problems = problems;
 

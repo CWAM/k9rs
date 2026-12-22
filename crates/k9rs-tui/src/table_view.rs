@@ -71,6 +71,9 @@ pub struct TableView {
     sort: Option<SortIndicator>,
     /// Sort to apply when the columns arrive (column name, direction).
     initial_sort: Option<(String, SortDir)>,
+    /// Column the cursor is on for `shift-o` and the column keys (k9s "selected
+    /// column"). Always a visible column when there is one.
+    selected_column: usize,
     wide: bool,
     marks: HashSet<ObjectKey>,
     mark_anchor: Option<usize>,
@@ -111,6 +114,7 @@ impl TableView {
             pending_relayout: false,
             sort: None,
             initial_sort: None,
+            selected_column: 0,
             wide: false,
             marks: HashSet::new(),
             mark_anchor: None,
@@ -461,13 +465,65 @@ impl TableView {
         let Some(col) = self.column_named(name) else {
             return vec![Action::Status(format!("no {name} column"))];
         };
+        self.sort_by_column(col)
+    }
+
+    /// Sort by column `col`: ascending, or flipped when it is already the sort
+    /// column (k9s `SortSelectedColumn`). The cursor moves onto that column.
+    fn sort_by_column(&mut self, col: usize) -> Vec<Action> {
+        if col >= self.columns.len() {
+            return Vec::new();
+        }
         let dir = match self.sort {
             Some(s) if s.column == col => s.dir.flip(),
             _ => SortDir::Asc,
         };
         self.sort = Some(SortIndicator { column: col, dir });
+        self.selected_column = col;
         self.rebuild(false);
         Vec::new()
+    }
+
+    /// Indices of the columns on screen: wide columns only in wide mode.
+    fn visible_columns(&self) -> Vec<usize> {
+        self.columns
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| self.wide || !c.wide)
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Keep the column cursor on a visible column: the current one if still
+    /// shown, else the sort column, else NAME, else the first visible one.
+    fn fix_selected_column(&mut self) {
+        let visible = self.visible_columns();
+        if visible.contains(&self.selected_column) {
+            return;
+        }
+        let candidates = [self.sort.map(|s| s.column), Some(self.name_column())];
+        self.selected_column = candidates
+            .into_iter()
+            .flatten()
+            .find(|c| visible.contains(c))
+            .or_else(|| visible.first().copied())
+            .unwrap_or(0);
+    }
+
+    /// Move the column cursor to the previous or next visible column, wrapping
+    /// at either end (k9s `SelectPrevColumn`/`SelectNextColumn`).
+    fn move_selected_column(&mut self, step: isize) -> Vec<Action> {
+        let visible = self.visible_columns();
+        let Some(pos) = visible.iter().position(|&c| c == self.selected_column) else {
+            self.fix_selected_column();
+            return Vec::new();
+        };
+        let len = isize::try_from(visible.len()).unwrap_or(isize::MAX);
+        let next = isize::try_from(pos).unwrap_or(0) + step;
+        let idx = usize::try_from(next.rem_euclid(len)).unwrap_or(0);
+        self.selected_column = visible[idx];
+        let name = self.columns[self.selected_column].name.clone();
+        vec![Action::Status(format!("column {name}"))]
     }
 
     fn toggle_mark(&mut self) {
@@ -508,7 +564,10 @@ impl TableView {
                 self.marks.clear();
                 self.mark_anchor = None;
             }
-            ids::TOGGLE_WIDE => self.wide = !self.wide,
+            ids::TOGGLE_WIDE => {
+                self.wide = !self.wide;
+                self.fix_selected_column();
+            }
             ids::HIDE_COMPLETED if self.gvr.resource == "pods" => {
                 self.hide_completed = !self.hide_completed;
                 self.rebuild(false);
@@ -516,6 +575,9 @@ impl TableView {
             ids::SORT_NAME => return self.set_sort_column("NAME"),
             ids::SORT_AGE => return self.set_sort_column("AGE"),
             ids::SORT_STATUS => return self.set_sort_column("STATUS"),
+            ids::SORT_SELECTED => return self.sort_by_column(self.selected_column),
+            ids::COLUMN_PREV => return self.move_selected_column(-1),
+            ids::COLUMN_NEXT => return self.move_selected_column(1),
             ids::ENTER => {
                 return self
                     .selected_key()
@@ -609,6 +671,9 @@ impl Component for TableView {
                         dir: SortDir::Asc,
                     });
                 }
+                // The cursor starts on the sort column, as in k9s.
+                self.selected_column = self.sort.map_or(self.name_column(), |s| s.column);
+                self.fix_selected_column();
                 self.rebuild(true);
                 vec![Action::Render]
             }
@@ -1275,5 +1340,212 @@ mod tests {
         let after = v.state.natural_width(1).unwrap();
         assert!(after > before, "{before} -> {after}");
         assert!(snapshot(&mut v, 40, 4).contains("5m30s"));
+    }
+
+    /// Ascending and descending order of rows `r1..r3` for one column kind.
+    fn typed_case(kind: ColumnKind, values: [CellValue; 3], asc: [&str; 3], desc: [&str; 3]) {
+        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()))
+            .with_now("2026-01-01T00:00:00Z".parse().unwrap());
+        v.handle_action(&Action::SetColumns(
+            gvr(),
+            vec![
+                ColumnSpec::text("NAME"),
+                ColumnSpec {
+                    name: "V".into(),
+                    wide: false,
+                    align: Align::Right,
+                    kind,
+                },
+            ],
+        ));
+        let rows = ["r1", "r2", "r3"]
+            .into_iter()
+            .zip(values)
+            .map(|(n, val)| {
+                let mut r = row(n, "", 0, Health::Ok);
+                r.cells = vec![CellValue::Text(n.into()), val];
+                r
+            })
+            .collect();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(rows)));
+        // Column 1 is the typed one: move the cursor there and sort by it.
+        v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        press(&mut v, 'O');
+        assert_eq!(v.visible_names(), asc, "{kind:?} ascending");
+        press(&mut v, 'O');
+        assert_eq!(v.visible_names(), desc, "{kind:?} descending");
+    }
+
+    fn shift_key(code: KeyCode) -> Key {
+        Key {
+            code,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        }
+    }
+
+    #[test]
+    fn shift_o_sorts_by_every_column_kind() {
+        use k9rs_core::{Quantity, SignedDuration};
+        let ts = |s: &str| CellValue::Timestamp(s.parse().unwrap());
+        typed_case(
+            ColumnKind::Text,
+            [
+                CellValue::Text("b".into()),
+                CellValue::Text("A".into()),
+                CellValue::Text("c".into()),
+            ],
+            ["r2", "r1", "r3"],
+            ["r3", "r1", "r2"],
+        );
+        typed_case(
+            ColumnKind::Int,
+            [CellValue::Int(10), CellValue::Int(-2), CellValue::Int(3)],
+            ["r2", "r3", "r1"],
+            ["r1", "r3", "r2"],
+        );
+        typed_case(
+            ColumnKind::Quantity,
+            [
+                CellValue::Quantity(Quantity::from_units(1024)),
+                CellValue::Quantity(Quantity::from_units(1)),
+                CellValue::Quantity(Quantity::from_units(1_000_000)),
+            ],
+            ["r2", "r1", "r3"],
+            ["r3", "r1", "r2"],
+        );
+        typed_case(
+            ColumnKind::Cpu,
+            [
+                CellValue::Cpu(Quantity::from_milli(500)),
+                CellValue::Cpu(Quantity::from_milli(2000)),
+                CellValue::Cpu(Quantity::from_milli(100)),
+            ],
+            ["r3", "r1", "r2"],
+            ["r2", "r1", "r3"],
+        );
+        typed_case(
+            ColumnKind::Memory,
+            [
+                CellValue::Memory(Quantity::from_units(512 << 20)),
+                CellValue::Memory(Quantity::from_units(4 << 30)),
+                CellValue::Memory(Quantity::from_units(64 << 20)),
+            ],
+            ["r3", "r1", "r2"],
+            ["r2", "r1", "r3"],
+        );
+        typed_case(
+            ColumnKind::Timestamp,
+            [
+                ts("2026-03-01T00:00:00Z"),
+                ts("2025-12-31T00:00:00Z"),
+                ts("2026-01-15T00:00:00Z"),
+            ],
+            ["r2", "r3", "r1"],
+            ["r1", "r3", "r2"],
+        );
+        typed_case(
+            ColumnKind::Duration,
+            [
+                CellValue::Duration(SignedDuration::from_secs(3600)),
+                CellValue::Duration(SignedDuration::from_secs(60)),
+                CellValue::Duration(SignedDuration::from_secs(86400)),
+            ],
+            ["r2", "r1", "r3"],
+            ["r3", "r1", "r2"],
+        );
+        typed_case(
+            ColumnKind::Percent,
+            [
+                CellValue::Percent(50.0),
+                CellValue::Percent(7.5),
+                CellValue::Percent(99.9),
+            ],
+            ["r2", "r1", "r3"],
+            ["r3", "r1", "r2"],
+        );
+        // Bool has two values: ties fall back to (namespace, name) order.
+        typed_case(
+            ColumnKind::Bool,
+            [
+                CellValue::Bool(true),
+                CellValue::Bool(false),
+                CellValue::Bool(false),
+            ],
+            ["r2", "r3", "r1"],
+            ["r1", "r2", "r3"],
+        );
+    }
+
+    #[test]
+    fn missing_values_sort_last_in_both_directions() {
+        let mut v = view();
+        v.handle_action(&Action::TableDelta(
+            gvr(),
+            Delta::Upsert(vec![{
+                let mut r = row("gap", "", 0, Health::Ok);
+                r.cells[3] = CellValue::Missing;
+                r
+            }]),
+        ));
+        // RESTARTS is column 3.
+        v.sort = Some(SortIndicator {
+            column: 3,
+            dir: SortDir::Asc,
+        });
+        v.rebuild(false);
+        assert_eq!(v.visible_names().last(), Some(&"gap"));
+        v.sort = Some(SortIndicator {
+            column: 3,
+            dir: SortDir::Desc,
+        });
+        v.rebuild(false);
+        assert_eq!(v.visible_names().last(), Some(&"gap"));
+    }
+
+    #[test]
+    fn column_keys_move_the_cursor_and_wrap() {
+        let mut v = view();
+        // Sorted by NAME, so the cursor starts on NAME (1).
+        assert_eq!(v.selected_column, 1);
+        let out = v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        assert_eq!(v.selected_column, 2);
+        assert!(matches!(out.as_slice(), [Action::Status(s)] if s == "column STATUS"));
+        // NODE (4) is wide and hidden: RESTARTS (3) wraps to NAMESPACE (0).
+        v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        assert_eq!(v.selected_column, 0, "wraps past RESTARTS to NAMESPACE");
+        v.handle_action(&Action::Key(shift_key(KeyCode::Left)));
+        assert_eq!(v.selected_column, 3, "wraps before NAMESPACE to RESTARTS");
+        // Wide mode makes NODE reachable.
+        press(&mut v, 'w');
+        v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        assert_eq!(v.selected_column, 4);
+    }
+
+    #[test]
+    fn selection_follows_the_sort_and_leaves_hidden_columns() {
+        let mut v = view();
+        v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
+        press(&mut v, 'O');
+        assert_eq!(v.sort(), Some((2, SortDir::Asc)));
+        // Shift-S moves the cursor onto the column it sorted by.
+        press(&mut v, 'N');
+        assert_eq!(v.selected_column, 1);
+        // Select the wide NODE column, then hide wide columns again: the cursor
+        // must land on a visible column (the sort column, here NAME).
+        press(&mut v, 'w');
+        v.selected_column = 4;
+        press(&mut v, 'w');
+        assert!(v.visible_columns().contains(&v.selected_column));
+        assert_eq!(v.selected_column, 1);
+    }
+
+    #[test]
+    fn shift_o_on_a_missing_column_is_a_no_op() {
+        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()));
+        press(&mut v, 'O');
+        assert_eq!(v.sort(), None);
     }
 }

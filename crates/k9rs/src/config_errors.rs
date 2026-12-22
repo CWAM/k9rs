@@ -144,5 +144,8 @@ mod tests {
         assert_eq!(flash(&[]), None);
         let p = [Problem::new("a", "x"), Problem::new("b", "y")];
         assert_eq!(flash(&p).unwrap(), "2 config warnings — :warnings to view");
+        let mut told = Problem::new("plugins.yaml", "z");
+        told.announced = true;
+        assert_eq!(flash(&[told]), None);
     }
 }

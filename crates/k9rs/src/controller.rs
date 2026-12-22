@@ -397,8 +397,9 @@ impl AppController {
     pub async fn handle(&mut self, msg: CtlMsg) {
         match msg {
             CtlMsg::Start => {
-                self.start().await;
+                // First, so that connection errors are not overwritten.
                 self.flash_problems();
+                self.start().await;
             }
             CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
             CtlMsg::Command(c) => {

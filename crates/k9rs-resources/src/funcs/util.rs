@@ -76,6 +76,7 @@ pub(crate) fn pod_spec(obj: &Value) -> Option<&Value> {
     [
         "/spec/template/spec",
         "/spec/jobTemplate/spec/template/spec",
+        "/template/spec",
         "/spec",
     ]
     .iter()
