@@ -383,6 +383,9 @@ pub async fn run(mut a: LiveArgs) {
     let mut metrics_now: Option<MetricsSet> = None;
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
+    // A relist must not shrink a table already on screen: the view would drop
+    // the marks and the cursor of the rows missing from a first screen.
+    let mut painted = false;
     let mut cache: Option<RowCache> =
         (!a.metrics.is_empty() && a.pods.is_none() && !r.containers).then(HashMap::new);
     let mut tick = tokio::time::interval(FLUSH);
@@ -503,9 +506,12 @@ pub async fn run(mut a: LiveArgs) {
                     let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), delta));
                 };
                 if whole {
-                    let first_paint = reset && !r.containers && all.len() >= PARALLEL_MIN;
-                    let rows = if first_paint {
-                        send(Delta::Reset(r.rows(&first_screen(&all), m)));
+                    let large = !r.containers && all.len() >= PARALLEL_MIN;
+                    let first_paint = reset && !painted && large;
+                    let rows = if reset && large {
+                        if first_paint {
+                            send(Delta::Reset(r.rows(&first_screen(&all), m)));
+                        }
                         // Off the runtime's workers: blocking one here can hold
                         // back the timer that draws the frame just sent.
                         let (renderer, metrics) = (r.clone(), metrics_now.clone());
@@ -563,6 +569,7 @@ pub async fn run(mut a: LiveArgs) {
                     at_us = jiff::Timestamp::now().as_microsecond(),
                     "flush"
                 );
+                painted |= reset;
                 reset = false;
                 dirty_all = false;
                 metrics_dirty = false;
@@ -611,6 +618,52 @@ mod tests {
 
     fn pod(name: &str, node: Option<&str>) -> Value {
         json!({"metadata": {"name": name, "namespace": "ns"}, "spec": {"nodeName": node}})
+    }
+
+    #[tokio::test]
+    async fn only_the_first_sync_of_a_large_list_is_partial() {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let registry = Registry::builtin();
+        let desc = registry.get(&Gvr::pods()).expect("pods");
+        let task = TaskGuard(tokio::spawn(run(LiveArgs {
+            view_gvr: Gvr::pods(),
+            data_gvr: Gvr::pods(),
+            scope: Scope::AllNamespaces,
+            namespaced: true,
+            desc: Some(Arc::new(desc.clone())),
+            filter: RowFilter::None,
+            containers_of: None,
+            sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
+            metrics: Vec::new(),
+            pods: None,
+            forwards: None,
+            store: Arc::default(),
+            tx,
+            client: k9rs_testkit::fake_api::mock_client().0,
+        })));
+        let list = || {
+            let objs = (0..PARALLEL_MIN).map(|i| shared_pod(&format!("p{i:05}"), "ns"));
+            std::iter::once(SharedEvent::Init)
+                .chain(objs.map(SharedEvent::InitApply))
+                .chain([SharedEvent::InitDone])
+        };
+        let mut sizes = Vec::new();
+        for resets in [2, 1] {
+            list().for_each(|e| events.send(e).expect("running"));
+            let mut seen = 0;
+            while seen < resets {
+                let action = tokio::time::timeout(Duration::from_secs(60), actions.recv());
+                if let Some(Action::TableDelta(_, Delta::Reset(rows))) =
+                    action.await.expect("a reset in time")
+                {
+                    sizes.push(rows.len());
+                    seen += 1;
+                }
+            }
+        }
+        assert_eq!(sizes, [FIRST_PAINT, PARALLEL_MIN, PARALLEL_MIN]);
+        drop(task);
     }
 
     #[test]
