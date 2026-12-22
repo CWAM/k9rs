@@ -106,6 +106,10 @@ fn mixed_kinds_share_one_table_and_drill_by_kind() {
     s.term.expect("Deployment");
     s.term.expect_gone("crashloop");
     s.term.expect("2/2");
+    // Rows of several kinds arrive in any order, so pin the cursor on the
+    // web deployment with a filter before drilling.
+    s.term.send("/web\r");
+    s.term.expect_gone("done");
     s.term.send("\r"); // the web deployment drills into its pods
     s.term.expect("web-7d9f8b6");
 }
