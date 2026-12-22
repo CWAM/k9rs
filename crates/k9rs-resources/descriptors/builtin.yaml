@@ -33,7 +33,7 @@
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: pod_health
   default_sort: AGE:desc
-  capabilities: [logs, exec, attach, port_forward, delete, describe, edit, yaml, debug]
+  capabilities: [logs, exec, attach, port_forward, delete, describe, edit, yaml, debug, set_image]
   enter: { show: containers }
 
 # Sub-view: one row per (init) container of a pod. Objects come from
@@ -74,7 +74,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: deployment_health
-  capabilities: [scale, restart, rollback, delete, describe, edit, yaml]
+  capabilities: [scale, restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/statefulsets
@@ -90,7 +90,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: sts_health
-  capabilities: [scale, restart, rollback, delete, describe, edit, yaml]
+  capabilities: [scale, restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/daemonsets
@@ -106,7 +106,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: ds_health
-  capabilities: [restart, rollback, delete, describe, edit, yaml]
+  capabilities: [restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/replicasets
@@ -122,7 +122,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: rs_health
-  capabilities: [scale, delete, describe, edit, yaml]
+  capabilities: [scale, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: batch/v1/jobs
@@ -137,7 +137,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: job_health
-  capabilities: [logs, delete, describe, edit, yaml]
+  capabilities: [logs, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: batch/v1/cronjobs
@@ -154,7 +154,7 @@
     - { name: LABELS, fn: labels, wide: true }
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
-  capabilities: [trigger, suspend, delete, describe, edit, yaml]
+  capabilities: [trigger, suspend, delete, describe, edit, yaml, set_image]
   enter: { show: jobs }
 
 - gvr: v1/services
