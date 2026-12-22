@@ -1,0 +1,147 @@
+{
+  "scheduling.k8s.io/v1/priorityclasses": [
+    {"apiVersion": "scheduling.k8s.io/v1", "kind": "PriorityClass",
+     "metadata": {"name": "system-cluster-critical", "creationTimestamp": "2026-11-02T09:00:00Z", "labels": {"k8s.io/bootstrapping": "rbac-defaults"}},
+     "value": 2000000000, "preemptionPolicy": "PreemptLowerPriority"},
+    {"apiVersion": "scheduling.k8s.io/v1", "kind": "PriorityClass",
+     "metadata": {"name": "batch-low", "creationTimestamp": "2026-12-01T14:30:00Z"},
+     "value": -10, "globalDefault": false, "preemptionPolicy": "Never"}
+  ],
+  "coordination.k8s.io/v1/leases": [
+    {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+     "metadata": {"name": "kube-controller-manager", "namespace": "kube-system", "creationTimestamp": "2026-11-02T09:00:05Z"},
+     "spec": {"holderIdentity": "ctrl-node-1_3f2a", "leaseDurationSeconds": 15}},
+    {"apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+     "metadata": {"name": "node-lease-old", "namespace": "kube-node-lease", "creationTimestamp": "2026-12-10T08:00:00Z"},
+     "spec": {}}
+  ],
+  "networking.k8s.io/v1/ingressclasses": [
+    {"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+     "metadata": {"name": "nginx", "creationTimestamp": "2026-10-20T10:00:00Z", "annotations": {"ingressclass.kubernetes.io/is-default-class": "true"}},
+     "spec": {"controller": "k8s.io/ingress-nginx"}},
+    {"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+     "metadata": {"name": "internal", "creationTimestamp": "2026-11-15T10:00:00Z"},
+     "spec": {"controller": "example.io/internal-gw", "parameters": {"apiGroup": "gateway.example.io", "kind": "GatewayParams", "name": "internal", "scope": "Namespace", "namespace": "infra"}}}
+  ],
+  "admissionregistration.k8s.io/v1/mutatingwebhookconfigurations": [
+    {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "MutatingWebhookConfiguration",
+     "metadata": {"name": "istio-sidecar-injector", "creationTimestamp": "2026-10-20T10:05:00Z"},
+     "webhooks": [{"name": "rev.namespace.sidecar-injector.istio.io"}, {"name": "rev.object.sidecar-injector.istio.io"}]}
+  ],
+  "admissionregistration.k8s.io/v1/validatingwebhookconfigurations": [
+    {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
+     "metadata": {"name": "kyverno-policy-validating", "creationTimestamp": "2026-11-18T12:00:00Z"},
+     "webhooks": [{"name": "validate.kyverno.svc-fail"}]},
+    {"apiVersion": "admissionregistration.k8s.io/v1", "kind": "ValidatingWebhookConfiguration",
+     "metadata": {"name": "empty-hook", "creationTimestamp": "2026-12-19T12:00:00Z"}}
+  ],
+  "v1/limitranges": [
+    {"apiVersion": "v1", "kind": "LimitRange",
+     "metadata": {"name": "defaults", "namespace": "team-a", "creationTimestamp": "2026-11-30T09:00:00Z"},
+     "spec": {"limits": [{"type": "Container", "default": {"cpu": "500m"}}]}}
+  ],
+  "v1/resourcequotas": [
+    {"apiVersion": "v1", "kind": "ResourceQuota",
+     "metadata": {"name": "compute", "namespace": "team-a", "creationTimestamp": "2026-11-30T09:01:00Z"},
+     "status": {"hard": {"requests.cpu": "4", "requests.memory": "8Gi", "limits.cpu": "8", "pods": "20"},
+                "used": {"requests.cpu": "3500m", "requests.memory": "2Gi", "limits.cpu": "6", "pods": "18"}}},
+    {"apiVersion": "v1", "kind": "ResourceQuota",
+     "metadata": {"name": "objects", "namespace": "team-b", "creationTimestamp": "2026-12-03T09:01:00Z"},
+     "status": {"hard": {"count/configmaps": "50"}, "used": {"count/configmaps": "51"}}}
+  ],
+  "node.k8s.io/v1/runtimeclasses": [
+    {"apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass",
+     "metadata": {"name": "gvisor", "creationTimestamp": "2026-11-05T10:00:00Z"},
+     "handler": "runsc"}
+  ],
+  "certificates.k8s.io/v1/certificatesigningrequests": [
+    {"apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest",
+     "metadata": {"name": "csr-7wq2k", "creationTimestamp": "2026-12-20T07:00:00Z"},
+     "spec": {"signerName": "kubernetes.io/kube-apiserver-client", "username": "system:node:node-2", "expirationSeconds": 86400},
+     "status": {}},
+    {"apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest",
+     "metadata": {"name": "csr-r8dz1", "creationTimestamp": "2026-12-18T07:00:00Z"},
+     "spec": {"signerName": "kubernetes.io/kubelet-serving", "username": "system:node:node-3"},
+     "status": {"conditions": [{"type": "Approved", "status": "True", "reason": "AutoApproved"}]}},
+    {"apiVersion": "certificates.k8s.io/v1", "kind": "CertificateSigningRequest",
+     "metadata": {"name": "csr-x0n4c", "creationTimestamp": "2026-12-15T07:00:00Z"},
+     "spec": {"signerName": "example.io/custom", "username": "alice@example.io"},
+     "status": {"conditions": [{"type": "Denied", "status": "True", "reason": "NotAllowed"}]}}
+  ],
+  "storage.k8s.io/v1/csidrivers": [
+    {"apiVersion": "storage.k8s.io/v1", "kind": "CSIDriver",
+     "metadata": {"name": "ebs.csi.aws.com", "creationTimestamp": "2026-10-20T10:10:00Z"},
+     "spec": {"attachRequired": true, "podInfoOnMount": false, "storageCapacity": true, "volumeLifecycleModes": ["Persistent"]}},
+    {"apiVersion": "storage.k8s.io/v1", "kind": "CSIDriver",
+     "metadata": {"name": "secrets.csi.example.io", "creationTimestamp": "2026-11-21T10:10:00Z"},
+     "spec": {"attachRequired": false, "podInfoOnMount": true, "requiresRepublish": true, "volumeLifecycleModes": ["Ephemeral", "Persistent"], "tokenRequests": [{"audience": "vault"}]}}
+  ],
+  "storage.k8s.io/v1/csinodes": [
+    {"apiVersion": "storage.k8s.io/v1", "kind": "CSINode",
+     "metadata": {"name": "node-1", "creationTimestamp": "2026-10-20T10:00:00Z"},
+     "spec": {"drivers": [{"name": "ebs.csi.aws.com", "nodeID": "i-0a1"}, {"name": "efs.csi.aws.com", "nodeID": "i-0a1"}]}},
+    {"apiVersion": "storage.k8s.io/v1", "kind": "CSINode",
+     "metadata": {"name": "node-2", "creationTimestamp": "2026-10-20T10:00:00Z"},
+     "spec": {"drivers": []}}
+  ],
+  "storage.k8s.io/v1/volumeattachments": [
+    {"apiVersion": "storage.k8s.io/v1", "kind": "VolumeAttachment",
+     "metadata": {"name": "csi-4c1d9e", "creationTimestamp": "2026-12-21T08:00:00Z"},
+     "spec": {"attacher": "ebs.csi.aws.com", "nodeName": "node-1", "source": {"persistentVolumeName": "pvc-5a7b"}},
+     "status": {"attached": true}},
+    {"apiVersion": "storage.k8s.io/v1", "kind": "VolumeAttachment",
+     "metadata": {"name": "csi-9ff03a", "creationTimestamp": "2026-12-21T08:30:00Z"},
+     "spec": {"attacher": "ebs.csi.aws.com", "nodeName": "node-3", "source": {"persistentVolumeName": "pvc-c001"}},
+     "status": {"attached": false, "attachError": {"message": "rpc error: volume is still attached to node-2"}}}
+  ],
+  "apps/v1/controllerrevisions": [
+    {"apiVersion": "apps/v1", "kind": "ControllerRevision",
+     "metadata": {"name": "api-6d8f7b9c5", "namespace": "shop", "creationTimestamp": "2026-12-01T10:00:00Z",
+                  "ownerReferences": [{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "api", "controller": true}]},
+     "revision": 4},
+    {"apiVersion": "apps/v1", "kind": "ControllerRevision",
+     "metadata": {"name": "agent-7c5d4b8f9", "namespace": "kube-system", "creationTimestamp": "2026-11-25T10:00:00Z",
+                  "ownerReferences": [{"apiVersion": "apps/v1", "kind": "DaemonSet", "name": "agent", "controller": true}]},
+     "revision": 12}
+  ],
+  "v1/podtemplates": [
+    {"apiVersion": "v1", "kind": "PodTemplate",
+     "metadata": {"name": "debug-shell", "namespace": "shop", "creationTimestamp": "2026-12-12T16:00:00Z", "labels": {"purpose": "debug"}},
+     "template": {"metadata": {"labels": {"app": "debug"}},
+                  "spec": {"containers": [{"name": "shell", "image": "busybox:1.36"}, {"name": "tools", "image": "ghcr.io/example/tools:2.1"}]}}}
+  ],
+  "apiregistration.k8s.io/v1/apiservices": [
+    {"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+     "metadata": {"name": "v1beta1.metrics.k8s.io", "creationTimestamp": "2026-10-20T10:00:00Z"},
+     "spec": {"group": "metrics.k8s.io", "version": "v1beta1", "service": {"namespace": "kube-system", "name": "metrics-server", "port": 443}},
+     "status": {"conditions": [{"type": "Available", "status": "True", "reason": "Passed", "message": "all checks passed"}]}},
+    {"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+     "metadata": {"name": "v1beta1.custom.example.io", "creationTimestamp": "2026-11-09T10:00:00Z"},
+     "spec": {"group": "custom.example.io", "version": "v1beta1", "service": {"namespace": "platform", "name": "custom-api", "port": 443}},
+     "status": {"conditions": [{"type": "Available", "status": "False", "reason": "MissingEndpoints", "message": "endpoints for service/custom-api in \"platform\" have no addresses"}]}},
+    {"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+     "metadata": {"name": "v1.", "creationTimestamp": "2026-10-20T09:59:00Z"},
+     "spec": {"group": "", "version": "v1"},
+     "status": {"conditions": [{"type": "Available", "status": "True", "reason": "Local"}]}}
+  ],
+  "flowcontrol.apiserver.k8s.io/v1/flowschemas": [
+    {"apiVersion": "flowcontrol.apiserver.k8s.io/v1", "kind": "FlowSchema",
+     "metadata": {"name": "system-leader-election", "creationTimestamp": "2026-10-20T09:59:30Z"},
+     "spec": {"priorityLevelConfiguration": {"name": "leader-election"}, "matchingPrecedence": 800,
+              "distinguisherMethod": {"type": "ByUser"}},
+     "status": {"conditions": [{"type": "Dangling", "status": "False"}]}},
+    {"apiVersion": "flowcontrol.apiserver.k8s.io/v1", "kind": "FlowSchema",
+     "metadata": {"name": "team-batch", "creationTimestamp": "2026-12-04T09:00:00Z"},
+     "spec": {"priorityLevelConfiguration": {"name": "team-batch-pl"}, "matchingPrecedence": 2000},
+     "status": {"conditions": [{"type": "Dangling", "status": "True", "reason": "NotFound"}]}}
+  ],
+  "flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations": [
+    {"apiVersion": "flowcontrol.apiserver.k8s.io/v1", "kind": "PriorityLevelConfiguration",
+     "metadata": {"name": "global-default", "creationTimestamp": "2026-10-20T09:59:30Z"},
+     "spec": {"type": "Limited", "limited": {"nominalConcurrencyShares": 20,
+              "limitResponse": {"type": "Queue", "queuing": {"queues": 64, "handSize": 6, "queueLengthLimit": 50}}}}},
+    {"apiVersion": "flowcontrol.apiserver.k8s.io/v1", "kind": "PriorityLevelConfiguration",
+     "metadata": {"name": "exempt", "creationTimestamp": "2026-10-20T09:59:30Z"},
+     "spec": {"type": "Exempt"}}
+  ]
+}
