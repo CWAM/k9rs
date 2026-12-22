@@ -21,7 +21,8 @@ use crate::{patch, stream, synth, table};
 /// Request URIs of the streams that were opened.
 pub type StreamLog = Arc<std::sync::Mutex<Vec<String>>>;
 
-/// List and watch requests per resource plural.
+/// List and watch requests per resource: the plural, or `plural.group` outside
+/// the core group (so polls of `pods.metrics.k8s.io` are not counted as pod lists).
 pub type CountLog = Arc<std::sync::Mutex<std::collections::BTreeMap<String, RequestCount>>>;
 
 /// How often one resource was listed and watched.
@@ -514,7 +515,12 @@ impl Ctx<'_> {
                 .counts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let c = counts.entry(res.plural.clone()).or_default();
+            let key = if res.group.is_empty() {
+                res.plural.clone()
+            } else {
+                format!("{}.{}", res.plural, res.group)
+            };
+            let c = counts.entry(key).or_default();
             if verb == "list" {
                 c.list += 1;
             } else {

@@ -177,7 +177,7 @@ impl FakeApi {
             .clone()
     }
 
-    /// `LIST` and `WATCH` requests served so far, per resource plural.
+    /// `LIST` and `WATCH` requests served so far, per resource (see [`RequestCount`]).
     pub fn request_counts(&self) -> std::collections::BTreeMap<String, RequestCount> {
         self.counts
             .lock()

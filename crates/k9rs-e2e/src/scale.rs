@@ -58,8 +58,11 @@ pub struct Report {
     pub churn_step_p95_ms: f64,
     /// Pod `LIST` requests (pages) until the view was loaded.
     pub list_requests_initial: u64,
-    /// `LIST` requests of any resource after that, during the whole run.
+    /// `LIST` requests after that, during the whole run, of anything but
+    /// `metrics.k8s.io` (which has no watch and is polled).
     pub list_requests_steady: u64,
+    /// `LIST` polls of `metrics.k8s.io` after loading.
+    pub metrics_polls: u64,
     /// `WATCH` requests of pods over the whole run.
     pub pod_watch_requests: u64,
 }
@@ -90,6 +93,7 @@ impl Report {
             "churn_step_p95_ms": r(self.churn_step_p95_ms),
             "list_requests_initial": self.list_requests_initial,
             "list_requests_steady": self.list_requests_steady,
+            "metrics_polls": self.metrics_polls,
             "pod_watch_requests": self.pod_watch_requests,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
         })
@@ -295,7 +299,14 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     report.idle_cpu_pct = (cpu_secs(pid) - cpu) / 10.0 * 100.0;
     let initial = api.request_counts();
     report.list_requests_initial = initial.get("pods").map_or(0, |c| c.list);
-    let lists_at_load: u64 = initial.values().map(|c| c.list).sum();
+    let lists = |counts: &std::collections::BTreeMap<String, k9rs_fakeapi::RequestCount>,
+                 metrics: bool| {
+        counts
+            .iter()
+            .filter(|(k, _)| k.ends_with(".metrics.k8s.io") == metrics)
+            .map(|(_, c)| c.list)
+            .sum::<u64>()
+    };
 
     // Filter: every keystroke after the prefix narrows the visible rows. The
     // leading zero keeps the pattern from matching the `app=synthetic-N` label,
@@ -368,7 +379,10 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
                 let ns = format!("load-{}", i % 10);
                 let name = format!("synthetic-{i:05}");
                 let _ = store.update(&res, Some(&ns), &name, |p| {
-                    p["status"]["containerStatuses"][0]["restartCount"] = json!(n % 9);
+                    // Pending pods have no containers to restart.
+                    if let Some(c) = p.pointer_mut("/status/containerStatuses/0") {
+                        c["restartCount"] = json!(n % 9);
+                    }
                     Ok(())
                 });
                 n += 1;
@@ -391,7 +405,8 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
 
     report.rss_end_mib = rss_mib(pid);
     let end = api.request_counts();
-    report.list_requests_steady = end.values().map(|c| c.list).sum::<u64>() - lists_at_load;
+    report.list_requests_steady = lists(&end, false) - lists(&initial, false);
+    report.metrics_polls = lists(&end, true) - lists(&initial, true);
     report.pod_watch_requests = end.get("pods").map_or(0, |c| c.watch);
     term.send("\x03");
     term.wait_exit(Duration::from_secs(10));
