@@ -297,12 +297,14 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     report.list_requests_initial = initial.get("pods").map_or(0, |c| c.list);
     let lists_at_load: u64 = initial.values().map(|c| c.list).sum();
 
-    // Filter: every keystroke after the prefix narrows the visible rows.
+    // Filter: every keystroke after the prefix narrows the visible rows. The
+    // leading zero keeps the pattern from matching the `app=synthetic-N` label,
+    // which is part of the (wide) row text.
     term.send("/");
     std::thread::sleep(Duration::from_millis(200));
-    term.send("synthetic-");
+    term.send("synthetic-0");
     settle(&term, Duration::from_millis(500));
-    let mut typed = String::from("synthetic-");
+    let mut typed = String::from("synthetic-0");
     let mut filter = Vec::new();
     for c in ["4", "9", "9", "7"] {
         typed.push_str(c);
