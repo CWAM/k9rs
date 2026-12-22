@@ -1189,6 +1189,19 @@ mod tests {
     }
 
     #[test]
+    fn the_vim_preset_needs_two_gs_for_the_top() {
+        let g = [Key::new(k9rs_core::KeyCode::Char('g'))];
+        assert_eq!(
+            table_keymap_for(Preset::Vim).lookup(&g),
+            k9rs_tui::keymap::Lookup::Pending
+        );
+        assert!(matches!(
+            table_keymap().lookup(&g),
+            k9rs_tui::keymap::Lookup::Action(_)
+        ));
+    }
+
+    #[test]
     fn every_default_action_key_parses_to_one_key() {
         for a in ACTIONS {
             for k in a.default_keys {

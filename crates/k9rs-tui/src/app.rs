@@ -272,4 +272,11 @@ mod tests {
         app.update(&Action::Resize(20, 4));
         assert!(app.is_dirty());
     }
+
+    #[test]
+    fn the_fps_setting_sets_the_frame_interval() {
+        assert_eq!(frame_interval(10), Duration::from_millis(100));
+        assert_eq!(frame_interval(0), Duration::from_secs(1));
+        assert_eq!(frame_interval(u16::MAX), frame_interval(120));
+    }
 }
