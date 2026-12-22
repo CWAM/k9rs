@@ -3,7 +3,7 @@
 #![cfg(unix)]
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use k9rs_e2e::pty::k9rs_binary;
@@ -32,21 +32,26 @@ fn scale_report() {
         let report = measure(&bin, pods, Duration::from_secs(30));
         println!("BENCH {}", report.to_json());
         reports.push(report);
-    }
-    let table = markdown(&reports);
-    println!("{table}");
-    if let Some(dir) = out {
-        std::fs::create_dir_all(&dir).expect("create bench dir");
-        let mut f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("fake.jsonl"))
-            .expect("open results");
-        for r in &reports {
-            writeln!(f, "{}", r.to_json()).expect("write results");
+        // Written after every size: a larger one may run out of memory.
+        if let Some(dir) = &out {
+            save(dir, &reports);
         }
-        std::fs::write(dir.join("fake.md"), table).expect("write summary");
     }
+    println!("{}", markdown(&reports));
+}
+
+/// Append the newest report to `fake.jsonl` and rewrite `fake.md`.
+fn save(dir: &Path, reports: &[Report]) {
+    std::fs::create_dir_all(dir).expect("create bench dir");
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("fake.jsonl"))
+        .expect("open results");
+    if let Some(r) = reports.last() {
+        writeln!(f, "{}", r.to_json()).expect("write results");
+    }
+    std::fs::write(dir.join("fake.md"), markdown(reports)).expect("write summary");
 }
 
 /// Budgets several times above the numbers in `docs/performance.md`, so only a
