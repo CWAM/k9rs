@@ -166,7 +166,7 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
         } if group.is_empty() && plural == "pods" => (ns, name, sub),
         _ => return err(&ApiError::not_found(format!("path {path}"))),
     };
-    if sh.deny.iter().any(|d| d == "*" || d == "create") {
+    if denies(&sh.deny, "create", &format!("pods/{sub}"), Some(&ns)) {
         return err(&ApiError::forbidden(format!("pods/{sub} is forbidden")));
     }
     let (_, pods) = sh.store.list("", "pods", Some(&ns));
@@ -240,6 +240,31 @@ pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
     ctx.dispatch(&parts.method, parts.uri.path())
 }
 
+/// Is a request refused by the `--deny` rules `verb[:resource[:namespace]]`?
+///
+/// `*` matches anything. A rule naming only a verb (and resource) covers every
+/// namespace; the namespace `@cluster` covers only cluster-wide requests, which
+/// is what a user bound to some namespaces by `RoleBinding`s sees.
+fn denies(rules: &[String], verb: &str, resource: &str, ns: Option<&str>) -> bool {
+    let (base, _) = resource.split_once('/').unwrap_or((resource, ""));
+    rules.iter().any(|rule| {
+        let mut parts = rule.split(':');
+        let v = parts.next().unwrap_or_default();
+        if v != "*" && v != verb {
+            return false;
+        }
+        let r = parts.next().unwrap_or("*");
+        if r != "*" && r != resource && r != base {
+            return false;
+        }
+        match parts.next().unwrap_or("*") {
+            "*" => true,
+            "@cluster" => ns.is_none(),
+            n => ns == Some(n),
+        }
+    })
+}
+
 struct Ctx<'a> {
     sh: &'a Shared,
     q: Query,
@@ -249,8 +274,8 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn denied(&self, verb: &str) -> bool {
-        self.sh.deny.iter().any(|d| d == "*" || d == verb)
+    fn denied(&self, verb: &str, resource: &str, ns: Option<&str>) -> bool {
+        denies(&self.sh.deny, verb, resource, ns)
     }
 
     fn body_json(&self) -> Result<Value, ApiError> {
@@ -314,6 +339,10 @@ impl Ctx<'_> {
     // ---- discovery ------------------------------------------------------
 
     fn aggregated(&self) -> Option<&'static str> {
+        // A broken group only shows in the per-group-version documents.
+        if self.sh.deny.iter().any(|d| d.starts_with("discover:")) {
+            return None;
+        }
         self.accept.contains("as=APIGroupDiscoveryList").then(|| {
             if self.accept.contains("v=v2;")
                 || self.accept.contains("v=v2,")
@@ -450,6 +479,11 @@ impl Ctx<'_> {
     }
 
     fn group_version(&self, g: &str, v: &str) -> Response {
+        if self.denied("discover", g, None) {
+            return err(&ApiError::forbidden(format!(
+                "cannot discover the group {g}/{v}"
+            )));
+        }
         let all = self.sh.store.resources();
         let here: Vec<&Res> = all
             .iter()
@@ -503,7 +537,7 @@ impl Ctx<'_> {
             ("DELETE", None) => "deletecollection",
             _ => "",
         };
-        if self.denied(verb) {
+        if self.denied(verb, &res.plural, ns) {
             return err(&ApiError::forbidden(format!(
                 "{} is forbidden: User \"fake\" cannot {verb} resource \"{}\"",
                 res.plural, res.plural
@@ -909,10 +943,12 @@ impl Ctx<'_> {
             Err(e) => return err(&e),
         };
         if res.plural == "selfsubjectrulesreviews" {
+            let ns = body
+                .pointer("/spec/namespace")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let verbs: Vec<&str> = if self.sh.deny.is_empty() {
                 vec!["*"]
-            } else if self.denied("get") && self.sh.deny.iter().any(|d| d == "*") {
-                vec![]
             } else {
                 [
                     "get",
@@ -925,17 +961,21 @@ impl Ctx<'_> {
                     "deletecollection",
                 ]
                 .into_iter()
-                .filter(|v| !self.denied(v))
+                .filter(|v| !self.denied(v, "*", ns.as_deref()))
                 .collect()
             };
             body["status"] = json!({"resourceRules": [{"verbs": verbs, "apiGroups": ["*"], "resources": ["*"]}],
                                     "nonResourceRules": [{"verbs": ["get"], "nonResourceURLs": ["*"]}], "incomplete": false});
         } else {
-            let verb = body
-                .pointer("/spec/resourceAttributes/verb")
-                .and_then(Value::as_str)
-                .unwrap_or("get");
-            let allowed = !self.denied(verb);
+            let attr = |k: &str| {
+                body.pointer(&format!("/spec/resourceAttributes/{k}"))
+                    .and_then(Value::as_str)
+            };
+            let allowed = !self.denied(
+                attr("verb").unwrap_or("get"),
+                attr("resource").unwrap_or("*"),
+                attr("namespace"),
+            );
             body["status"] = json!({"allowed": allowed,
                 "reason": if allowed { "fake API allows everything" } else { "denied by --deny" }});
         }

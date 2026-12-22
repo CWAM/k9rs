@@ -21,6 +21,7 @@ futures.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
+tower.workspace = true
 serde.workspace = true
 glob.workspace = true
 http.workspace = true

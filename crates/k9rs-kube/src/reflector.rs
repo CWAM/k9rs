@@ -577,7 +577,7 @@ fn into_value(obj: DynamicObject) -> Value {
 }
 
 #[allow(clippy::match_same_arms)]
-fn is_forbidden(e: &watcher::Error) -> bool {
+pub(crate) fn is_forbidden(e: &watcher::Error) -> bool {
     let code = match e {
         watcher::Error::InitialListFailed(kube::Error::Api(s))
         | watcher::Error::WatchStartFailed(kube::Error::Api(s))

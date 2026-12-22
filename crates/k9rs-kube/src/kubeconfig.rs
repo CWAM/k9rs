@@ -12,7 +12,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use kube::config::Kubeconfig;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use kube::config::{ExecInteractiveMode, Kubeconfig};
 
 use crate::error::{Error, Result};
 
@@ -36,6 +38,18 @@ pub struct ContextInfo {
 pub struct Kubeconfigs {
     merged: Kubeconfig,
     sources: Vec<PathBuf>,
+    /// The paths and globs asked for (tilde expanded), loaded or not.
+    inputs: Vec<PathBuf>,
+}
+
+/// Hashes of what a context connects to and as whom, to notice changes without
+/// exposing any of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContextFingerprint {
+    /// The cluster entry (server, certificate authority, proxy) and its name.
+    pub cluster: u64,
+    /// The user entry (credentials) and its name.
+    pub user: u64,
 }
 
 #[allow(clippy::missing_fields_in_debug)] // the merged config holds credentials
@@ -64,9 +78,11 @@ impl Kubeconfigs {
     /// or parsed are errors.
     pub fn load<P: AsRef<Path>>(paths_or_globs: &[P]) -> Result<Self> {
         let mut files = Vec::new();
+        let mut inputs = Vec::new();
         for entry in paths_or_globs {
             let raw = entry.as_ref().to_string_lossy().into_owned();
             let expanded = expand_tilde(&raw);
+            inputs.push(PathBuf::from(&expanded));
             if has_glob_meta(&expanded) {
                 let paths = glob::glob(&expanded).map_err(|_| Error::Pattern(raw.clone()))?;
                 // Unreadable directory entries are skipped like missing files.
@@ -75,7 +91,99 @@ impl Kubeconfigs {
                 files.push(PathBuf::from(expanded));
             }
         }
-        Self::load_files(files)
+        let mut out = Self::load_files(files)?;
+        out.inputs = inputs;
+        Ok(out)
+    }
+
+    /// Read the same paths and globs again.
+    ///
+    /// # Errors
+    /// Like [`load`](Self::load): a file caught half-written does not parse.
+    pub fn reload(&self) -> Result<Self> {
+        Self::load(&self.inputs)
+    }
+
+    /// The paths and glob patterns given to [`load`](Self::load), including
+    /// files that did not exist (yet).
+    pub fn inputs(&self) -> &[PathBuf] {
+        &self.inputs
+    }
+
+    /// A fingerprint of `context`; `None` if it does not exist.
+    pub fn fingerprint(&self, context: &str) -> Option<ContextFingerprint> {
+        let ctx = self
+            .merged
+            .contexts
+            .iter()
+            .find(|c| c.name == context)?
+            .context
+            .as_ref()?;
+        let hash = |name: &str, entry: Option<String>| {
+            let mut h = DefaultHasher::new();
+            (name, entry).hash(&mut h);
+            h.finish()
+        };
+        let user = ctx.user.clone().unwrap_or_default();
+        Some(ContextFingerprint {
+            cluster: hash(
+                &ctx.cluster,
+                self.merged
+                    .clusters
+                    .iter()
+                    .find(|c| c.name == ctx.cluster)
+                    .and_then(|c| serde_json::to_string(&c.cluster).ok()),
+            ),
+            user: hash(
+                &user,
+                self.merged
+                    .auth_infos
+                    .iter()
+                    .find(|u| u.name == user)
+                    .and_then(|u| serde_json::to_string(&u.auth_info).ok()),
+            ),
+        })
+    }
+
+    /// The `interactiveMode` of the exec plugin of `context`'s user; `None` if
+    /// that user has no exec plugin. An unset mode is `IfAvailable`, as in
+    /// client-go.
+    pub(crate) fn exec_mode(&self, context: &str) -> Option<ExecInteractiveMode> {
+        let user = self
+            .merged
+            .contexts
+            .iter()
+            .find(|c| c.name == context)?
+            .context
+            .as_ref()?
+            .user
+            .clone()?;
+        let exec = self
+            .merged
+            .auth_infos
+            .iter()
+            .find(|u| u.name == user)?
+            .auth_info
+            .as_ref()?
+            .exec
+            .as_ref()?;
+        Some(
+            exec.interactive_mode
+                .clone()
+                .unwrap_or(ExecInteractiveMode::IfAvailable),
+        )
+    }
+
+    /// The merged config with every exec plugin told never to prompt: it gets
+    /// no terminal, and what it writes to stderr is captured.
+    pub(crate) fn non_interactive(&self) -> Kubeconfig {
+        let mut config = self.merged.clone();
+        for user in &mut config.auth_infos {
+            if let Some(exec) = user.auth_info.as_mut().and_then(|a| a.exec.as_mut()) {
+                exec.interactive_mode = Some(ExecInteractiveMode::Never);
+            }
+        }
+        config
     }
 
     /// Load from `$KUBECONFIG` (path-list separated like `$PATH`) or, when unset or
@@ -105,7 +213,11 @@ impl Kubeconfigs {
             merged = merged.merge(cfg)?;
             sources.push(path);
         }
-        Ok(Self { merged, sources })
+        Ok(Self {
+            merged,
+            sources,
+            inputs: Vec::new(),
+        })
     }
 
     /// The files that were actually loaded, in merge order.

@@ -20,6 +20,7 @@ use crate::actions::{self, Runtime, TuiSuspend};
 use crate::cli::{Cli, ImportArgs};
 use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
+use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
@@ -114,6 +115,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     for w in &loaded.warnings {
         tracing::warn!("config: {w:?}");
     }
+    let mut problems: Vec<Problem> = loaded.warnings.iter().map(Problem::from_warning).collect();
     let mut config = loaded.config;
     config.apply_cli(&CliOverrides {
         read_only: cli.readonly.then_some(true),
@@ -128,7 +130,11 @@ pub async fn run(cli: Cli) -> Result<()> {
     let config_dir = paths::config_dir_in(&env);
     let files = config_dir
         .as_deref()
-        .map(|d| UserFiles::load(d).value)
+        .map(|d| {
+            let loaded = UserFiles::load(d);
+            problems.extend(loaded.warnings.iter().map(Problem::from_warning));
+            loaded.value
+        })
         .unwrap_or_default();
     let builtin = actions::builtin_keys();
     let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
@@ -137,6 +143,10 @@ pub async fn run(cli: Cli) -> Result<()> {
     let mut conflicts = Vec::new();
     for w in plugin_warnings {
         tracing::warn!("plugin: {w:?}");
+        let mut problem = Problem::new("plugins.yaml", format!("{w:?}"));
+        // Key conflicts get their own message below.
+        problem.announced = matches!(w, PluginWarning::BuiltinConflict { .. });
+        problems.push(problem);
         if let PluginWarning::BuiltinConflict { plugin, key } = w {
             conflicts.push(format!("{plugin} ({key})"));
         }
@@ -144,6 +154,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
         tracing::warn!("{w}");
+        problems.push(Problem::new("views.yaml", w.clone()));
     }
 
     let kubeconfigs = if config.k9rs.kubeconfigs.is_empty() {
@@ -167,6 +178,10 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.state = AppState {
         read_only: config.read_only,
     };
+    ccfg.cli_read_only = cli.readonly;
+    ccfg.allow_read_only_override = env
+        .var("K9RS_ALLOW_READONLY_OVERRIDE")
+        .is_some_and(|v| matches!(v, "1" | "true"));
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
     ccfg.aliases = files
@@ -207,6 +222,15 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.logger = config.logger.clone();
     ccfg.json_pretty = config.k9rs.logs.json_pretty;
     ccfg.theme = theme.theme.clone();
+    if let (Some(dir), Some(cluster)) = (config_dir.as_deref(), cluster.as_deref())
+        && let Err(e) = k9rs_config::load_context_config(dir, cluster, &context)
+    {
+        problems.push(Problem::new(format!("{context} config.yaml"), e.summary()));
+    }
+    if let Some(w) = &theme.warning {
+        problems.push(Problem::new("skin", w.clone()));
+    }
+    ccfg.problems = problems;
 
     let mouse = config.ui.enable_mouse;
     let mut tui = terminal::init_with(mouse).wrap_err("cannot initialise the terminal")?;
@@ -246,6 +270,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             conflicts.join(", ")
         )));
     }
+    controller.watch_kubeconfigs(ctl_tx.clone());
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
     let result = app.run(&mut tui).await;
