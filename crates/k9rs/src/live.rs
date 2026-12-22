@@ -198,6 +198,7 @@ async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<SharedEvent> {
     ev
 }
 
+#[derive(Clone)]
 struct Renderer {
     desc: Arc<Descriptor>,
     view_gvr: Gvr,
@@ -500,10 +501,23 @@ pub async fn run(mut a: LiveArgs) {
                     let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), delta));
                 };
                 if whole {
-                    if reset && !r.containers && all.len() >= PARALLEL_MIN {
+                    let first_paint = reset && !r.containers && all.len() >= PARALLEL_MIN;
+                    let rows = if first_paint {
                         send(Delta::Reset(r.rows(&first_screen(&all), m)));
-                    }
-                    let rows = r.rows(&all, m);
+                        // Off the runtime's workers: blocking one here can hold
+                        // back the timer that draws the frame just sent.
+                        let (renderer, metrics) = (r.clone(), metrics_now.clone());
+                        let objs = all.clone();
+                        let full = tokio::task::spawn_blocking(move || {
+                            renderer.rows(&objs, metrics.as_ref())
+                        });
+                        match full.await {
+                            Ok(rows) => rows,
+                            Err(e) => std::panic::resume_unwind(e.into_panic()),
+                        }
+                    } else {
+                        r.rows(&all, m)
+                    };
                     if let Some(cache) = &mut cache {
                         cache.clear();
                     }
