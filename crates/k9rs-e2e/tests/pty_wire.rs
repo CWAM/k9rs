@@ -118,8 +118,8 @@ fn pipe_shows_the_output_of_the_command_on_the_shown_lines() {
     s.term.send("slow\r");
     s.term.expect("pipe grep slow");
     s.term.expect("\"msg\":\"slow request\"");
-    let screen = s.term.screen();
-    assert!(!screen.contains("request handled"), "{screen}");
+    // Not a single look at the screen: the frame may still be half drawn.
+    s.term.expect_gone("request handled");
 }
 
 #[test]
