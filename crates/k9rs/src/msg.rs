@@ -19,6 +19,8 @@ pub enum Intent {
     PreviousLogs,
     /// `x`: decode a secret.
     Decode,
+    /// `shift-e`: the object's events.
+    Events,
     /// `c`: copy the name (handled by the root, never sent on).
     Copy,
 }
@@ -28,6 +30,13 @@ pub enum Intent {
 pub enum CtlMsg {
     /// A `:command` from the prompt.
     Command(String),
+    /// A hot key of `hotkeys.yaml`.
+    Hotkey {
+        /// The command, variables filled in.
+        command: String,
+        /// Keep the views below.
+        keep_history: bool,
+    },
     /// A row was chosen: `ns/name` (or `name`) with what to do about it.
     Select {
         /// Row key as the table shows it.
@@ -67,6 +76,8 @@ pub enum CtlMsg {
     Namespaces(Vec<String>),
     /// Connect and open the first view.
     Start,
+    /// A kubeconfig file (or one next to it) changed.
+    KubeconfigChanged,
     /// A time-window key was pressed in the log view.
     LogWindow(crate::logs::Window),
     /// `x` in a secret's detail view: toggle decoded values.
@@ -167,6 +178,15 @@ pub enum UiCmd {
     /// An action is being prepared (`true`) or is no longer (`false`). While it
     /// is, keys are dropped so they cannot hit the table behind a coming dialog.
     Busy(bool),
+    /// Read-only mode was switched.
+    ReadOnly(bool),
+    /// Sort the table pushed next by this column.
+    PrepareSort {
+        /// Column name.
+        column: String,
+        /// Latest timestamp first.
+        newest_first: bool,
+    },
     /// Update only the RBAC badge.
     Rbac(Rbac),
     /// Prompt completion words.

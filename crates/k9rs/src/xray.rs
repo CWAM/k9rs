@@ -1,12 +1,13 @@
 //! `:xray`: an owner / relationship tree kept live from reflector watches.
 
+use crate::multi::{Namespaces, Watch};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::stream::{self, BoxStream, StreamExt};
-use k9rs_core::{Action, Gvr, ObjectKey, Scope, WatchEvent};
-use k9rs_kube::{Discovery, ReflectorManager, SharedSubscription};
+use k9rs_core::{Action, Gvr, ObjectKey, Scope};
+use k9rs_kube::{Discovery, ReflectorManager, SharedEvent};
 use k9rs_resources::tree::{OwnerGraph, TreeNode};
 use k9rs_tui::input::MouseInput;
 use k9rs_tui::{Component, KeyHint, TreeView};
@@ -90,14 +91,14 @@ struct Source {
 /// The watches of one tree.
 pub struct Xray {
     sources: Vec<Source>,
-    events: BoxStream<'static, (usize, WatchEvent)>,
+    events: BoxStream<'static, (usize, SharedEvent)>,
     root: Gvr,
     only: Option<(Option<String>, String)>,
 }
 
-fn events(i: usize, sub: SharedSubscription) -> BoxStream<'static, (usize, WatchEvent)> {
+fn events(i: usize, sub: Watch) -> BoxStream<'static, (usize, SharedEvent)> {
     stream::unfold(sub, move |mut sub| async move {
-        let ev = sub.rx.recv().await?;
+        let ev = sub.recv().await?;
         Some(((i, ev), sub))
     })
     .boxed()
@@ -110,7 +111,7 @@ impl Xray {
         reflectors: &ReflectorManager,
         discovery: &Discovery,
         root: Gvr,
-        scope: &Scope,
+        namespaces: &Namespaces,
         only: Option<(Option<String>, String)>,
     ) -> Self {
         let mut wanted: Vec<(Gvr, bool)> = KINDS
@@ -129,17 +130,23 @@ impl Xray {
         let mut streams = Vec::new();
         for (i, (gvr, meta)) in wanted.into_iter().enumerate() {
             let info = discovery.get(&gvr);
-            let scope = if info.is_some_and(|i| !i.namespaced) {
-                Scope::Cluster
+            let namespaces = if info.is_some_and(|i| !i.namespaced) {
+                Scope::Cluster.into()
             } else {
-                scope.clone()
+                namespaces.clone()
             };
-            let sub = if meta {
-                reflectors.subscribe_metadata(&gvr, &scope)
-            } else {
-                reflectors.subscribe(&gvr, &scope)
-            };
-            streams.push(events(i, sub));
+            let subs = namespaces
+                .scopes()
+                .iter()
+                .map(|s| {
+                    if meta {
+                        reflectors.subscribe_metadata(&gvr, s)
+                    } else {
+                        reflectors.subscribe(&gvr, s)
+                    }
+                })
+                .collect();
+            streams.push(events(i, Watch::new(subs)));
             sources.push(Source {
                 kind: info.map(|i| i.kind.clone()).unwrap_or_default(),
                 gvr,
@@ -155,7 +162,7 @@ impl Xray {
         }
     }
 
-    fn apply(&mut self, i: usize, ev: WatchEvent) -> bool {
+    fn apply(&mut self, i: usize, ev: SharedEvent) -> bool {
         let Some(src) = self.sources.get_mut(i) else {
             return false;
         };
@@ -165,10 +172,12 @@ impl Xray {
             Some((ns.map(str::to_owned), name))
         };
         match ev {
-            WatchEvent::Status(_) => return false,
-            WatchEvent::Init => src.objects.clear(),
-            WatchEvent::InitDone => src.synced = true,
-            WatchEvent::InitApply(mut o) | WatchEvent::Apply(mut o) => {
+            SharedEvent::Status(_) => return false,
+            SharedEvent::Init => src.objects.clear(),
+            SharedEvent::InitDone => src.synced = true,
+            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => {
+                // The graph edits `kind`, so it keeps its own copy.
+                let mut o = Arc::unwrap_or_clone(o);
                 let Some(k) = key(&o) else { return false };
                 // Watched objects may lack `kind` (or say
                 // `PartialObjectMetadata`); the graph matches owners by it.
@@ -177,7 +186,7 @@ impl Xray {
                 }
                 src.objects.insert(k, o);
             }
-            WatchEvent::Delete(o) => {
+            SharedEvent::Delete(o) => {
                 let Some(k) = key(&o) else { return false };
                 src.objects.remove(&k);
             }

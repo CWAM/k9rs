@@ -60,8 +60,9 @@ pub struct LiveArgs {
     pub containers_of: Option<(String, String)>,
     /// Watch subscription (several merged for a multi-namespace view).
     pub sub: Watch,
-    /// Metrics subscription (only when the descriptor uses metrics).
-    pub metrics: Option<MetricsSubscription>,
+    /// Metrics subscriptions, one per listed namespace (empty when the
+    /// descriptor uses none).
+    pub metrics: Vec<MetricsSubscription>,
     /// Nodes view only: a full pods watch used to fill the `PODS` column.
     /// A full watch (not metadata-only) is needed because `spec.nodeName` is
     /// not part of object metadata. It lives and dies with the nodes view.
@@ -383,7 +384,7 @@ pub async fn run(mut a: LiveArgs) {
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
     let mut cache: Option<RowCache> =
-        (a.metrics.is_some() && a.pods.is_none() && !r.containers).then(HashMap::new);
+        (!a.metrics.is_empty() && a.pods.is_none() && !r.containers).then(HashMap::new);
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -464,6 +465,7 @@ pub async fn run(mut a: LiveArgs) {
                             Ok(t) => {
                                 let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
                                 let rows: Vec<Arc<Row>> = t.rows.iter()
+                                    .filter(|row| a.filter == RowFilter::None || passes(&row.object))
                                     .filter_map(|row| desc.render_table_row(row, &rc))
                                     .map(|row| Arc::new(r.present(row)))
                                     .collect();
@@ -581,17 +583,25 @@ async fn marks_changed(m: &mut Option<watch::Receiver<Arc<pf::Marks>>>) -> Arc<p
     rx.borrow_and_update().clone()
 }
 
-async fn metrics_changed(m: &mut Option<MetricsSubscription>) -> Option<MetricsSet> {
-    match m {
-        Some(sub) => {
+/// Wait for any poll to answer, then merge what all of them last said.
+async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<MetricsSet> {
+    if subs.is_empty() {
+        return std::future::pending().await;
+    }
+    let waits = subs.iter_mut().map(|sub| {
+        Box::pin(async move {
             if sub.rx.changed().await.is_err() {
                 std::future::pending::<()>().await;
             }
-            let state = sub.rx.borrow_and_update().clone();
-            metrics_set(&state)
-        }
-        None => std::future::pending().await,
+        })
+    });
+    futures::future::select_all(waits).await;
+    let mut set = MetricsSet::new();
+    let mut any = false;
+    for sub in subs {
+        any |= fill_metrics(&mut set, &sub.rx.borrow_and_update());
     }
+    any.then_some(set)
 }
 
 #[cfg(test)]

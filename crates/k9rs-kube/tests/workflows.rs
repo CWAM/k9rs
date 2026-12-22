@@ -1,0 +1,116 @@
+//! Copy, debug and create against the fake API server.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use k9rs_core::Gvr;
+use k9rs_fakeapi::{FakeApi, Options};
+use k9rs_kube::ops::copy::{CopyError, PodTarget, download, upload};
+use k9rs_kube::ops::create::{KindTarget, apply_manifest};
+use k9rs_kube::ops::debug::{DebugProfile, DebugSpec, add_debug_container, wait_running};
+
+const POD: &str = "web-7d9f8b6c5-abcde";
+const FS: &str = "default/web-7d9f8b6c5-abcde/nginx";
+
+async fn start() -> (FakeApi, kube::Client) {
+    let (_, api) = FakeApi::start(Options::default()).await.expect("fake");
+    let config = kube::Config::new(api.url().parse().expect("url"));
+    let client = kube::Client::try_from(config).expect("client");
+    (api, client)
+}
+
+fn target() -> PodTarget {
+    PodTarget {
+        ns: "default".into(),
+        pod: POD.into(),
+        container: "nginx".into(),
+    }
+}
+
+#[tokio::test]
+async fn files_go_up_and_down() {
+    let (api, client) = start().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).expect("dirs");
+    std::fs::write(src.join("sub/big"), vec![9; 200_000]).expect("write");
+    let count = Arc::new(AtomicU64::new(0));
+    let sent = upload(&client, &target(), &src, "/tmp", count.clone())
+        .await
+        .expect("upload");
+    assert_eq!((sent.files, sent.bytes), (1, 200_000));
+    assert_eq!(count.load(Ordering::Relaxed), 200_000);
+    assert_eq!(
+        api.file(FS, "/tmp/src/sub/big").map(|f| f.len()),
+        Some(200_000)
+    );
+
+    let back = tmp.path().join("back");
+    let got = download(&client, &target(), "/tmp/src", &back, Arc::default())
+        .await
+        .expect("download");
+    assert_eq!(got.bytes, 200_000);
+    assert_eq!(
+        std::fs::read(back.join("sub/big")).expect("read"),
+        vec![9; 200_000]
+    );
+
+    let missing = download(&client, &target(), "/nope", &back, Arc::default()).await;
+    assert!(matches!(missing, Err(CopyError::Remote(m)) if m.contains("No such file")));
+    api.remove_tar(FS);
+    let none = download(&client, &target(), "/tmp/src", &back, Arc::default()).await;
+    assert!(matches!(none, Err(CopyError::NoTar(_))), "{none:?}");
+    let none = upload(&client, &target(), &src, "/tmp/x", Arc::default()).await;
+    assert!(matches!(none, Err(CopyError::NoTar(_))), "{none:?}");
+}
+
+#[tokio::test]
+async fn a_debug_container_is_added_and_runs() {
+    let (api, client) = start().await;
+    let spec = DebugSpec {
+        image: "busybox:1.37".into(),
+        target: Some("nginx".into()),
+        profile: DebugProfile::Netadmin,
+    };
+    let name = add_debug_container(&client, "default", POD, &spec)
+        .await
+        .expect("add");
+    wait_running(&client, "default", POD, &name, Duration::from_secs(5))
+        .await
+        .expect("running");
+    let (_, pods) = api.store().list("", "pods", Some("default"));
+    let pod = pods
+        .iter()
+        .find(|p| p["metadata"]["name"] == POD)
+        .expect("pod");
+    let added = &pod["spec"]["ephemeralContainers"][0];
+    assert_eq!(added["name"], name.as_str());
+    assert_eq!(
+        added["securityContext"]["capabilities"]["add"][0],
+        "NET_ADMIN"
+    );
+}
+
+#[tokio::test]
+async fn a_multi_document_manifest_is_applied() {
+    let (api, client) = start().await;
+    let text = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: one\n---\n\
+                apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: two\n";
+    let resolve = |_: &str, _: &str| {
+        Some(KindTarget {
+            gvr: Gvr::core("v1", "configmaps"),
+            namespaced: true,
+        })
+    };
+    let done = apply_manifest(&client, text, "default", resolve)
+        .await
+        .expect("apply");
+    assert_eq!(done.len(), 2);
+    let (_, maps) = api.store().list("", "configmaps", Some("default"));
+    for name in ["one", "two"] {
+        assert!(maps.iter().any(|m| m["metadata"]["name"] == name), "{name}");
+    }
+    let none = apply_manifest(&client, text, "default", |_, _| None).await;
+    assert!(none.is_err());
+}

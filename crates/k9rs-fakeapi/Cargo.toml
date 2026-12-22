@@ -31,6 +31,7 @@ k9rs-core.workspace = true
 k9rs-filter.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
+tar.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
 
 [dev-dependencies]

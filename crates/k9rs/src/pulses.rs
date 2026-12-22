@@ -5,13 +5,14 @@
 //! recorded once the watches have synced and then every metrics interval.
 //! `h` `l` / arrows / `Tab` pick a tile and `Enter` opens its list.
 
+use crate::multi::Watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use k9rs_core::{Action, KeyCode, WatchEvent};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription, fetch};
+use k9rs_core::{Action, KeyCode};
+use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, fetch};
 use k9rs_resources::MetricsSample;
 use k9rs_tui::charts::{PulseSample, PulseView};
 use k9rs_tui::{Component, KeyHint, Theme};
@@ -52,7 +53,7 @@ impl<T> Default for Mirror<T> {
 impl<T> Mirror<T> {
     /// Absorb one event, keeping `reduce(object)`. Returns `true` when the
     /// visible set changed.
-    pub fn apply(&mut self, event: WatchEvent, reduce: impl Fn(Value) -> T) -> bool {
+    pub fn apply(&mut self, event: SharedEvent, reduce: impl Fn(&Value) -> T) -> bool {
         let key = |o: &Value| {
             let at = |p: &str| o.pointer(p).and_then(Value::as_str).unwrap_or_default();
             (
@@ -61,25 +62,25 @@ impl<T> Mirror<T> {
             )
         };
         match event {
-            WatchEvent::Init => {
+            SharedEvent::Init => {
                 self.listing.clear();
                 false
             }
-            WatchEvent::InitApply(o) => {
-                self.listing.insert(key(&o), reduce(o));
+            SharedEvent::InitApply(o) => {
+                self.listing.insert(key(&o), reduce(&o));
                 false
             }
-            WatchEvent::InitDone => {
+            SharedEvent::InitDone => {
                 self.items = std::mem::take(&mut self.listing);
                 self.synced = true;
                 true
             }
-            WatchEvent::Apply(o) => {
-                self.items.insert(key(&o), reduce(o));
+            SharedEvent::Apply(o) => {
+                self.items.insert(key(&o), reduce(&o));
                 true
             }
-            WatchEvent::Delete(o) => self.items.remove(&key(&o)).is_some(),
-            WatchEvent::Status(_) => false,
+            SharedEvent::Delete(o) => self.items.remove(&key(&o)).is_some(),
+            SharedEvent::Status(_) => false,
         }
     }
 
@@ -143,18 +144,18 @@ pub struct PulseData {
 
 impl PulseData {
     /// Feed one pod event.
-    pub fn pod(&mut self, e: WatchEvent) {
-        self.pods.apply(e, |o| phase(&o));
+    pub fn pod(&mut self, e: SharedEvent) {
+        self.pods.apply(e, phase);
     }
 
     /// Feed one deployment event.
-    pub fn deployment(&mut self, e: WatchEvent) {
-        self.deployments.apply(e, |o| deployment_ready(&o));
+    pub fn deployment(&mut self, e: SharedEvent) {
+        self.deployments.apply(e, deployment_ready);
     }
 
     /// Feed one `Event` event.
-    pub fn event(&mut self, e: WatchEvent) {
-        self.events.apply(e, |o| warning_time(&o));
+    pub fn event(&mut self, e: SharedEvent) {
+        self.events.apply(e, warning_time);
     }
 
     /// Feed a metrics poll.
@@ -260,11 +261,11 @@ impl Component for SharedPulses {
 /// What the feeding task needs. Dropping the task drops the subscriptions.
 pub struct PulseArgs {
     /// Pods watch.
-    pub pods: SharedSubscription,
+    pub pods: Watch,
     /// Deployments watch.
-    pub deployments: SharedSubscription,
+    pub deployments: Watch,
     /// Events watch.
-    pub events: SharedSubscription,
+    pub events: Watch,
     /// Node metrics.
     pub metrics: MetricsSubscription,
     /// Sampling interval.
@@ -286,9 +287,9 @@ pub async fn run(mut a: PulseArgs) {
     let mut metrics_open = true;
     loop {
         tokio::select! {
-            Some(e) = a.pods.rx.recv() => data.pod(e),
-            Some(e) = a.deployments.rx.recv() => data.deployment(e),
-            Some(e) = a.events.rx.recv() => data.event(e),
+            Some(e) = a.pods.recv() => data.pod(e),
+            Some(e) = a.deployments.recv() => data.deployment(e),
+            Some(e) = a.events.recv() => data.event(e),
             changed = a.metrics.rx.changed(), if metrics_open => {
                 if changed.is_err() {
                     metrics_open = false;
@@ -335,7 +336,7 @@ mod tests {
             if let (Some(o), Some(e)) = (o.as_object_mut(), extra.as_object()) {
                 o.extend(e.clone());
             }
-            WatchEvent::InitApply(o)
+            SharedEvent::InitApply(Arc::new(o))
         };
         for (n, p) in [("a", "Running"), ("b", "Pending"), ("c", "Failed")] {
             d.pod(obj(n, json!({"status": {"phase": p}})));
@@ -354,15 +355,15 @@ mod tests {
         }
         assert!(!d.synced());
         assert_eq!(d.sample(now).pods_running, 0, "not listed completely yet");
-        d.pod(WatchEvent::InitDone);
-        d.deployment(WatchEvent::InitDone);
-        d.event(WatchEvent::InitDone);
+        d.pod(SharedEvent::InitDone);
+        d.deployment(SharedEvent::InitDone);
+        d.event(SharedEvent::InitDone);
         assert!(d.synced());
         let s = d.sample(now);
         assert_eq!((s.pods_running, s.pods_pending, s.pods_failed), (1, 1, 1));
         assert_eq!((s.deployments_ready, s.deployments_total), (1, 2));
         assert_eq!(s.warning_events, 1);
-        d.pod(WatchEvent::Delete(
+        d.pod(SharedEvent::Delete(
             json!({"metadata": {"name": "a", "namespace": "ns"}}),
         ));
         assert_eq!(d.sample(now).pods_running, 0);

@@ -84,14 +84,13 @@ impl AppController {
             self.err("not connected; use :ctx to pick a context");
             return;
         };
-        // TODO(phase-3): pulses of several namespaces show all of them.
-        let scope = self.scope_for(&Gvr::pods(), ns).covering();
+        let scope = self.scope_for(&Gvr::pods(), ns);
         let mgr = live.session.reflectors();
         let view = SharedPulses::new(self.cfg.theme.clone());
         let args = PulseArgs {
-            pods: mgr.subscribe(&Gvr::pods(), &scope),
-            deployments: mgr.subscribe(&Gvr::deployments(), &scope),
-            events: mgr.subscribe(&Gvr::core("v1", "events"), &scope),
+            pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
+            deployments: super::nav::watch(mgr, &Gvr::deployments(), &scope, false),
+            events: super::nav::watch(mgr, &Gvr::core("v1", "events"), &scope, false),
             metrics: live.metrics.subscribe(MetricsTarget::Nodes),
             interval: self.cfg.metrics_interval,
             view: view.clone(),

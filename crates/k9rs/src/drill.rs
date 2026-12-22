@@ -16,6 +16,13 @@ pub enum RowFilter {
     Node(String),
     /// Objects owned (`ownerReferences`) by this name.
     Owner(String),
+    /// A custom jump's label and field selectors (either may be empty).
+    Selectors {
+        /// Label selector.
+        labels: String,
+        /// Field selector.
+        fields: String,
+    },
 }
 
 /// Where Enter leads.
@@ -113,6 +120,10 @@ pub fn row_matches(filter: &RowFilter, obj: &Value) -> bool {
         RowFilter::Labels(sel) => k9rs_filter::LabelSelector::parse(sel)
             .is_ok_and(|s| s.matches(&k9rs_filter::labels_of(obj))),
         RowFilter::Node(n) => str_at(obj, "/spec/nodeName") == Some(n),
+        RowFilter::Selectors { labels, fields } => {
+            (labels.is_empty() || row_matches(&RowFilter::Labels(labels.clone()), obj))
+                && crate::jumps::fields_match(fields, obj)
+        }
         RowFilter::Owner(n) => obj
             .pointer("/metadata/ownerReferences")
             .and_then(Value::as_array)

@@ -38,7 +38,7 @@ pub struct Cli {
     /// Hide the logo.
     #[arg(long)]
     pub logoless: bool,
-    /// Refresh rate in seconds.
+    /// Seconds between metrics-server polls (k9rs watches everything else).
     #[arg(short, long)]
     pub refresh: Option<f32>,
     /// Do not offer the first-run import of k9s configuration.
@@ -50,6 +50,13 @@ pub struct Cli {
     /// Subcommand.
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
+}
+
+/// The clap command tree of `k9rs`, for generating shell completions and man pages
+/// (see `cargo xtask completions` and `cargo xtask man`).
+#[must_use]
+pub fn command() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
 }
 
 /// Subcommands.
@@ -76,7 +83,8 @@ pub struct ImportArgs {
     /// Import everything importable without asking.
     #[arg(long, short = 'y')]
     pub yes: bool,
-    /// Re-import over existing files.
+    /// Show what changed since the last import and apply it after a
+    /// confirmation (`--yes` skips the question).
     #[arg(long)]
     pub update: bool,
 }
@@ -108,6 +116,11 @@ mod tests {
         assert_eq!(c.command.as_deref(), Some("deploy"));
         assert!(c.readonly && c.no_import);
         assert_eq!(c.kubeconfig, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn command_tree_is_valid() {
+        command().debug_assert();
     }
 
     #[test]

@@ -74,11 +74,26 @@ impl ResourceCmd {
     }
 }
 
+/// The argument of `:readonly`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyArg {
+    /// No argument: the other mode.
+    Toggle,
+    /// `on`.
+    On,
+    /// `off`.
+    Off,
+}
+
 /// A parsed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// `:q`, `:quit`, `:q!`.
     Quit,
+    /// `:warnings`: problems in the configuration files.
+    Warnings,
+    /// `:readonly [on|off]`, `:ro`.
+    ReadOnly(ReadOnlyArg),
     /// `:help`.
     Help,
     /// `:aliases`.
@@ -108,6 +123,13 @@ pub enum Command {
     },
     /// `:diff kind/name side [side]`.
     Diff(DiffCmd),
+    /// `:create`, `:apply` or `:cp`, with the rest of the line as typed.
+    Workflow {
+        /// `create`, `apply` or `cp`.
+        verb: &'static str,
+        /// Arguments (may contain paths, so no `/filter` is split off).
+        args: String,
+    },
     /// A known command with bad arguments: the usage to show.
     Invalid(String),
     /// Anything else: a resource list.
@@ -181,6 +203,13 @@ pub fn parse(input: &str) -> Option<Command> {
     if input.is_empty() {
         return None;
     }
+    let (first, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    if let Some(verb) = ["create", "apply", "cp"].into_iter().find(|v| *v == first) {
+        return Some(Command::Workflow {
+            verb,
+            args: args.trim().to_owned(),
+        });
+    }
     // The filter swallows the rest of the line, so cut it off first.
     let (head, filter) = match input
         .find(" /")
@@ -198,6 +227,15 @@ pub fn parse(input: &str) -> Option<Command> {
     let ns_arg = NsArg::parse;
     match first {
         "diff" => return Some(parse_diff(&rest)),
+        "warnings" => return Some(Command::Warnings),
+        "readonly" | "ro" => {
+            return Some(match rest.first().copied() {
+                None => Command::ReadOnly(ReadOnlyArg::Toggle),
+                Some("on") => Command::ReadOnly(ReadOnlyArg::On),
+                Some("off") => Command::ReadOnly(ReadOnlyArg::Off),
+                Some(_) => Command::Invalid("usage: :readonly [on|off]".to_owned()),
+            });
+        }
         "xray" => {
             return Some(match rest.first() {
                 Some(kind) => Command::Xray {
@@ -294,6 +332,24 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Some(Command::Invalid(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn workflow_commands_keep_paths() {
+        assert_eq!(
+            parse(":cp web:/etc/hosts /tmp/hosts"),
+            Some(Command::Workflow {
+                verb: "cp",
+                args: "web:/etc/hosts /tmp/hosts".into(),
+            })
+        );
+        assert_eq!(
+            parse("create"),
+            Some(Command::Workflow {
+                verb: "create",
+                args: String::new(),
+            })
+        );
     }
 
     #[test]

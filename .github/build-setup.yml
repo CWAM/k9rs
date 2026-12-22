@@ -1,0 +1,6 @@
+# Steps run before the cargo-dist build in every release build job (see
+# `github-build-setup` in the root Cargo.toml). The musl targets need musl-tools
+# for the C code in `ring` and `aws-lc-sys`; other platforms do not need it.
+- name: install musl tools
+  if: runner.os == 'Linux'
+  run: sudo apt-get update && sudo apt-get install -y musl-tools

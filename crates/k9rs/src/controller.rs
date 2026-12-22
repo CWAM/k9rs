@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use k9rs_config::k9s::Jump;
 use k9rs_config::k9s::settings::Logger;
-use k9rs_config::state::StateFile;
 use k9rs_core::{
     Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Row,
     Scope,
@@ -26,20 +26,26 @@ use tokio::sync::watch;
 use crate::actions::{ActionService, Runtime, ViewCtx};
 use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
+use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
+use crate::hotkeys::Hotkeys;
+use crate::kubeconfig_watch::KubeconfigWatcher;
 use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi::Namespaces;
+use crate::nsstate;
 use crate::palette::Recent;
 use crate::pf::{self, PfSession};
 use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
-use crate::theme_setup::{self, ThemeSource};
+use crate::theme_setup::ThemeSource;
 
+mod configured;
 mod extras;
+mod gaps;
 mod panels;
 use extras::Extra;
 mod nav;
@@ -62,8 +68,14 @@ pub struct ControllerConfig {
     pub namespace: Option<NsArg>,
     /// View to open first (`-c`, `default_view`), default `pods`.
     pub initial_command: String,
-    /// Mutation guard.
+    /// Mutation guard (`--readonly` or the global `readOnly`).
     pub state: AppState,
+    /// `--readonly`: applies whatever the context says.
+    pub cli_read_only: bool,
+    /// Let `:readonly off` override a context's `readOnly: true`.
+    pub allow_read_only_override: bool,
+    /// Problems in the configuration files (`:warnings`).
+    pub problems: Vec<Problem>,
     /// `state.yaml` location (namespace persistence); `None` disables.
     pub state_path: Option<PathBuf>,
     /// Discovery cache directory; `None` disables the on-disk cache.
@@ -92,6 +104,12 @@ pub struct ControllerConfig {
     pub views: BTreeMap<String, Vec<String>>,
     /// Filter applied when a kind is opened (`k9rs.default_filters`).
     pub default_filters: BTreeMap<String, String>,
+    /// `hotkeys.yaml`, for the help view.
+    pub hotkeys: Arc<Hotkeys>,
+    /// `jumps.yaml`, by source `group/version/resource`.
+    pub jumps: BTreeMap<String, Jump>,
+    /// `k9rs.sync_kubectl_context`.
+    pub sync_kubectl_context: bool,
 }
 
 impl ControllerConfig {
@@ -103,6 +121,9 @@ impl ControllerConfig {
             namespace: None,
             initial_command: "pods".into(),
             state: AppState::default(),
+            cli_read_only: false,
+            allow_read_only_override: false,
+            problems: Vec::new(),
             state_path: None,
             cache_dir: None,
             aliases: BTreeMap::new(),
@@ -117,6 +138,9 @@ impl ControllerConfig {
             themes: None,
             views: BTreeMap::new(),
             default_filters: BTreeMap::new(),
+            hotkeys: Arc::default(),
+            jumps: BTreeMap::new(),
+            sync_kubectl_context: false,
         }
     }
 }
@@ -130,6 +154,10 @@ struct Live {
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
     forwards: PfSession,
+    /// Namespace names as last listed, for the palette.
+    namespaces: nav::NamespaceCache,
+    /// Requests that got no credentials.
+    auth: Option<watch::Receiver<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +170,8 @@ enum Special {
     Help,
     History,
     Mixed,
+    /// The events of one object.
+    Events,
 }
 
 enum ViewKind {
@@ -246,6 +276,18 @@ pub struct AppController {
     pub state: AppState,
     /// Runs actions and plugins.
     svc: ActionService,
+    /// Configuration problems, including ones found after startup.
+    problems: Vec<Problem>,
+    /// `readOnly` of the connected context.
+    context_read_only: Option<bool>,
+    /// Token of the open "turn read-only off?" dialog.
+    read_only_confirm: Option<u64>,
+    /// The next table shows less than asked for, because of RBAC.
+    limited: bool,
+    /// Watches the kubeconfig files.
+    kubeconfig_watcher: Option<KubeconfigWatcher>,
+    /// When credentials were last re-requested.
+    last_reauth: Option<std::time::Instant>,
     /// Which objects have a port-forward; outlives sessions.
     marks: watch::Sender<Arc<pf::Marks>>,
 }
@@ -270,7 +312,10 @@ impl AppController {
             Some(NsArg::Many(v)) => v.clone(),
             _ => Vec::new(),
         };
-        let state = cfg.state;
+        let state = AppState {
+            read_only: cfg.state.read_only || cfg.cli_read_only,
+        };
+        let problems = cfg.problems.clone();
         let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
         Self {
             cfg,
@@ -292,6 +337,12 @@ impl AppController {
             pipe: panels::PipeState::default(),
             state,
             svc,
+            problems,
+            context_read_only: None,
+            read_only_confirm: None,
+            limited: false,
+            kubeconfig_watcher: None,
+            last_reauth: None,
             marks: watch::Sender::new(Arc::default()),
         }
     }
@@ -317,13 +368,26 @@ impl AppController {
     /// Process messages until the channel closes.
     pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
         loop {
+            let (watcher, auth) = match self.live.as_mut() {
+                Some(l) => (l.watcher.as_mut(), l.auth.as_mut()),
+                None => (None, None),
+            };
             let changed = async {
-                match self.live.as_mut().and_then(|l| l.watcher.as_mut()) {
+                match watcher {
                     Some(w) => w.rx.recv().await,
                     None => std::future::pending().await,
                 }
             };
+            let auth_failed = async {
+                if let Some(rx) = auth
+                    && rx.changed().await.is_ok()
+                {
+                    return;
+                }
+                std::future::pending::<()>().await;
+            };
             tokio::select! {
+                () = auth_failed => self.reauthenticate().await,
                 m = rx.recv() => match m {
                     Some(m) => self.handle(m).await,
                     None => break,
@@ -346,11 +410,20 @@ impl AppController {
     /// Handle one message.
     pub async fn handle(&mut self, msg: CtlMsg) {
         match msg {
-            CtlMsg::Start => self.start().await,
+            CtlMsg::Start => {
+                // First, so that connection errors are not overwritten.
+                self.flash_problems();
+                self.start().await;
+            }
+            CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
             CtlMsg::Command(c) => {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
                 self.command(&c).await;
             }
+            CtlMsg::Hotkey {
+                command,
+                keep_history,
+            } => self.run_hotkey(&command, keep_history).await,
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
             CtlMsg::Depth(n) => {
                 self.views.truncate(n.max(1));
@@ -389,6 +462,10 @@ impl AppController {
                     self.palette_answer(p, value).await;
                 } else if let Some(pick) = self.pick.take_if(|p| p.token == token) {
                     self.picked(pick, value).await;
+                } else if self.read_only_confirm.take_if(|t| *t == token).is_some() {
+                    if value == Some(DialogValue::Confirmed) {
+                        self.set_read_only(false);
+                    }
                 } else if self.pipe.owns(token) {
                     self.pipe_answered(value);
                 } else {
@@ -438,7 +515,7 @@ impl AppController {
     async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
         self.act(Action::ConnState(ConnState::Connecting));
         let session =
-            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.cfg.connect)
+            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.connect_options())
                 .await
                 .map_err(|e| e.to_string())?;
         self.attach(session, true).await
@@ -497,13 +574,23 @@ impl AppController {
         if self.cfg.exec.restore_port_forwards {
             self.restore_forwards(forwards.forwards());
         }
-        let configured = self
-            .cfg
-            .config_dir
-            .as_deref()
-            .and_then(|d| theme_setup::context_config(d, &key, &context))
-            .map(|c| c.namespace)
-            .unwrap_or_default();
+        let loaded =
+            self.cfg.config_dir.as_deref().map(|d| {
+                k9rs_config::load_context_config(d, &key, &context).map_err(|e| e.summary())
+            });
+        let (context_config, context_read_only) = match loaded {
+            Some(Ok(c)) => {
+                let read_only = c.as_ref().and_then(|c| c.read_only);
+                (c, read_only)
+            }
+            // Do not guess that an unreadable file allows changes.
+            Some(Err(e)) => {
+                self.err(format!("context config, staying read-only: {e}"));
+                (None, Some(true))
+            }
+            None => (None, None),
+        };
+        let configured = context_config.map(|c| c.namespace).unwrap_or_default();
         self.favorites = Favorites::open(
             self.cfg.state_path.as_deref(),
             self.state_key(&key, &context),
@@ -513,7 +600,9 @@ impl AppController {
         if let Scope::Namespace(n) = &self.namespace {
             self.favorites.visit(n);
         }
+        let auth = session.auth_failures();
         self.live = Some(Live {
+            auth,
             forwards,
             session,
             discovery: Arc::new(discovery),
@@ -522,10 +611,14 @@ impl AppController {
             context,
             cluster: key,
             watcher,
+            namespaces: nav::NamespaceCache::default(),
         });
+        self.apply_context_read_only(context_read_only);
+        self.refresh_namespaces();
         self.send_completions();
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
+        self.report_partial_discovery();
         Ok(())
     }
 
@@ -575,24 +668,14 @@ impl AppController {
 
     fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Namespaces> {
         let path = self.cfg.state_path.as_ref()?;
-        let st = StateFile::load(path).ok()?;
-        let ns = &st
-            .contexts
-            .get(&self.state_key(cluster, context))?
-            .namespace;
-        (!ns.is_empty()).then(|| NsArg::parse(ns).into())
+        nsstate::load(path, cluster, context).map(|ns| NsArg::parse(&ns).into())
     }
 
     fn persist_namespace(&self) {
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
             return;
         };
-        let ns = self.ns_label();
-        let key = self.state_key(&live.cluster, &live.context);
-        let saved = StateFile::update(path, |st| {
-            st.contexts.entry(key).or_default().namespace = ns;
-        });
-        if let Err(e) = saved {
+        if let Err(e) = nsstate::save(path, &live.cluster, &live.context, self.ns_label()) {
             tracing::warn!(error = %e, "cannot persist namespace");
         }
     }
@@ -614,6 +697,7 @@ impl AppController {
                 namespace: self.ns_label(),
                 rbac: Rbac::Unknown,
                 favorites: self.favorites.keys(),
+                read_only: self.state.read_only,
             },
             None => HeaderInfo::default(),
         }
@@ -625,20 +709,22 @@ impl AppController {
         self.ui(UiCmd::Header(h));
     }
 
-    /// Check `list` on the top table's resource in the background and update the badge.
-    fn check_rbac(&self, gvr: &Gvr, scope: &Scope) {
+    /// Check `list` on the top table's resource in the background and update the
+    /// badge. Several namespaces are asked about one by one.
+    fn check_rbac(&self, gvr: &Gvr, listed: &Namespaces) {
         let Some(l) = &self.live else { return };
         let access = l.access.clone();
-        let (gvr, ns) = (
-            gvr.clone(),
-            match scope {
-                Scope::Namespace(n) => Some(n.clone()),
-                _ => None,
-            },
-        );
+        let (gvr, scopes) = (gvr.clone(), listed.scopes());
         let (ui, actions) = (self.ui.clone(), self.actions.clone());
         tokio::spawn(async move {
-            let ok = access.can_i("list", &gvr, ns.as_deref()).await;
+            let mut ok = true;
+            for scope in &scopes {
+                let ns = match scope {
+                    Scope::Namespace(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                ok &= access.can_i("list", &gvr, ns).await;
+            }
             let _ = ui.send(UiCmd::Rbac(if ok { Rbac::Allowed } else { Rbac::Denied }));
             let _ = actions.send(Action::Render);
         });
@@ -656,7 +742,7 @@ impl AppController {
             .chain(
                 [
                     "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "history", "pulses", "capacity",
+                    "history", "pulses", "capacity", "warnings", "readonly",
                 ]
                 .map(str::to_owned),
             )
@@ -682,6 +768,8 @@ impl AppController {
         let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),
+            Command::Warnings => self.push_warnings(),
+            Command::ReadOnly(arg) => self.read_only_command(arg),
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
@@ -702,12 +790,38 @@ impl AppController {
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
             Command::Diff(d) => self.open_diff(d).await,
             Command::History => self.push_history(),
+            Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),
         }
         if again && self.views.len() > depth {
             let scope = self.active();
             self.record(Target::Command(line.to_owned()), scope);
         }
+    }
+
+    /// `:create`, `:apply`, `:cp`.
+    fn workflow(&mut self, verb: &str, args: &str) {
+        let Some(live) = &self.live else {
+            return self.err("not connected");
+        };
+        let namespace = match self.active() {
+            Namespaces::One(Scope::Namespace(n)) => n,
+            _ => live.session.default_namespace().to_owned(),
+        };
+        let current = self
+            .view_ctx()
+            .filter(|c| c.plain && c.descriptor.is_some())
+            .map(|c| c.gvr);
+        let env = crate::create::CmdEnv {
+            client: live.session.client().clone(),
+            discovery: live.discovery.clone(),
+            access: live.access.clone(),
+            read_only: self.state.read_only,
+            namespace,
+            current,
+        };
+        let (io, rt) = self.svc.flow();
+        crate::create::command(env, rt, io, verb, args);
     }
 
     async fn resource_command(&mut self, r: ResourceCmd) {
@@ -764,6 +878,7 @@ impl AppController {
             return;
         };
         let scope = self.scope_for(&gvr, ns);
+        let scope = self.restrict(&gvr, scope).await;
         self.open_table(
             gvr,
             scope,
@@ -832,14 +947,20 @@ impl AppController {
         let store = Arc::new(Mutex::new(Store::new()));
         let mgr = live.session.reflectors();
         let sub = nav::watch(mgr, &data_gvr, &listed, desc.is_none());
-        let metrics = desc.as_ref().filter(|d| d.uses_metrics()).map(|_| {
-            let target = match (data_gvr.resource.as_str(), &scope) {
+        let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
+        let metrics = listed
+            .scopes()
+            .iter()
+            // Nodes are cluster-wide; pods are asked for namespace by namespace,
+            // which is all a namespaced user may do.
+            .map(|s| match (data_gvr.resource.as_str(), s) {
                 ("nodes", _) => MetricsTarget::Nodes,
                 (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
                 _ => MetricsTarget::Pods(None),
-            };
-            live.metrics.subscribe(target)
-        });
+            })
+            .filter(|_| uses_metrics)
+            .map(|target| live.metrics.subscribe(target))
+            .collect();
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {
@@ -847,6 +968,11 @@ impl AppController {
             }
             (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
             _ => kind_label(&gvr),
+        };
+        let title = if std::mem::take(&mut self.limited) {
+            format!("{title} {}", crate::degraded::TITLE_MARK)
+        } else {
+            title
         };
         let fallback = desc.is_none();
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
@@ -899,7 +1025,7 @@ impl AppController {
             self.act(Action::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
-        self.check_rbac(&data_gvr, &scope);
+        self.check_rbac(&data_gvr, &listed);
         if let Some(ctx) = self.view_ctx() {
             let keys = self.svc.override_keys(&ctx);
             if !keys.is_empty() {
@@ -1092,9 +1218,23 @@ impl AppController {
             ("shift-h", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
+            ("shift-e", "events of the selected object"),
+            (":readonly [on|off]", "switch read-only mode"),
+            (":warnings", "problems in the config files"),
             ("s / a", "shell (node shell on nodes) / attach"),
             ("shift-f", "port-forward"),
             (":pf", "list port-forwards (ctrl-d stops one)"),
+            ("shift-d (pods)", "add a debug container and attach"),
+            ("t (pods)", "copy files to or from a container"),
+            (
+                ":cp [ns/]pod[:c]:/path local",
+                "copy files (or the reverse)",
+            ),
+            (
+                "ctrl-n / :create [kind]",
+                "create from a template in $EDITOR",
+            ),
+            (":apply <file>", "server-side apply a manifest"),
             ("Enter", "drill down"),
             (":helm [ns]", "helm releases (Enter: history; v/m/n)"),
             (":xray <kind> [ns] / shift-x", "relationship tree"),
@@ -1122,7 +1262,15 @@ impl AppController {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), vec![k.to_owned(), v.to_owned()]))
-        .collect();
+        .chain(self.cfg.hotkeys.iter().map(|h| {
+            let what = if h.description.is_empty() {
+                format!(":{}", h.command)
+            } else {
+                format!("{} (:{})", h.description, h.command)
+            };
+            (h.name.clone(), vec![h.short_cut.clone(), what])
+        }))
+        .collect::<Vec<_>>();
         let cols = ["KEY", "ACTION"].map(ColumnSpec::text).to_vec();
         self.push_static("help", Special::Help, cols, rows);
     }
@@ -1167,10 +1315,13 @@ impl AppController {
             ..HeaderInfo::default()
         }));
         match self.connect(Some(name)).await {
-            Ok(()) => match then {
-                Some(r) => self.open_resource_cmd(r).await,
-                None => Box::pin(self.open_initial()).await,
-            },
+            Ok(()) => {
+                match then {
+                    Some(r) => self.open_resource_cmd(r).await,
+                    None => Box::pin(self.open_initial()).await,
+                }
+                self.sync_kubectl_context(name);
+            }
             Err(e) => self.connect_failed(Some(name), &e),
         }
     }
@@ -1256,7 +1407,7 @@ impl AppController {
                 self.views.pop();
                 self.ui(UiCmd::PopView);
             }
-            let scope = self.namespace.clone();
+            let scope = self.active();
             self.open_helm_table(
                 crate::helm_view::Page::Releases,
                 scope,
@@ -1280,6 +1431,7 @@ impl AppController {
         let filter = self.row_filter(&top.view_gvr);
         self.replace_top();
         let scope = self.active();
+        let scope = self.restrict(&gvr, scope).await;
         self.open_table(gvr, scope, filter, None, None);
     }
 
@@ -1337,7 +1489,7 @@ impl AppController {
                 }
                 return;
             }
-            Special::Mixed | Special::None => {}
+            Special::Events | Special::Mixed | Special::None => {}
         }
         let (ns, name) = match key.split_once('/') {
             Some((ns, n)) => (Some(ns.to_owned()), n.to_owned()),
@@ -1434,7 +1586,11 @@ impl AppController {
                     self.open_logs(&gvr, &obj, container, previous).await;
                 }
             }
-            Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
+            Intent::Drill => match self.cfg.jumps.get(&gvr.to_string()).cloned() {
+                Some(rule) if !in_containers => self.jump(&rule, &obj).await,
+                _ => self.do_drill(&gvr, &obj, ns).await,
+            },
+            Intent::Events => self.open_events(&gvr, &obj),
             // Copying needs only the clipboard; the root does it.
             Intent::Copy => {}
         }

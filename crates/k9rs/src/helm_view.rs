@@ -7,17 +7,18 @@
 // TODO(phase-3): the ConfigMap storage driver, and a server-side `owner=helm`
 // selector once `ReflectorManager` accepts one.
 
+use crate::multi::Watch;
+use k9rs_kube::SharedEvent;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use k9rs_core::{Action, Delta, Gvr, Row, WatchEvent};
+use k9rs_core::{Action, Delta, Gvr, Row};
 use k9rs_helm::rows;
 use k9rs_helm::{
     DecodeCache, HelmAction, Release, ReleaseId, ReleaseIndex, ReleaseMeta, helm_cli_argv,
 };
-use k9rs_kube::SharedSubscription;
 use k9rs_tui::{ConfirmDialog, KeyHint, TypeNameDialog};
 use kube::Client;
 use tokio::sync::mpsc::UnboundedSender;
@@ -135,7 +136,7 @@ pub struct TableArgs {
     /// Which table.
     pub page: Page,
     /// Metadata watch on secrets.
-    pub sub: SharedSubscription,
+    pub sub: Watch,
     /// Shared index and cache.
     pub data: SharedHelm,
     /// API client.
@@ -162,15 +163,15 @@ pub async fn run_table(mut a: TableArgs) {
     let mut tick = tokio::time::interval(FLUSH);
     loop {
         tokio::select! {
-            ev = a.sub.rx.recv() => {
+            ev = a.sub.recv() => {
                 let Some(ev) = ev else { break };
                 match ev {
-                    WatchEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
-                    WatchEvent::Init => a.data.lock().index = ReleaseIndex::new(),
-                    WatchEvent::InitApply(o) => { a.data.lock().index.apply(&o); }
-                    WatchEvent::InitDone => { synced = true; dirty = true; }
-                    WatchEvent::Apply(o) => dirty |= a.data.lock().index.apply(&o),
-                    WatchEvent::Delete(o) => dirty |= a.data.lock().index.remove(&o),
+                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
+                    SharedEvent::Init => a.data.lock().index = ReleaseIndex::new(),
+                    SharedEvent::InitApply(o) => { a.data.lock().index.apply(&o); }
+                    SharedEvent::InitDone => { synced = true; dirty = true; }
+                    SharedEvent::Apply(o) => dirty |= a.data.lock().index.apply(&o),
+                    SharedEvent::Delete(o) => dirty |= a.data.lock().index.remove(&o),
                 }
             }
             _ = tick.tick() => {

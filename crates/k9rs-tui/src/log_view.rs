@@ -83,6 +83,11 @@ pub enum LogStatus {
     Connecting,
     /// Receiving.
     Live,
+    /// Nothing to read yet; the message says why.
+    Waiting {
+        /// Human-readable reason.
+        reason: String,
+    },
     /// Lost; retrying.
     Reconnecting {
         /// Consecutive failed attempts.
@@ -93,6 +98,35 @@ pub enum LogStatus {
         /// Human-readable reason.
         reason: String,
     },
+}
+
+/// A log search is plain text: `app=web` means those characters, not the
+/// label selector it would be in a table filter.
+fn text_spec(q: &str) -> FilterSpec {
+    let spec = FilterSpec::compile(q);
+    if spec.label_selector().is_none() && !q.starts_with("-l") {
+        return spec;
+    }
+    let (bang, rest) = q.strip_prefix('!').map_or(("", q), |r| ("!", r));
+    // The group keeps regex meaning while hiding the selector shape.
+    let grouped = FilterSpec::compile(&format!("{bang}(?:{rest})"));
+    if grouped.matches(rest) == bang.is_empty() {
+        grouped
+    } else {
+        // Not a usable regex: match the characters themselves.
+        FilterSpec::compile(&format!("{bang}(?:{})", escape_regex(rest)))
+    }
+}
+
+fn escape_regex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if "\\.+*?()|[]{}^$#&-~".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Settings of a [`LogView`].
@@ -188,6 +222,8 @@ pub struct LogView {
     spec: FilterSpec,
     /// The query's field clauses, if it has any (JSON mode only applies them).
     field_query: Option<JsonQuery>,
+    /// Some line was a JSON record, so field clauses can mean something.
+    json_seen: bool,
     level_filter: LevelFilter,
     /// Muted sources, by name. Their lines are hidden.
     muted: BTreeSet<String>,
@@ -222,6 +258,7 @@ impl LogView {
             query: String::new(),
             spec: FilterSpec::default(),
             field_query: None,
+            json_seen: false,
             level_filter: LevelFilter::default(),
             muted: BTreeSet::new(),
             sources_open: None,
@@ -249,6 +286,11 @@ impl LogView {
         self
     }
 
+    /// [`Self::with_keymap`] for a view that is already shared.
+    pub fn set_keymap(&mut self, keymap: Arc<Keymap>) {
+        self.keymap = keymap;
+    }
+
     /// Text shown in the status line about switching containers
     /// (e.g. `"containers: app, side"`). The binary owns the picker itself.
     pub fn set_picker_hint(&mut self, hint: impl Into<String>) {
@@ -273,6 +315,7 @@ impl LogView {
         };
         let json = log_json::detect(&text).map(Box::new);
         let level = json.as_deref().and_then(log_json::level_of);
+        self.json_seen |= json.is_some();
         let entry = Entry {
             source,
             ts: line.ts,
@@ -436,7 +479,7 @@ impl LogView {
     /// Whether the field clauses of the query apply: JSON mode and a query with
     /// at least one `field=value` / `field~regex` term.
     fn field_active(&self) -> bool {
-        self.cfg.json_pretty && self.field_query.is_some()
+        self.cfg.json_pretty && self.json_seen && self.field_query.is_some()
     }
 
     /// Whether `e` matches the query. With field clauses in JSON mode, the whole
@@ -478,6 +521,7 @@ impl LogView {
     pub fn clear(&mut self) {
         self.first_id += self.ring.len();
         self.ring.clear();
+        self.json_seen = false;
         self.dropped = 0;
         self.match_count = 0;
         self.current = None;
@@ -502,14 +546,22 @@ impl LogView {
     /// First entry index shown while following: the last `height` entries (the
     /// drawing code trims wrapped rows from the top).
     fn follow_top(&self) -> usize {
-        self.ring.len().saturating_sub(self.height.max(1))
+        let h = self.height.max(1);
+        (0..self.ring.len())
+            .rev()
+            .filter(|&i| self.shown_idx(i))
+            .nth(h - 1)
+            .unwrap_or(0)
     }
 
     fn max_top(&self) -> usize {
         if self.cfg.wrap {
-            self.ring.len().saturating_sub(1)
+            (0..self.ring.len())
+                .rev()
+                .find(|&i| self.shown_idx(i))
+                .unwrap_or(0)
         } else {
-            self.ring.len().saturating_sub(self.height.max(1))
+            self.follow_top()
         }
     }
 
@@ -517,14 +569,32 @@ impl LogView {
         self.top_id = self.first_id + idx.min(self.max_top());
     }
 
+    /// The entry `delta` shown entries away from `from`; hidden ones don't count.
+    fn step_shown(&self, from: usize, delta: isize) -> usize {
+        let n = self.ring.len();
+        // What is on screen starts at the first shown entry from `from` on.
+        let mut at = (from..n).find(|&i| self.shown_idx(i)).unwrap_or(from);
+        for _ in 0..delta.unsigned_abs() {
+            let next = if delta < 0 {
+                (0..at).rev().find(|&i| self.shown_idx(i))
+            } else {
+                (at + 1..n).find(|&i| self.shown_idx(i))
+            };
+            match next {
+                Some(i) => at = i,
+                None => break,
+            }
+        }
+        at
+    }
+
     fn scroll_by(&mut self, delta: isize) {
         let cur = self.top_idx();
         if delta < 0 {
             self.follow = false;
         }
-        let was_follow = self.follow;
-        let base = if was_follow { self.max_top() } else { cur };
-        self.scroll_to_idx(base.saturating_add_signed(delta));
+        let base = if self.follow { self.max_top() } else { cur };
+        self.scroll_to_idx(self.step_shown(base, delta));
     }
 
     fn pause_at_current(&mut self) {
@@ -567,7 +637,7 @@ impl LogView {
 
     fn set_query(&mut self, q: &str) {
         q.clone_into(&mut self.query);
-        self.spec = FilterSpec::compile(q);
+        self.spec = text_spec(q);
         self.field_query = JsonQuery::parse(q);
         self.recount();
         self.current = None;
@@ -922,6 +992,7 @@ impl LogView {
         let (conn, style) = match &self.status {
             LogStatus::Connecting => ("connecting".to_owned(), self.theme.conn_warn),
             LogStatus::Live => ("live".to_owned(), self.theme.conn_ok),
+            LogStatus::Waiting { reason } => (reason.clone(), self.theme.conn_warn),
             LogStatus::Reconnecting { attempt } => (
                 format!("reconnecting (attempt {attempt})"),
                 self.theme.conn_warn,
@@ -1579,5 +1650,38 @@ mod tests {
         assert_eq!(filtered.lines().count(), 2, "{filtered}");
         assert!(filtered.contains("db down") && !filtered.contains("listening"));
         assert!(v.visible_text(false).contains("listening"));
+    }
+
+    #[test]
+    fn a_query_with_an_equals_sign_is_text_not_labels() {
+        let mut v = view(100, 0);
+        v.push(line("p", "starting app=web ok"));
+        v.push(line("p", "unrelated"));
+        v.set_query("app=web");
+        assert_eq!(v.match_count(), 1);
+        v.set_query("!app=web");
+        assert_eq!(v.match_count(), 1);
+        v.set_query("-l app=web");
+        assert_eq!(v.match_count(), 0);
+    }
+
+    #[test]
+    fn scrolling_steps_over_hidden_lines() {
+        let mut v = view(100, 0);
+        for i in 0..40 {
+            let src = if i % 2 == 0 { "a" } else { "b" };
+            v.push(line(src, &format!("line-{i:02}")));
+        }
+        v.set_source_muted("b", true);
+        draw(&mut v, 60, 12);
+        special(&mut v, KeyCode::Up);
+        let first = draw(&mut v, 60, 12);
+        special(&mut v, KeyCode::Up);
+        let second = draw(&mut v, 60, 12);
+        assert_ne!(first, second, "each key press moves the view");
+        for _ in 0..30 {
+            special(&mut v, KeyCode::Down);
+        }
+        assert!(draw(&mut v, 60, 12).contains("line-38"));
     }
 }

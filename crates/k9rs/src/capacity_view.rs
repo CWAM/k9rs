@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use k9rs_core::{Action, WatchEvent};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription};
+use k9rs_core::Action;
+use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::MetricsSet;
 use k9rs_resources::capacity::CapacityReport;
 use k9rs_tui::charts::CapacityView;
@@ -82,11 +82,11 @@ async fn next_metrics(sub: &mut MetricsSubscription) -> MetricsState {
     sub.rx.borrow_and_update().clone()
 }
 
-fn apply(mirror: &mut Mirror<Value>, event: WatchEvent, tx: &UnboundedSender<Action>) -> bool {
-    if let WatchEvent::Status(state) = &event {
+fn apply(mirror: &mut Mirror<Value>, event: SharedEvent, tx: &UnboundedSender<Action>) -> bool {
+    if let SharedEvent::Status(state) = &event {
         let _ = tx.send(Action::ConnState(state.clone()));
     }
-    mirror.apply(event, |o| o)
+    mirror.apply(event, Value::clone)
 }
 
 /// Feed the view until the task is aborted.
@@ -101,8 +101,8 @@ pub async fn run(mut a: CapacityArgs) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            Some(e) = a.nodes.rx.recv() => dirty |= apply(&mut nodes, e, &a.tx),
-            Some(e) = a.pods.rx.recv() => dirty |= apply(&mut pods, e, &a.tx),
+            Some(e) = a.nodes.recv_shared() => dirty |= apply(&mut nodes, e, &a.tx),
+            Some(e) = a.pods.recv_shared() => dirty |= apply(&mut pods, e, &a.tx),
             state = next_metrics(&mut a.node_metrics) => {
                 node_usage = state;
                 dirty = true;

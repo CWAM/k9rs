@@ -13,11 +13,17 @@
 //! | [`cronjob`] | `cronjob_trigger`, `cronjob_suspend` |
 //! | [`node`] | `cordon`, `uncordon`, `drain` |
 //! | [`apply`] | `apply_yaml` (server-side apply), `edit_prepare`, `edit_apply` |
+//! | [`create`] | templates, multi-document `apply_manifest` |
+//! | [`debug`] | ephemeral debug containers |
+//! | [`copy`] | files to and from containers (tar over exec) |
 
 #![allow(clippy::doc_markdown, clippy::similar_names)]
 
 pub mod apply;
+pub mod copy;
+pub mod create;
 pub mod cronjob;
+pub mod debug;
 pub mod delete;
 pub mod node;
 pub mod workload;

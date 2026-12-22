@@ -15,6 +15,7 @@
 pub mod import;
 pub mod k9rs;
 pub mod k9s;
+pub mod kubectl;
 pub mod migrate;
 pub mod parse;
 pub mod paths;

@@ -34,7 +34,7 @@ note says what exists and what is missing.
 
 - **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
 - **Phase 1:** import, discovery, commands and filtering done; the rest partial.
-- **Phase 2:** most items partial; see the notes. No packaging.
+- **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
 - **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
 - **Phase 4:** the `k9rs-mcp` server.
 
@@ -145,7 +145,7 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
   - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. Fake-API results at 50k pods are in [performance.md](performance.md); the benchmark is not in CI and KWOK has not been run yet.
 - [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
-  - *Partial:* `ci`, `schema`, `e2e`, `bench` and `demo` done; no shell completions, man pages or syntect dump.
+  - *Partial:* `ci`, `schema`, `e2e`, `bench`, `demo`, `completions` (bash, zsh, fish, PowerShell, elvish) and `man` done; `completions` and `man` write to `target/dist-assets/` and are release assets. No syntect dump.
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
 **Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
@@ -159,9 +159,9 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
-  - *Partial:* multiple kubeconfig files, contexts and namespaces work. No live reload of kubeconfigs, no MFA prompt pass-through; limited-RBAC behaviour is not systematically handled.
+  - *Partial:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends k9rs. Limited RBAC: single-kind tables fall back to the namespaces you may list (context default and favourites, or the ones you chose); mixed views, xray, Helm, pulses and metrics do not fall back yet. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
-  - *Note:* `config import --update` is accepted but shows no diff, and `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are not used yet.
+  - *Note:* `config import --update` shows what changed and asks before applying; `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are applied (see Phase 2).
 - [x] **Discovery:**
   - aggregated discovery at startup, cached on disk
   - CRDs added after startup are picked up live (#4274)
@@ -171,7 +171,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
   - incremental row deltas, batched per frame
   - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
-  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. No `metadata_watcher` for tables; RBAC and kubeconfig changes are not watched.
+  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. No `metadata_watcher` for tables; Kubeconfig changes are watched; RBAC changes are not.
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
@@ -187,11 +187,11 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - [x] **Detail views:**
   - YAML and describe with syntect highlighting, search with `n`/`N`, and copy that keeps brackets intact (#4379)
   - secret decode toggle (#1017, #4080)
-- [ ] **Events view** and an events tab per resource (#784, #1678).
-  - *Partial:* `:events` lists events and `d` describe includes the object's events; there is no events tab.
+- [x] **Events view** and an events tab per resource (#784, #1678).
+  - *Note:* `:events` lists events, `d` describe includes the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
 - [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
-  - *Partial:* runtime errors reach the status line; `config.yaml` warnings only reach the log file.
+  - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. There is no miette source snippet in the UI, and files are not re-checked while running.
 
 **Exit (measured on KWOK):**
 - With 50k pods across all namespaces, the first rows render ≤ 1 s after watch sync.
@@ -221,27 +221,28 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - scale and restart; set image (#603); ReplicaSet rollback
   - CronJob trigger and suspend; node cordon and drain; kill
   - quick scale (#12); bracketed paste can't trigger actions (#4292)
-  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is implemented but no kind offers it.
+  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments, replicasets), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is offered on pods and workloads.
 - [ ] **Port-forward manager:**
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
   - *Partial:* native forwards for pods and services (workloads in the library only), `:pf`, auto-reconnect and opt-in restore. Service forwards and restore are untested in the app.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-  - *Partial:* enforced by the action table, with an RBAC cache. Not switchable in the UI, and the per-context `readOnly` setting is not applied.
+  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are refused with a reason when pressed, not greyed out.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
   - key-conflict detection for plugins (#4234)
-  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are imported but not applied; per-context alias and plugin files are not read.
+  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are not read.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
   - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
 - [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).
-  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, but the app does not read the `keymap` setting.
+  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, and `k9rs.keymap: vim` selects the latter. No other remapping yet.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
   - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
+  - *Partial:* the cargo-dist 0.34 config and generated `release.yml` (`dist plan` passes, the global build with completions and man pages runs locally, and a host-target archive builds with the `k9rs-<target>/` folder layout), shell and PowerShell installers, the Homebrew formula (tap `k9rs/homebrew-tap` is a placeholder), `cargo binstall` metadata, and recipes for Docker, Nix, AUR and winget in `packaging/`. Not verified: no release has been tagged; the musl targets, the Docker image, the Nix build, the AUR package and the winget manifest have not been built, and the musl target could not be added here (`static.rust-lang.org` is blocked). The steps and crates.io blockers are in [RELEASING.md](RELEASING.md).
 
 **Exit:**
 - Parity checklist complete against the k9s feature inventory in [k9s-architecture.md §4](research/k9s-architecture.md#4-complete-feature-inventory), except the items deferred by [ADR-0007](adr/0007-optional-heavy-features.md).
@@ -282,9 +283,9 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
-  - *Partial:* node shell (behind the k9s `nodeShell` feature gate). No ephemeral debug containers.
-- [ ] File copy between a pod and your machine with progress, over a native tar stream (#658).
-- [ ] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969).
+  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell is behind the k9s `nodeShell` feature gate. No `kubectl debug node` equivalent, and the node shell's RBAC needs are not shown in the UI.
+- [x] File copy between a pod and your machine with progress, over a native tar stream (#658): `t` or `:cp`. Links are skipped.
+- [x] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969): `:create [kind]`, `ctrl-n`, `:apply <file>`.
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
   - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret storage driver only.
 

@@ -75,7 +75,7 @@ pub fn with_banner(error: &str, text: &str) -> String {
 /// Run the editor on `text` and return the edited text.
 ///
 /// `Ok(None)` means the editor failed (non-zero exit): the edit is discarded.
-async fn run_editor(rt: &Runtime, text: &str) -> Result<Option<String>, String> {
+pub(crate) async fn run_editor(rt: &Runtime, text: &str) -> Result<Option<String>, String> {
     let mut file = tempfile::Builder::new()
         .prefix("k9rs-edit-")
         .suffix(".yaml")
