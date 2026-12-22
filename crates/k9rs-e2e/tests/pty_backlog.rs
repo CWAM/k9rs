@@ -278,3 +278,42 @@ fn import_update_shows_changes_and_asks() {
             .contains("zz")
     );
 }
+
+/// The fake server has no priority classes of its own, so a CRD serves them
+/// under the real group; k9rs picks its built-in descriptor by GVR.
+const PRIORITY_CLASSES: &str = r"
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: priorityclasses.scheduling.k8s.io}
+spec:
+  group: scheduling.k8s.io
+  scope: Cluster
+  names: {plural: priorityclasses, singular: priorityclass, kind: PriorityClass, listKind: PriorityClassList, shortNames: [pc]}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: urgent}
+value: 1000000
+globalDefault: true
+";
+
+#[test]
+fn priority_classes_open_with_their_descriptor_columns() {
+    let opts = Options {
+        extra_fixtures: vec![PRIORITY_CLASSES.to_owned()],
+        ..Options::default()
+    };
+    let Some(mut s) = Session::start(opts, &[]) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":priorityclasses\r");
+    s.term.expect("GLOBAL-DEFAULT");
+    s.term.expect("urgent");
+    s.term.expect("1000000");
+}
