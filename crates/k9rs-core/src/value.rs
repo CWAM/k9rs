@@ -54,10 +54,7 @@ impl CellValue {
     /// percentages use [`f64::total_cmp`].
     pub fn sort_cmp(&self, other: &Self) -> Ordering {
         match (self, other) {
-            (Self::Text(a), Self::Text(b)) => a
-                .to_lowercase()
-                .cmp(&b.to_lowercase())
-                .then_with(|| a.cmp(b)),
+            (Self::Text(a), Self::Text(b)) => cmp_text(a, b),
             (Self::Int(a), Self::Int(b)) => a.cmp(b),
             (
                 Self::Quantity(a) | Self::Cpu(a) | Self::Memory(a),
@@ -120,6 +117,21 @@ impl CellValue {
             Self::Missing => String::new(),
         }
     }
+}
+
+/// Case-insensitive, then exact, without allocating: an ASCII byte fold, with a
+/// per-`char` Unicode lowercase fallback.
+fn cmp_text(a: &str, b: &str) -> Ordering {
+    let folded = if a.is_ascii() && b.is_ascii() {
+        a.bytes()
+            .map(|c| c.to_ascii_lowercase())
+            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
+    } else {
+        a.chars()
+            .flat_map(char::to_lowercase)
+            .cmp(b.chars().flat_map(char::to_lowercase))
+    };
+    folded.then_with(|| a.cmp(b))
 }
 
 /// k9s `<unknown>` placeholder (zero/absent timestamp).
@@ -217,6 +229,15 @@ mod tests {
             CellValue::Text("Apple".into()).sort_cmp(&CellValue::Text("banana".into())),
             Ordering::Less
         );
+    }
+
+    #[test]
+    fn text_folds_case_then_compares_exactly() {
+        let t = |a: &str, b: &str| CellValue::Text(a.into()).sort_cmp(&CellValue::Text(b.into()));
+        assert_eq!(t("abc", "ABD"), Ordering::Less);
+        assert_eq!(t("Abc", "abc"), Ordering::Less);
+        assert_eq!(t("ÄB", "äa"), Ordering::Greater);
+        assert_eq!(t("é", "É"), Ordering::Greater);
     }
 
     #[test]
