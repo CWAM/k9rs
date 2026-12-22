@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::Action;
+use k9rs_filter::selector_string;
 use k9rs_kube::{
     LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget,
 };
@@ -28,8 +29,6 @@ use ratatui::layout::Rect;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
-
-use crate::drill::selector_string;
 
 /// How often buffered log lines are pushed into the view (about one frame).
 pub const FLUSH: Duration = Duration::from_millis(50);

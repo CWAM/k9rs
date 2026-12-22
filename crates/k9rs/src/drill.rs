@@ -1,8 +1,7 @@
 //! What Enter does on a row: the drill-down mapping.
 
 use k9rs_core::Gvr;
-/// The selector string of a selector object (owned by `k9rs-filter`).
-pub use k9rs_filter::selector_string;
+use k9rs_filter::selector_string;
 use serde_json::Value;
 
 /// Client-side restriction applied to a watched list.
