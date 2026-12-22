@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::cluster::fetch_table;
 use crate::drill::{RowFilter, row_matches};
+use crate::multi::Watch;
 use crate::pf;
 
 /// `(namespace, name)` of a stored object.
@@ -53,8 +54,8 @@ pub struct LiveArgs {
     pub filter: RowFilter,
     /// Show the containers of this pod (`namespace`, `name`).
     pub containers_of: Option<(String, String)>,
-    /// Watch subscription.
-    pub sub: SharedSubscription,
+    /// Watch subscription (several merged for a multi-namespace view).
+    pub sub: Watch,
     /// Metrics subscription (only when the descriptor uses metrics).
     pub metrics: Option<MetricsSubscription>,
     /// Nodes view only: a full pods watch used to fill the `PODS` column.
@@ -260,6 +261,7 @@ pub async fn run(mut a: LiveArgs) {
     let Some(desc) = a.desc.clone().or(table_desc) else {
         return;
     };
+    // Several namespaces arrive as `AllNamespaces`: the column tells them apart.
     let all_ns = matches!(a.scope, Scope::AllNamespaces) && a.namespaced;
     let mut cols = desc.column_specs(all_ns);
     let marks = a
@@ -305,7 +307,7 @@ pub async fn run(mut a: LiveArgs) {
 
     loop {
         tokio::select! {
-                   ev = a.sub.rx.recv() => {
+                   ev = a.sub.recv() => {
                        let Some(ev) = ev else { break };
                        match ev {
                            WatchEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }

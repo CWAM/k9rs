@@ -35,7 +35,7 @@ pub(super) enum Extra {
 }
 
 /// A view with every field at rest.
-fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
+pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
     ViewState {
         kind,
         view_gvr: gvr.clone(),
@@ -50,6 +50,8 @@ fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         log: None,
         extra: Extra::None,
         task: None,
+        loc: None,
+        mixed: Vec::new(),
     }
 }
 
@@ -63,7 +65,7 @@ impl AppController {
             return;
         }
         let scope = match r.namespace {
-            Some(NsArg::All) => Scope::AllNamespaces,
+            Some(NsArg::All | NsArg::Many(_)) => Scope::AllNamespaces,
             Some(NsArg::Named(n)) => Scope::Namespace(n),
             None => self.namespace.clone(),
         };
@@ -328,7 +330,7 @@ impl AppController {
         if let Some(ns) = ns {
             self.set_namespace(ns).await;
         }
-        let scope = self.scope_for(&gvr, None);
+        let scope = self.scope_for(&gvr, None).covering();
         self.push_xray(gvr, scope, None);
     }
 

@@ -1,0 +1,157 @@
+//! PTY tests of navigation and multi-scope views: history, the command
+//! palette, several namespaces, mixed kinds, saved filters and hiding
+//! completed pods.
+#![cfg(unix)]
+
+use k9rs_e2e::pty::Session;
+use k9rs_fakeapi::Options;
+
+#[test]
+fn brackets_go_back_and_forward_after_drilling() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":deploy\r");
+    s.term.expect("UP-TO-DATE");
+    s.term.expect("2/2");
+    s.term.send("\r"); // drill into web's pods
+    s.term.expect("web-7d9f8b6");
+    s.term.expect_gone("UP-TO-DATE");
+    s.term.send("[");
+    s.term.expect("UP-TO-DATE");
+    s.term.send("]");
+    s.term.expect("web-7d9f8b6");
+    s.term.expect_gone("UP-TO-DATE");
+    s.term.send("[[");
+    s.term.expect("crashloop");
+    // The history view lists what was visited; Enter jumps.
+    s.term.send(":history\r");
+    s.term.expect("SELECTED");
+    s.term.expect("deployments(default)");
+}
+
+#[test]
+fn the_palette_finds_deploy_by_typing_dpl() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send("\x10"); // ctrl-p
+    s.term.expect("Command palette");
+    s.term.send("dpl");
+    s.term.expect("deployments  (deploy)");
+    s.term.send("\r");
+    s.term.expect("UP-TO-DATE");
+}
+
+#[test]
+fn a_palette_action_presses_its_key() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send("\x10");
+    s.term.expect("Command palette");
+    s.term.send("hide comp");
+    s.term.expect("<shift-h>");
+    s.term.send("\r");
+    s.term.expect("[completed hidden]");
+    s.term.expect_gone("done-x7k2p");
+}
+
+#[test]
+fn several_namespaces_share_one_table() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":pods default,kube-system\r");
+    s.term.expect("coredns-6f6");
+    s.term.expect("crashloop");
+    s.term.expect("NAMESPACE");
+    s.term.send(":ns default,kube-system\r");
+    s.term.expect("NS: default,kube-system");
+}
+
+#[test]
+fn the_namespace_flag_takes_a_list() {
+    let Some(s) = Session::start(Options::default(), &["-n", "default,kube-system"]) else {
+        return;
+    };
+    s.term.expect("NS: default,kube-system");
+    s.term.expect("etcd-k9rs");
+    s.term.expect("crashloop");
+}
+
+#[test]
+fn marked_namespaces_are_listed_together() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":ns\r");
+    s.term.expect("kube-system");
+    s.term.expect("demo");
+    // Rows are sorted by name: default, demo, kube-…
+    s.term.send(" j j \r");
+    s.term.expect("NS: default,demo,kube-");
+}
+
+#[test]
+fn mixed_kinds_share_one_table_and_drill_by_kind() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":pods,svc\r");
+    s.term.expect("KIND");
+    s.term.expect("Service");
+    s.term.expect("crashloop");
+    s.term.send(":workloads\r");
+    s.term.expect("Deployment");
+    s.term.expect_gone("crashloop");
+    s.term.expect("2/2");
+    s.term.send("\r"); // the web deployment drills into its pods
+    s.term.expect("web-7d9f8b6");
+}
+
+#[test]
+fn shift_h_toggles_completed_pods() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.expect("done-x7k2p");
+    s.term.send("H");
+    s.term.expect_gone("done-x7k2p");
+    s.term.expect("[completed hidden]");
+    s.term.send("H");
+    s.term.expect("done-x7k2p");
+}
+
+#[test]
+fn saved_filters_are_recalled_and_defaults_applied() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let dir = home.join("config/k9rs");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("config.yaml"),
+            "k9rs:\n  default_filters: {deployments: nothing-matches}\n",
+        )
+        .expect("config");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send("/crash\x13"); // ctrl-s saves
+    s.term.expect("saved filter");
+    s.term.send("\x1b");
+    s.term.expect("pending-pod");
+    s.term.send(":pods\r");
+    s.term.expect("pods(default)   pods(default)");
+    s.term.send("/\x1b[A"); // Up recalls it
+    s.term.expect_gone("pending-pod");
+    s.term.send("\r");
+    s.term.send("\x1b");
+    s.term.expect("pending-pod");
+    s.term.send(":deploy\r");
+    s.term.expect("/nothing-matches (default)");
+    s.term.send("\x1b");
+    s.term.expect_gone("nothing-matches");
+    s.term.expect("web");
+}

@@ -3,11 +3,13 @@
 //! ```text
 //! command  := special | resource { arg }
 //! panel    := ("pulses" | "pu") [namespace] | "capacity" | "cap" | "pipe"
-//! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "ctx" [name] | "ns" [name]
+//! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "history" | "ctx" [name] | "ns" [nss]
 //! xray     := "xray" resource [namespace]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
 //! side     := namespace | "@" context
-//! arg      := "-l" selector | "-n" ns | "-A" | "/" filter… | "@" context | namespace
+//! arg      := "-l" selector | "-n" nss | "-A" | "/" filter… | "@" context | nss
+//! resource := kind { "," kind }        (several kinds share one table)
+//! nss      := namespace { "," namespace }
 //! ```
 //!
 //! Examples: `pods kube-system`, `deploy -l app=web /nginx @prod`, `ctx prod`.
@@ -19,6 +21,29 @@ pub enum NsArg {
     All,
     /// A named namespace.
     Named(String),
+    /// `ns1,ns2`: several namespaces at once (never fewer than two).
+    Many(Vec<String>),
+}
+
+impl NsArg {
+    /// Parse `all`, `*`, `-A`, a namespace or a comma-separated list of them.
+    /// `all` anywhere in a list means all namespaces.
+    pub fn parse(s: &str) -> Self {
+        let mut names: Vec<String> = Vec::new();
+        for part in s.split(',').filter(|p| !p.is_empty()) {
+            if matches!(part, "all" | "*" | "-A") {
+                return Self::All;
+            }
+            if !names.iter().any(|n| n == part) {
+                names.push(part.to_owned());
+            }
+        }
+        match names.len() {
+            0 => Self::Named(s.to_owned()),
+            1 => Self::Named(names.remove(0)),
+            _ => Self::Many(names),
+        }
+    }
 }
 
 /// A resource-list request.
@@ -36,6 +61,19 @@ pub struct ResourceCmd {
     pub context: Option<String>,
 }
 
+impl ResourceCmd {
+    /// The kinds of a `pods,svc,deploy` list; one entry for a plain kind.
+    pub fn kinds(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for k in self.resource.split(',').filter(|k| !k.is_empty()) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+        out
+    }
+}
+
 /// A parsed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -47,6 +85,8 @@ pub enum Command {
     Aliases,
     /// `:crd`.
     Crd,
+    /// `:history`.
+    History,
     /// `:pf`, `:portforwards`.
     PortForwards,
     /// `:pulses [ns]`, `:pu`.
@@ -155,13 +195,7 @@ pub fn parse(input: &str) -> Option<Command> {
     let mut toks = head.split_whitespace();
     let first = toks.next()?;
     let rest: Vec<&str> = toks.collect();
-    let ns_arg = |s: &str| {
-        if matches!(s, "all" | "*" | "-A") {
-            NsArg::All
-        } else {
-            NsArg::Named(s.to_owned())
-        }
-    };
+    let ns_arg = NsArg::parse;
     match first {
         "diff" => return Some(parse_diff(&rest)),
         "xray" => {
@@ -177,6 +211,7 @@ pub fn parse(input: &str) -> Option<Command> {
         "help" | "?" => return Some(Command::Help),
         "aliases" | "alias" | "a" => return Some(Command::Aliases),
         "crd" | "crds" => return Some(Command::Crd),
+        "history" | "hist" => return Some(Command::History),
         "pf" | "portforward" | "portforwards" => return Some(Command::PortForwards),
         "pulses" | "pulse" | "pu" => {
             return Some(Command::Pulses(rest.first().map(|s| ns_arg(s))));
@@ -288,6 +323,21 @@ mod tests {
         assert_eq!(r.namespace, Some(NsArg::Named("kube-system".into())));
         assert_eq!(res("po -A").namespace, Some(NsArg::All));
         assert_eq!(res("po -n x").namespace, Some(NsArg::Named("x".into())));
+    }
+
+    #[test]
+    fn comma_lists() {
+        let many = |v: &[&str]| NsArg::Many(v.iter().map(|s| (*s).to_owned()).collect());
+        assert_eq!(res("pods a,b").namespace, Some(many(&["a", "b"])));
+        assert_eq!(res("pods -n a,b,a").namespace, Some(many(&["a", "b"])));
+        assert_eq!(res("pods a,").namespace, Some(NsArg::Named("a".into())));
+        assert_eq!(res("pods a,all").namespace, Some(NsArg::All));
+        assert_eq!(parse("ns a,b"), Some(Command::Ns(Some(many(&["a", "b"])))));
+        let r = res("pods,svc,deploy,svc kube-system /x");
+        assert_eq!(r.kinds(), ["pods", "svc", "deploy"]);
+        assert_eq!(r.filter.as_deref(), Some("x"));
+        assert_eq!(res("apps/v1/deployments").kinds(), ["apps/v1/deployments"]);
+        assert_eq!(parse("history"), Some(Command::History));
     }
 
     #[test]

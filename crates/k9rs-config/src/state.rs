@@ -24,6 +24,9 @@ pub const STATE_FILE: &str = "state.yaml";
 pub struct StateFile {
     /// Per-context state keyed by `cluster/context`.
     pub contexts: BTreeMap<String, ContextState>,
+    /// Filters saved with `ctrl-s`, per resource (plural), oldest first.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub filters: BTreeMap<String, Vec<String>>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

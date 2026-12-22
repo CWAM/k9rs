@@ -72,6 +72,8 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
         log: None,
         extra: Extra::None,
         task,
+        loc: None,
+        mixed: Vec::new(),
     }
 }
 
@@ -82,7 +84,8 @@ impl AppController {
             self.err("not connected; use :ctx to pick a context");
             return;
         };
-        let scope = self.scope_for(&Gvr::pods(), ns);
+        // TODO(phase-3): pulses of several namespaces show all of them.
+        let scope = self.scope_for(&Gvr::pods(), ns).covering();
         let mgr = live.session.reflectors();
         let view = SharedPulses::new(self.cfg.theme.clone());
         let args = PulseArgs {

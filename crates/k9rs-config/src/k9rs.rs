@@ -62,6 +62,11 @@ pub struct K9rsSection {
     pub metrics_interval_secs: u32,
     /// Key-map preset name (`default`, `vim`, `k9s`, ...).
     pub keymap: String,
+    /// Named mixed-kind views: `:<name>` lists all these kinds in one table.
+    /// `workloads` exists even when not configured.
+    pub views: std::collections::BTreeMap<String, Vec<String>>,
+    /// Filter applied when a kind (plural resource name, e.g. `pods`) is opened.
+    pub default_filters: std::collections::BTreeMap<String, String>,
     /// Start the port-forwards saved in `state.yaml` when connecting.
     pub restore_port_forwards: bool,
     /// Log settings.
@@ -90,6 +95,8 @@ impl Default for K9rsSection {
             fps: 30,
             metrics_interval_secs: 10,
             keymap: "default".to_owned(),
+            views: std::collections::BTreeMap::new(),
+            default_filters: std::collections::BTreeMap::new(),
             restore_port_forwards: false,
             logs: LogsSection::default(),
         }

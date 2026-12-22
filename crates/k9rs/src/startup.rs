@@ -156,7 +156,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let namespace = if cli.all_namespaces {
         Some(NsArg::All)
     } else {
-        cli.namespace.clone().map(NsArg::Named)
+        cli.namespace.as_deref().map(NsArg::parse)
     };
     let mut ccfg = ControllerConfig::new(kubeconfigs);
     ccfg.context = cli.context.clone();
@@ -176,6 +176,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect::<BTreeMap<_, _>>();
     ccfg.registry = registry;
+    ccfg.views.clone_from(&config.k9rs.views);
+    ccfg.default_filters
+        .clone_from(&config.k9rs.default_filters);
     ccfg.metrics_interval =
         std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1)));
 

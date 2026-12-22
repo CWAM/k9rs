@@ -79,6 +79,14 @@
     "K9rsSection": {
       "description": "`k9rs:` section.",
       "properties": {
+        "default_filters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Filter applied when a kind (plural resource name, e.g. `pods`) is opened.",
+          "type": "object"
+        },
         "fps": {
           "default": 30,
           "description": "UI frame rate cap.",
@@ -123,6 +131,17 @@
           "default": false,
           "description": "Also write the chosen context to kubectl's `current-context`.",
           "type": "boolean"
+        },
+        "views": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Named mixed-kind views: `:<name>` lists all these kinds in one table.\n`workloads` exists even when not configured.",
+          "type": "object"
         }
       },
       "type": "object"
@@ -544,6 +563,7 @@
     "k9rs": {
       "$ref": "#/$defs/K9rsSection",
       "default": {
+        "default_filters": {},
         "fps": 30,
         "keymap": "default",
         "kubeconfigs": [],
@@ -552,7 +572,8 @@
         },
         "metrics_interval_secs": 10,
         "restore_port_forwards": false,
-        "sync_kubectl_context": false
+        "sync_kubectl_context": false,
+        "views": {}
       },
       "description": "k9rs-only settings."
     },

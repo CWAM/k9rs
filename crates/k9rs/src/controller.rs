@@ -27,9 +27,12 @@ use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
-use crate::live::{self, LiveArgs, Store, TaskGuard};
+use crate::history::{History, Location, Target};
+use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::multi::Namespaces;
+use crate::palette::Recent;
 use crate::pf::{self, PfSession};
 use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
@@ -38,6 +41,7 @@ use crate::theme_setup::{self, ThemeSource};
 mod extras;
 mod panels;
 use extras::Extra;
+mod nav;
 
 /// Read-only switch and friends that mutating actions must check (none exist yet).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -83,6 +87,10 @@ pub struct ControllerConfig {
     pub config_dir: Option<PathBuf>,
     /// Picks the skin again after a `:ctx` switch; `None` keeps [`Self::theme`].
     pub themes: Option<ThemeSource>,
+    /// Named mixed-kind views (`k9rs.views`).
+    pub views: BTreeMap<String, Vec<String>>,
+    /// Filter applied when a kind is opened (`k9rs.default_filters`).
+    pub default_filters: BTreeMap<String, String>,
 }
 
 impl ControllerConfig {
@@ -106,6 +114,8 @@ impl ControllerConfig {
             exec: Arc::default(),
             config_dir: None,
             themes: None,
+            views: BTreeMap::new(),
+            default_filters: BTreeMap::new(),
         }
     }
 }
@@ -129,6 +139,8 @@ enum Special {
     Helm,
     Forwards,
     Help,
+    History,
+    Mixed,
 }
 
 enum ViewKind {
@@ -165,6 +177,10 @@ struct ViewState {
     /// Keeps the view's table up to date; aborted with the view.
     #[allow(dead_code)]
     task: Option<TaskGuard>,
+    /// The history entry this view is, if it can be returned to.
+    loc: Option<Location>,
+    /// Mixed views: the kinds and their objects.
+    mixed: nav::MixedStores,
 }
 
 /// The content of a YAML or describe view.
@@ -203,7 +219,18 @@ pub struct AppController {
     actions: UnboundedSender<Action>,
     live: Option<Live>,
     views: Vec<ViewState>,
+    /// The active namespace; all namespaces while [`Self::multi`] is set.
     namespace: Scope,
+    /// Two or more selected namespaces, else empty.
+    multi: Vec<String>,
+    /// Back/forward history per context.
+    histories: HashMap<String, History>,
+    /// Filter and cursor for the table about to be reopened from history.
+    restore: Option<(String, Option<StoreKey>)>,
+    /// The open command palette.
+    palette: Option<nav::OpenPalette>,
+    /// Palette entries used recently.
+    recent: Recent,
     next_id: u64,
     show_managed: bool,
     /// Favourite namespaces of the connected context.
@@ -238,6 +265,10 @@ impl AppController {
             Some(NsArg::Named(n)) => Scope::Namespace(n.clone()),
             _ => Scope::AllNamespaces,
         };
+        let multi = match &cfg.namespace {
+            Some(NsArg::Many(v)) => v.clone(),
+            _ => Vec::new(),
+        };
         let state = cfg.state;
         let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
         Self {
@@ -247,6 +278,11 @@ impl AppController {
             live: None,
             views: Vec::new(),
             namespace,
+            multi,
+            histories: HashMap::new(),
+            restore: None,
+            palette: None,
+            recent: Recent::default(),
             next_id: 1,
             show_managed: false,
             favorites: Favorites::default(),
@@ -310,9 +346,21 @@ impl AppController {
     pub async fn handle(&mut self, msg: CtlMsg) {
         match msg {
             CtlMsg::Start => self.start().await,
-            CtlMsg::Command(c) => self.command(&c).await,
+            CtlMsg::Command(c) => {
+                self.recent.used(crate::palette::Run::Command(c.clone()));
+                self.command(&c).await;
+            }
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
-            CtlMsg::Depth(n) => self.views.truncate(n.max(1)),
+            CtlMsg::Depth(n) => {
+                self.views.truncate(n.max(1));
+                self.closed_views();
+            }
+            CtlMsg::Snapshot { filter, selected } => self.snapshot(filter, selected),
+            CtlMsg::Back => self.history_back().await,
+            CtlMsg::Forward => self.history_forward().await,
+            CtlMsg::Palette { hints } => self.open_palette(&hints).await,
+            CtlMsg::SaveFilter(text) => self.save_filter(&text),
+            CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
             CtlMsg::ToggleValues => self.toggle_values(),
@@ -335,11 +383,17 @@ impl AppController {
                     }
                 }
             }
-            CtlMsg::Dialog { token, value } => match self.pick.take_if(|p| p.token == token) {
-                Some(pick) => self.picked(pick, value).await,
-                None if self.pipe.owns(token) => self.pipe_answered(value),
-                None => self.svc.answer(token, value),
-            },
+            CtlMsg::Dialog { token, value } => {
+                if let Some(p) = self.palette.take_if(|p| p.token == token) {
+                    self.palette_answer(p, value).await;
+                } else if let Some(pick) = self.pick.take_if(|p| p.token == token) {
+                    self.picked(pick, value).await;
+                } else if self.pipe.owns(token) {
+                    self.pipe_answered(value);
+                } else {
+                    self.svc.answer(token, value);
+                }
+            }
             CtlMsg::CancelAction => self.svc.reset(),
             CtlMsg::ToggleManaged => {
                 self.show_managed = !self.show_managed;
@@ -422,9 +476,10 @@ impl AppController {
         let access = Arc::new(AccessCache::new(client));
         // Active namespace: CLI > persisted > context default.
         if self.cfg.namespace.is_none() {
-            self.namespace = self
+            let ns = self
                 .persisted_namespace(&key, &context)
-                .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()));
+                .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()).into());
+            self.set_active(ns);
         }
         let saved = self
             .cfg
@@ -517,50 +572,32 @@ impl AppController {
         format!("{cluster}/{context}")
     }
 
-    fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Scope> {
+    fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Namespaces> {
         let path = self.cfg.state_path.as_ref()?;
         let st = StateFile::load(path).ok()?;
         let ns = &st
             .contexts
             .get(&self.state_key(cluster, context))?
             .namespace;
-        match ns.as_str() {
-            "" => None,
-            "all" => Some(Scope::AllNamespaces),
-            n => Some(Scope::Namespace(n.to_owned())),
-        }
+        (!ns.is_empty()).then(|| NsArg::parse(ns).into())
     }
 
     fn persist_namespace(&self) {
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
             return;
         };
-        let mut st = StateFile::load(path).unwrap_or_default();
-        let ns = match &self.namespace {
-            Scope::Namespace(n) => n.clone(),
-            _ => "all".to_owned(),
-        };
-        st.contexts
-            .entry(self.state_key(&live.cluster, &live.context))
-            .or_default()
-            .namespace = ns;
-        let write = || -> Result<(), String> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let text = serde_saphyr::to_string(&st).map_err(|e| e.to_string())?;
-            std::fs::write(path, text).map_err(|e| e.to_string())
-        };
-        if let Err(e) = write() {
+        let ns = self.ns_label();
+        let key = self.state_key(&live.cluster, &live.context);
+        let saved = StateFile::update(path, |st| {
+            st.contexts.entry(key).or_default().namespace = ns;
+        });
+        if let Err(e) = saved {
             tracing::warn!(error = %e, "cannot persist namespace");
         }
     }
 
     fn ns_label(&self) -> String {
-        match &self.namespace {
-            Scope::Namespace(n) => n.clone(),
-            _ => "all".to_owned(),
-        }
+        self.active().label()
     }
 
     fn header(&self) -> HeaderInfo {
@@ -618,10 +655,11 @@ impl AppController {
             .chain(
                 [
                     "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "pulses", "capacity",
+                    "history", "pulses", "capacity",
                 ]
                 .map(str::to_owned),
             )
+            .chain(self.view_names())
             .collect();
         words.sort();
         words.dedup();
@@ -634,6 +672,13 @@ impl AppController {
         let Some(cmd) = command::parse(line) else {
             return;
         };
+        // Views without their own history target are reopened by their command.
+        let again = matches!(
+            &cmd,
+            Command::Xray { .. } | Command::PortForwards | Command::Pulses(_) | Command::Capacity
+        ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
+            || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
+        let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),
             Command::Help => self.push_help(),
@@ -655,7 +700,12 @@ impl AppController {
             Command::Resource(r) => self.resource_command(r).await,
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
             Command::Diff(d) => self.open_diff(d).await,
+            Command::History => self.push_history(),
             Command::Invalid(usage) => self.err(usage),
+        }
+        if again && self.views.len() > depth {
+            let scope = self.active();
+            self.record(Target::Command(line.to_owned()), scope);
         }
     }
 
@@ -675,6 +725,9 @@ impl AppController {
             return;
         }
         let ns = r.namespace.clone();
+        if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
+            return;
+        }
         let filter = r
             .selector
             .clone()
@@ -727,15 +780,11 @@ impl AppController {
             .unwrap_or(true)
     }
 
-    fn scope_for(&self, gvr: &Gvr, ns: Option<NsArg>) -> Scope {
+    fn scope_for(&self, gvr: &Gvr, ns: Option<NsArg>) -> Namespaces {
         if !self.namespaced(gvr) {
-            return Scope::Cluster;
+            return Scope::Cluster.into();
         }
-        match ns {
-            Some(NsArg::All) => Scope::AllNamespaces,
-            Some(NsArg::Named(n)) => Scope::Namespace(n),
-            None => self.namespace.clone(),
-        }
+        ns.map_or_else(|| self.active(), Namespaces::from)
     }
 
     fn descriptor(&self, gvr: &Gvr) -> Option<Arc<Descriptor>> {
@@ -751,11 +800,24 @@ impl AppController {
     fn open_table(
         &mut self,
         gvr: Gvr,
-        scope: Scope,
+        scope: impl Into<Namespaces>,
         filter: RowFilter,
         containers_of: Option<(String, String)>,
         text_filter: Option<String>,
     ) {
+        let listed: Namespaces = scope.into();
+        let scope = listed.covering();
+        let kind = if containers_of.is_some() {
+            "containers"
+        } else {
+            gvr.resource.as_str()
+        };
+        self.prepare_table(kind, text_filter.is_some());
+        let target = Target::Table {
+            gvr: gvr.clone(),
+            rows: filter.clone(),
+            containers_of: containers_of.clone(),
+        };
         let Some(live) = &self.live else { return };
         let (desc, data_gvr) = if containers_of.is_some() {
             (self.descriptor(&Registry::containers_gvr()), Gvr::pods())
@@ -768,11 +830,7 @@ impl AppController {
         let namespaced = self.namespaced(&data_gvr);
         let store = Arc::new(Mutex::new(Store::new()));
         let mgr = live.session.reflectors();
-        let sub = if desc.is_some() {
-            mgr.subscribe(&data_gvr, &scope)
-        } else {
-            mgr.subscribe_metadata(&data_gvr, &scope)
-        };
+        let sub = nav::watch(mgr, &data_gvr, &listed, desc.is_none());
         let metrics = desc.as_ref().filter(|d| d.uses_metrics()).map(|_| {
             let target = match (data_gvr.resource.as_str(), &scope) {
                 ("nodes", _) => MetricsTarget::Nodes,
@@ -783,6 +841,9 @@ impl AppController {
         });
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
+            _ if matches!(listed, Namespaces::Many(_)) => {
+                format!("{}({})", kind_label(&gvr), listed.label())
+            }
             (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
             _ => kind_label(&gvr),
         };
@@ -826,6 +887,8 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: Some(TaskGuard(task)),
+            loc: None,
+            mixed: Vec::new(),
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -843,6 +906,7 @@ impl AppController {
             }
             self.svc.refresh_hints(ctx);
         }
+        self.record(target, listed);
     }
 
     /// What the action layer needs to know about the top table.
@@ -943,6 +1007,8 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            loc: None,
+            mixed: Vec::new(),
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -1015,7 +1081,15 @@ impl AppController {
                 "open a resource list",
             ),
             (":ctx [name]", "list or switch contexts"),
-            (":ns [name|all]", "list or switch namespaces"),
+            (
+                ":ns [name|a,b|all]",
+                "list or switch namespaces (mark several with space, then Enter)",
+            ),
+            (":pods,svc / :workloads", "several kinds in one table"),
+            ("[ / ] / :history", "back / forward / visited views"),
+            ("ctrl-p", "command palette"),
+            ("shift-h", "hide or show completed pods"),
+            ("ctrl-s (filter)", "save the filter for this kind"),
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
             ("s / a", "shell (node shell on nodes) / attach"),
             ("shift-f", "port-forward"),
@@ -1116,7 +1190,11 @@ impl AppController {
 
     /// Make `ns` the active namespace: persisted, and remembered as a favourite.
     fn use_namespace(&mut self, ns: Scope) {
-        self.namespace = ns;
+        self.use_active(ns.into());
+    }
+
+    fn use_active(&mut self, ns: Namespaces) {
+        self.set_active(ns);
         if let Scope::Namespace(n) = &self.namespace {
             self.favorites.visit(n);
         }
@@ -1124,10 +1202,7 @@ impl AppController {
     }
 
     async fn set_namespace(&mut self, ns: NsArg) {
-        self.use_namespace(match ns {
-            NsArg::All => Scope::AllNamespaces,
-            NsArg::Named(n) => Scope::Namespace(n),
-        });
+        self.use_active(ns.into());
         self.send_header(Rbac::Unknown);
         self.act(Action::Status(format!("namespace: {}", self.ns_label())));
         self.reopen_top().await;
@@ -1144,7 +1219,8 @@ impl AppController {
                 ..
             }
         );
-        let namespaced = (ctx.plain || releases) && self.namespaced(&top.gvr);
+        let mixed = top.special == Special::Mixed;
+        let namespaced = mixed || (ctx.plain || releases) && self.namespaced(&top.gvr);
         if !namespaced || key.ctrl || key.alt || self.svc.override_keys(ctx).contains(&key) {
             return None;
         }
@@ -1187,6 +1263,12 @@ impl AppController {
             );
             return;
         }
+        if let Some(Target::Mixed { title, kinds }) = top.loc.as_ref().map(|l| l.target.clone()) {
+            self.replace_top();
+            let scope = self.active();
+            self.open_mixed_again(title, kinds, scope);
+            return;
+        }
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
             return;
         }
@@ -1194,7 +1276,17 @@ impl AppController {
         if containers.is_some() || !self.namespaced(&gvr) {
             return;
         }
-        let filter = self.filters.remove(&top.view_gvr).unwrap_or_default();
+        let filter = self.row_filter(&top.view_gvr);
+        self.replace_top();
+        let scope = self.active();
+        self.open_table(gvr, scope, filter, None, None);
+    }
+
+    /// Close the top view, to open another in its place.
+    fn replace_top(&mut self) {
+        if let Some(top) = self.views.last() {
+            self.filters.remove(&top.view_gvr);
+        }
         if self.views.len() == 1 {
             self.views.clear();
             self.ui(UiCmd::ResetAll);
@@ -1202,8 +1294,6 @@ impl AppController {
             self.views.pop();
             self.ui(UiCmd::PopView);
         }
-        let scope = self.namespace.clone();
-        self.open_table(gvr, scope, filter, None, None);
     }
 
     // ------------------------------------------------------------- selection
@@ -1214,6 +1304,10 @@ impl AppController {
             return;
         }
         let name_part = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
+        // Rows of mixed views say which kind they are: `<gvr>|ns/name`.
+        let (row_kind, key) = key
+            .split_once('|')
+            .map_or((None, key), |(g, k)| (Some(g), k));
         match top.special {
             Special::Contexts => {
                 if intent == Intent::Drill {
@@ -1234,14 +1328,22 @@ impl AppController {
             Special::Forwards => return,
             // Help rows are text, not objects.
             Special::Help => return,
-            Special::None => {}
+            Special::History => {
+                if intent == Intent::Drill
+                    && let Ok(i) = key.parse()
+                {
+                    Box::pin(self.history_jump(i)).await;
+                }
+                return;
+            }
+            Special::Mixed | Special::None => {}
         }
         let (ns, name) = match key.split_once('/') {
             Some((ns, n)) => (Some(ns.to_owned()), n.to_owned()),
             None => (None, key.to_owned()),
         };
-        let gvr = top.gvr.clone();
-        let fallback = top.table_fallback;
+        let mut gvr = top.gvr.clone();
+        let mut fallback = top.table_fallback;
         let in_containers = top.containers_of.is_some();
         let lookup = |s: &ViewState| -> Option<Arc<Value>> {
             let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1251,7 +1353,25 @@ impl AppController {
                 None => st.get(&(ns.clone(), name.clone())).cloned(),
             }
         };
-        let Some(obj) = top.store_lookup(&lookup) else {
+        let found = if let Some(kind) = row_kind {
+            let at = (ns.clone(), name.clone());
+            top.mixed
+                .iter()
+                .find(|(g, _)| g.to_string() == kind)
+                .and_then(|(g, s)| {
+                    gvr = g.clone();
+                    s.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get(&at)
+                        .cloned()
+                })
+        } else {
+            top.store_lookup(&lookup)
+        };
+        if row_kind.is_some() {
+            fallback = self.descriptor(&gvr).is_none();
+        }
+        let Some(obj) = found else {
             self.err(format!("{key} is gone"));
             return;
         };
@@ -1348,6 +1468,8 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            loc: None,
+            mixed: Vec::new(),
         });
         self.ui(UiCmd::PushDetail { title, text });
     }
@@ -1470,6 +1592,8 @@ impl AppController {
             log: Some(session),
             extra: Extra::None,
             task: None,
+            loc: None,
+            mixed: Vec::new(),
         });
         self.ui(UiCmd::PushLog(shared));
     }

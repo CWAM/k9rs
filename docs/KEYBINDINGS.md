@@ -17,6 +17,8 @@ typing `X`. Keys cannot be remapped yet, except that plugins with
 | `esc` | clear the filter, else go back |
 | `q` | go back; quit at the top view |
 | `ctrl-c` | quit |
+| `ctrl-p` | command palette (`ctrl-k` is taken by kill) |
+| `[` / `]` | back / forward in the view history, per context (as k9s) |
 
 ## Tables
 
@@ -33,6 +35,8 @@ typing `X`. Keys cannot be remapped yet, except that plugins with
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
+| `shift-h` | hide or show completed pods (pod tables) |
+| `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
 ## Actions on the selected row
 
@@ -100,7 +104,10 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | Command | Does |
 |---|---|
 | `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR) |
-| `:ns [name]`, `:ctx [name]` | namespaces, contexts |
+| `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
+| `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
+| `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
+| `:history` | visited views (`enter` jumps) |
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
@@ -108,4 +115,5 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `:q` | quit |
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects
-labels, `-f text` (or `~text`) is fuzzy.
+labels, `-f text` (or `~text`) is fuzzy. `k9rs.default_filters` in
+`config.yaml` (for example `{pods: "!Completed"}`) filters a kind when it opens.
