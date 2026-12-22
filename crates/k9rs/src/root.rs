@@ -24,7 +24,7 @@ use std::sync::Arc;
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
-use k9rs_tui::keymap::normalize;
+use k9rs_tui::keymap::{Context, Preset, normalize};
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
     Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, PromptMode, Selection, Shell,
@@ -39,6 +39,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::actions;
 use crate::clipboard::{Clipboard, Method};
 use crate::diff_view::Gutter;
+use crate::hotkeys::{self, Hotkeys};
 use crate::logs::{SharedLogView, Window};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi;
@@ -117,6 +118,7 @@ pub struct Root {
     sort: Option<(String, bool)>,
     /// A key the command palette asked for.
     replay: Option<Key>,
+    hotkeys: Arc<Hotkeys>,
 }
 
 impl Root {
@@ -155,6 +157,7 @@ impl Root {
             prepared: Prepared::default(),
             sort: None,
             replay: None,
+            hotkeys: Arc::default(),
         }
     }
 
@@ -177,6 +180,21 @@ impl Root {
     #[must_use]
     pub fn with_read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;
+        self
+    }
+
+    /// The keys of `hotkeys.yaml`.
+    #[must_use]
+    pub fn with_hotkeys(mut self, hotkeys: Arc<Hotkeys>) -> Self {
+        self.hotkeys = hotkeys;
+        self
+    }
+
+    /// Use a `k9rs.keymap` preset. Call before the first view is pushed.
+    #[must_use]
+    pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.table_map = Arc::new(actions::table_keymap_for(preset));
+        self.detail_map = Arc::new(Keymap::preset_for(preset, Context::Detail));
         self
     }
 
@@ -289,6 +307,7 @@ impl Root {
                     self.push(meta, Box::new(v));
                 }
                 UiCmd::PushLog(log) => {
+                    log.lock().set_keymap(self.detail_map.clone());
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
                 UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
@@ -495,6 +514,42 @@ impl Root {
         Vec::new()
     }
 
+    /// A key the user's files give a meaning to: it wins over the views' own
+    /// bindings (only `override: true` entries can collide with those).
+    fn configured_key(&mut self, k: Key) -> Option<Vec<Action>> {
+        if let Some(h) = self.hotkeys.get(k) {
+            let (command, keep_history) = (h.command.clone(), h.keep_history);
+            self.snapshot();
+            let selected = self.shell.selection().and_then(|s| s.key);
+            let header = &self.shell.header.info;
+            let (name, namespace) = selected.map_or_else(
+                || (String::new(), header.namespace.clone()),
+                |key| {
+                    let ns = key.namespace.unwrap_or_else(|| header.namespace.clone());
+                    (key.name, ns)
+                },
+            );
+            let command = hotkeys::substitute(
+                &command,
+                &[
+                    ("NAME", &name),
+                    ("NAMESPACE", &namespace),
+                    ("CONTEXT", &header.context),
+                    ("CLUSTER", &header.cluster),
+                ],
+            );
+            let _ = self.ctl.send(CtlMsg::Hotkey {
+                command,
+                keep_history,
+            });
+            return Some(vec![Action::Render]);
+        }
+        // Plugin overrides of keys the table binds itself (sort, movement).
+        let top = self.views.last()?;
+        let overridden = top.kind == Kind::Table && top.overrides.contains(&normalize(k));
+        overridden.then(|| self.unhandled_key(k))
+    }
+
     /// Does `c` mean *cordon* (not copy) in the top view?
     fn cordons(&self) -> bool {
         let gvr = self.views.last().and_then(|v| v.gvr.as_ref());
@@ -537,6 +592,12 @@ impl Root {
         }
         let plain = !k.ctrl && !k.alt;
         let prompt = self.shell.prompt().mode();
+        if prompt.is_none()
+            && !(k.ctrl && k.code == KeyCode::Char('c'))
+            && let Some(out) = self.configured_key(k)
+        {
+            return out;
+        }
         if prompt == Some(PromptMode::Filter) && k.ctrl && k.code == KeyCode::Char('s') {
             let text = self.shell.prompt().text().to_owned();
             let _ = self.ctl.send(CtlMsg::SaveFilter(text));

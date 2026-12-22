@@ -5,13 +5,14 @@
 //! recorded once the watches have synced and then every metrics interval.
 //! `h` `l` / arrows / `Tab` pick a tile and `Enter` opens its list.
 
+use crate::multi::Watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use k9rs_core::{Action, KeyCode, WatchEvent};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription, fetch};
+use k9rs_kube::{MetricsState, MetricsSubscription, fetch};
 use k9rs_resources::MetricsSample;
 use k9rs_tui::charts::{PulseSample, PulseView};
 use k9rs_tui::{Component, KeyHint, Theme};
@@ -260,11 +261,11 @@ impl Component for SharedPulses {
 /// What the feeding task needs. Dropping the task drops the subscriptions.
 pub struct PulseArgs {
     /// Pods watch.
-    pub pods: SharedSubscription,
+    pub pods: Watch,
     /// Deployments watch.
-    pub deployments: SharedSubscription,
+    pub deployments: Watch,
     /// Events watch.
-    pub events: SharedSubscription,
+    pub events: Watch,
     /// Node metrics.
     pub metrics: MetricsSubscription,
     /// Sampling interval.
@@ -286,9 +287,9 @@ pub async fn run(mut a: PulseArgs) {
     let mut metrics_open = true;
     loop {
         tokio::select! {
-            Some(e) = a.pods.rx.recv() => data.pod(e),
-            Some(e) = a.deployments.rx.recv() => data.deployment(e),
-            Some(e) = a.events.rx.recv() => data.event(e),
+            Some(e) = a.pods.recv() => data.pod(e),
+            Some(e) = a.deployments.recv() => data.deployment(e),
+            Some(e) = a.events.recv() => data.event(e),
             changed = a.metrics.rx.changed(), if metrics_open => {
                 if changed.is_err() {
                     metrics_open = false;

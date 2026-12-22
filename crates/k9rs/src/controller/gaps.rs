@@ -112,9 +112,18 @@ impl AppController {
 
     // ------------------------------------------------------------ read-only
 
-    /// Does the context's `readOnly: true` forbid switching writes on?
-    fn read_only_locked(&self) -> bool {
-        self.context_read_only == Some(true) && !self.cfg.allow_read_only_override
+    // Read-only mode has this one owner. Precedence: `--readonly`, then the
+    // context's `readOnly`, then the global one, then `:readonly`, which can
+    // add the restriction but not lift a configured one.
+
+    /// What forbids switching writes on, if anything does.
+    fn read_only_lock(&self) -> Option<&'static str> {
+        if self.cfg.cli_read_only {
+            return Some("k9rs was started with --readonly");
+        }
+        let configured = self.context_read_only.unwrap_or(self.cfg.state.read_only);
+        (configured && !self.cfg.allow_read_only_override)
+            .then_some("the configuration sets readOnly: true")
     }
 
     /// The mode a freshly connected context starts in: `--readonly`, else the
@@ -138,8 +147,8 @@ impl AppController {
             self.act(Action::Status(format!("{state} read-only")));
         } else if on {
             self.set_read_only(true);
-        } else if self.read_only_locked() {
-            self.err("this context sets readOnly: true, so it cannot be switched off here");
+        } else if let Some(why) = self.read_only_lock() {
+            self.err(format!("{why}, so it cannot be switched off here"));
         } else {
             let token = PICKER_TOKENS + self.next_id;
             self.next_id += 1;

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use k9rs_config::k9s::Jump;
 use k9rs_config::k9s::settings::Logger;
-use k9rs_config::state::StateFile;
 use k9rs_core::{
     Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Row,
     Scope,
@@ -30,17 +30,20 @@ use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
+use crate::hotkeys::Hotkeys;
 use crate::kubeconfig_watch::KubeconfigWatcher;
 use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi::Namespaces;
+use crate::nsstate;
 use crate::palette::Recent;
 use crate::pf::{self, PfSession};
 use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
-use crate::theme_setup::{self, ThemeSource};
+use crate::theme_setup::ThemeSource;
 
+mod configured;
 mod extras;
 mod gaps;
 mod panels;
@@ -101,6 +104,12 @@ pub struct ControllerConfig {
     pub views: BTreeMap<String, Vec<String>>,
     /// Filter applied when a kind is opened (`k9rs.default_filters`).
     pub default_filters: BTreeMap<String, String>,
+    /// `hotkeys.yaml`, for the help view.
+    pub hotkeys: Arc<Hotkeys>,
+    /// `jumps.yaml`, by source `group/version/resource`.
+    pub jumps: BTreeMap<String, Jump>,
+    /// `k9rs.sync_kubectl_context`.
+    pub sync_kubectl_context: bool,
 }
 
 impl ControllerConfig {
@@ -129,6 +138,9 @@ impl ControllerConfig {
             themes: None,
             views: BTreeMap::new(),
             default_filters: BTreeMap::new(),
+            hotkeys: Arc::default(),
+            jumps: BTreeMap::new(),
+            sync_kubectl_context: false,
         }
     }
 }
@@ -142,6 +154,8 @@ struct Live {
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
     forwards: PfSession,
+    /// Namespace names as last listed, for the palette.
+    namespaces: nav::NamespaceCache,
     /// Requests that got no credentials.
     auth: Option<watch::Receiver<u64>>,
 }
@@ -406,6 +420,10 @@ impl AppController {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
                 self.command(&c).await;
             }
+            CtlMsg::Hotkey {
+                command,
+                keep_history,
+            } => self.run_hotkey(&command, keep_history).await,
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
             CtlMsg::Depth(n) => {
                 self.views.truncate(n.max(1));
@@ -556,12 +574,22 @@ impl AppController {
         if self.cfg.exec.restore_port_forwards {
             self.restore_forwards(forwards.forwards());
         }
-        let context_config = self
-            .cfg
-            .config_dir
-            .as_deref()
-            .and_then(|d| theme_setup::context_config(d, &key, &context));
-        let context_read_only = context_config.as_ref().and_then(|c| c.read_only);
+        let loaded =
+            self.cfg.config_dir.as_deref().map(|d| {
+                k9rs_config::load_context_config(d, &key, &context).map_err(|e| e.summary())
+            });
+        let (context_config, context_read_only) = match loaded {
+            Some(Ok(c)) => {
+                let read_only = c.as_ref().and_then(|c| c.read_only);
+                (c, read_only)
+            }
+            // Do not guess that an unreadable file allows changes.
+            Some(Err(e)) => {
+                self.err(format!("context config, staying read-only: {e}"));
+                (None, Some(true))
+            }
+            None => (None, None),
+        };
         let configured = context_config.map(|c| c.namespace).unwrap_or_default();
         self.favorites = Favorites::open(
             self.cfg.state_path.as_deref(),
@@ -583,8 +611,10 @@ impl AppController {
             context,
             cluster: key,
             watcher,
+            namespaces: nav::NamespaceCache::default(),
         });
         self.apply_context_read_only(context_read_only);
+        self.refresh_namespaces();
         self.send_completions();
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
@@ -638,24 +668,14 @@ impl AppController {
 
     fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Namespaces> {
         let path = self.cfg.state_path.as_ref()?;
-        let st = StateFile::load(path).ok()?;
-        let ns = &st
-            .contexts
-            .get(&self.state_key(cluster, context))?
-            .namespace;
-        (!ns.is_empty()).then(|| NsArg::parse(ns).into())
+        nsstate::load(path, cluster, context).map(|ns| NsArg::parse(&ns).into())
     }
 
     fn persist_namespace(&self) {
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
             return;
         };
-        let ns = self.ns_label();
-        let key = self.state_key(&live.cluster, &live.context);
-        let saved = StateFile::update(path, |st| {
-            st.contexts.entry(key).or_default().namespace = ns;
-        });
-        if let Err(e) = saved {
+        if let Err(e) = nsstate::save(path, &live.cluster, &live.context, self.ns_label()) {
             tracing::warn!(error = %e, "cannot persist namespace");
         }
     }
@@ -689,20 +709,22 @@ impl AppController {
         self.ui(UiCmd::Header(h));
     }
 
-    /// Check `list` on the top table's resource in the background and update the badge.
-    fn check_rbac(&self, gvr: &Gvr, scope: &Scope) {
+    /// Check `list` on the top table's resource in the background and update the
+    /// badge. Several namespaces are asked about one by one.
+    fn check_rbac(&self, gvr: &Gvr, listed: &Namespaces) {
         let Some(l) = &self.live else { return };
         let access = l.access.clone();
-        let (gvr, ns) = (
-            gvr.clone(),
-            match scope {
-                Scope::Namespace(n) => Some(n.clone()),
-                _ => None,
-            },
-        );
+        let (gvr, scopes) = (gvr.clone(), listed.scopes());
         let (ui, actions) = (self.ui.clone(), self.actions.clone());
         tokio::spawn(async move {
-            let ok = access.can_i("list", &gvr, ns.as_deref()).await;
+            let mut ok = true;
+            for scope in &scopes {
+                let ns = match scope {
+                    Scope::Namespace(n) => Some(n.as_str()),
+                    _ => None,
+                };
+                ok &= access.can_i("list", &gvr, ns).await;
+            }
             let _ = ui.send(UiCmd::Rbac(if ok { Rbac::Allowed } else { Rbac::Denied }));
             let _ = actions.send(Action::Render);
         });
@@ -925,14 +947,20 @@ impl AppController {
         let store = Arc::new(Mutex::new(Store::new()));
         let mgr = live.session.reflectors();
         let sub = nav::watch(mgr, &data_gvr, &listed, desc.is_none());
-        let metrics = desc.as_ref().filter(|d| d.uses_metrics()).map(|_| {
-            let target = match (data_gvr.resource.as_str(), &scope) {
+        let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
+        let metrics = listed
+            .scopes()
+            .iter()
+            // Nodes are cluster-wide; pods are asked for namespace by namespace,
+            // which is all a namespaced user may do.
+            .map(|s| match (data_gvr.resource.as_str(), s) {
                 ("nodes", _) => MetricsTarget::Nodes,
                 (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
                 _ => MetricsTarget::Pods(None),
-            };
-            live.metrics.subscribe(target)
-        });
+            })
+            .filter(|_| uses_metrics)
+            .map(|target| live.metrics.subscribe(target))
+            .collect();
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {
@@ -997,7 +1025,7 @@ impl AppController {
             self.act(Action::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
-        self.check_rbac(&data_gvr, &scope);
+        self.check_rbac(&data_gvr, &listed);
         if let Some(ctx) = self.view_ctx() {
             let keys = self.svc.override_keys(&ctx);
             if !keys.is_empty() {
@@ -1234,7 +1262,15 @@ impl AppController {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), vec![k.to_owned(), v.to_owned()]))
-        .collect();
+        .chain(self.cfg.hotkeys.iter().map(|h| {
+            let what = if h.description.is_empty() {
+                format!(":{}", h.command)
+            } else {
+                format!("{} (:{})", h.description, h.command)
+            };
+            (h.name.clone(), vec![h.short_cut.clone(), what])
+        }))
+        .collect::<Vec<_>>();
         let cols = ["KEY", "ACTION"].map(ColumnSpec::text).to_vec();
         self.push_static("help", Special::Help, cols, rows);
     }
@@ -1279,10 +1315,13 @@ impl AppController {
             ..HeaderInfo::default()
         }));
         match self.connect(Some(name)).await {
-            Ok(()) => match then {
-                Some(r) => self.open_resource_cmd(r).await,
-                None => Box::pin(self.open_initial()).await,
-            },
+            Ok(()) => {
+                match then {
+                    Some(r) => self.open_resource_cmd(r).await,
+                    None => Box::pin(self.open_initial()).await,
+                }
+                self.sync_kubectl_context(name);
+            }
             Err(e) => self.connect_failed(Some(name), &e),
         }
     }
@@ -1368,7 +1407,7 @@ impl AppController {
                 self.views.pop();
                 self.ui(UiCmd::PopView);
             }
-            let scope = self.namespace.clone();
+            let scope = self.active();
             self.open_helm_table(
                 crate::helm_view::Page::Releases,
                 scope,
@@ -1547,7 +1586,10 @@ impl AppController {
                     self.open_logs(&gvr, &obj, container, previous).await;
                 }
             }
-            Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
+            Intent::Drill => match self.cfg.jumps.get(&gvr.to_string()).cloned() {
+                Some(rule) if !in_containers => self.jump(&rule, &obj).await,
+                _ => self.do_drill(&gvr, &obj, ns).await,
+            },
             Intent::Events => self.open_events(&gvr, &obj),
             // Copying needs only the clipboard; the root does it.
             Intent::Copy => {}

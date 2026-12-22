@@ -1,6 +1,7 @@
 //! Controller glue for the helm, xray and diff views (a child module so it can
 //! reach the controller's state without widening its API).
 
+use crate::multi::{Namespaces, Watch};
 use std::sync::Arc;
 
 use k9rs_core::{Gvr, Key, KeyCode, ObjectKey, Scope};
@@ -64,26 +65,34 @@ impl AppController {
             self.err("not connected; use :ctx to pick a context");
             return;
         }
-        let scope = match r.namespace {
-            Some(NsArg::All | NsArg::Many(_)) => Scope::AllNamespaces,
-            Some(NsArg::Named(n)) => Scope::Namespace(n),
-            None => self.namespace.clone(),
-        };
+        let scope = r.namespace.map_or_else(|| self.active(), Namespaces::from);
         self.open_helm_table(Page::Releases, scope, SharedHelm::default());
         if let Some(f) = r.filter {
             self.act(k9rs_core::Action::SetFilter(f));
         }
     }
 
-    pub(super) fn open_helm_table(&mut self, page: Page, scope: Scope, data: SharedHelm) {
+    pub(super) fn open_helm_table(
+        &mut self,
+        page: Page,
+        listed: impl Into<Namespaces>,
+        data: SharedHelm,
+    ) {
+        let listed: Namespaces = listed.into();
+        let scope = listed.covering();
         let Some(live) = &self.live else { return };
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &k9rs_helm::rows::gvr());
-        let sub = live.session.reflectors().subscribe_metadata_selected(
-            &helm_view::secrets_gvr(),
-            &scope,
-            "owner=helm",
+        let mgr = live.session.reflectors();
+        let sub = Watch::new(
+            listed
+                .scopes()
+                .iter()
+                .map(|s| {
+                    mgr.subscribe_metadata_selected(&helm_view::secrets_gvr(), s, "owner=helm")
+                })
+                .collect(),
         );
         let ns = match &scope {
             Scope::Namespace(n) => Some(n.clone()),
@@ -91,6 +100,9 @@ impl AppController {
         };
         let title = match (&page, &ns) {
             (Page::Releases, Some(n)) => format!("helm({n})"),
+            (Page::Releases, None) if matches!(listed, Namespaces::Many(_)) => {
+                format!("helm({})", listed.label())
+            }
             (Page::Releases, None) => "helm".to_owned(),
             (Page::History(r), _) => format!("history({})", r.name),
         };
@@ -117,7 +129,7 @@ impl AppController {
         });
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
-        self.check_rbac(&helm_view::secrets_gvr(), &scope);
+        self.check_rbac(&helm_view::secrets_gvr(), &listed);
     }
 
     /// The revision a row key of the top helm table stands for.
@@ -309,7 +321,11 @@ impl AppController {
             if let Some(k) = &sel.key {
                 let gvr = top.gvr.clone();
                 let scope = k.namespace.clone().map_or(Scope::Cluster, Scope::Namespace);
-                self.push_xray(gvr, scope, Some((k.namespace.clone(), k.name.clone())));
+                self.push_xray(
+                    gvr,
+                    scope.into(),
+                    Some((k.namespace.clone(), k.name.clone())),
+                );
             }
             return true;
         }
@@ -331,11 +347,11 @@ impl AppController {
         if let Some(ns) = ns {
             self.set_namespace(ns).await;
         }
-        let scope = self.scope_for(&gvr, None).covering();
+        let scope = self.scope_for(&gvr, None);
         self.push_xray(gvr, scope, None);
     }
 
-    fn push_xray(&mut self, gvr: Gvr, scope: Scope, only: Option<(Option<String>, String)>) {
+    fn push_xray(&mut self, gvr: Gvr, scope: Namespaces, only: Option<(Option<String>, String)>) {
         let Some(live) = &self.live else { return };
         let xray = Xray::subscribe(
             live.session.reflectors(),

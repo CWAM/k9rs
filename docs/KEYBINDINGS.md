@@ -3,10 +3,9 @@
 Sources: the action table (`crates/k9rs-resources/src/actions.rs`), the keymap
 (`crates/k9rs-tui/src/keymap.rs`) and the view key handlers. An action appears
 only on kinds that support it; the footer shows what applies. `shift-x` means
-typing `X`. Keys cannot be remapped yet, except that plugins with
-`override: true` may take a built-in key.
-
-"Set image" is in the action table (`i`) but no kind currently offers it.
+typing `X`. Keys cannot be remapped, except that `k9rs.keymap: vim` in `config.yaml`
+makes the top of a list `g g`, and plugins and hot keys with `override: true`
+may take a built-in key.
 
 ## Everywhere
 
@@ -65,7 +64,8 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm) | nodes |
-| `ctrl-l` | rollback ✎ | deployments |
+| `ctrl-l` | rollback ✎ | deployments, replicasets |
+| `i` | set image ✎ | pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs |
 | `t` | trigger ✎ | cronjobs |
 | `c` / `u` | cordon / uncordon ✎ | nodes |
 
@@ -105,6 +105,55 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` open |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
 
+## Hot keys and jumps
+
+`hotkeys.yaml` (k9s format) binds a key to a `:command`:
+
+```yaml
+hotKeys:
+  deployments:
+    shortCut: Shift-1
+    description: Deployments
+    command: ':deploy'
+    keepHistory: true   # false (default): the view replaces the ones below
+    override: false     # true: take a key that is already in use
+```
+
+A key that is built in or a plugin's is not bound without `override: true`;
+this is reported at start. `ctrl-c` cannot be taken. `$NAME`, `$NAMESPACE`,
+`$CONTEXT` and `$CLUSTER` in the command stand for the selected row and the
+connection. Bound hot keys are listed in `:help`.
+
+`jumps.yaml` changes what `enter` does on a kind:
+
+```yaml
+jumps:
+  apps/v1/deployments:
+    targetGVR: v1/pods
+    labelSelector: 'app={{ .metadata.name }}'
+    fieldSelector: 'status.phase=Running'
+    targetNamespace: ''   # '' = the object's, 'all', a name or a template
+```
+
+Templates support `{{ .a.b }}` and `{{ index .a.b "key" }}`. For kinds without
+a built-in view the selectors see object metadata only.
+
+## Settings and flags that change behaviour
+
+| Setting | Does |
+|---|---|
+| per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
+| `k9rs.fps` | caps redraws per second (1 to 120, default 30) |
+| `k9rs.sync_kubectl_context` | **modifies your kubeconfig**: switching context in k9rs sets `current-context` in the file that defines the context |
+| `--refresh <seconds>` | the metrics-server poll interval (at least 1 s). Everything else is watched, so there is nothing to refresh |
+| `config import --update` | lists what changed since the last import and what would be written, then asks; `--yes` skips the question |
+
+With `sync_kubectl_context`, only the `current-context` line is rewritten
+(comments and formatting are kept), atomically and under `<file>.lock`. A file
+that cannot be edited that way is left alone and reported. When a file earlier
+in `KUBECONFIG` sets its own `current-context`, `kubectl` keeps using that one
+and k9rs says so.
+
 ## Commands
 
 | Command | Does |
@@ -127,8 +176,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 
 Read-only mode starts on with `--readonly`, else as the context's `readOnly`
 says, else as the global `readOnly`. `:readonly` changes it until the next
-context switch. A context with `readOnly: true` cannot be switched to writable
-from the UI unless `K9RS_ALLOW_READONLY_OVERRIDE=1` is set.
+context switch. `--readonly` can never be switched off. A configured
+`readOnly: true` (context or global) cannot be switched off from the UI unless
+`K9RS_ALLOW_READONLY_OVERRIDE=1` is set.
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects
 labels, `-f text` (or `~text`) is fuzzy. `k9rs.default_filters` in

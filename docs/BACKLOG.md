@@ -6,26 +6,14 @@ may have been fixed in passing; check before working on it.
 
 ## Bugs and unreachable features
 
-- **Set image is unreachable.** `i` does nothing: no descriptor in `crates/k9rs-resources/descriptors/builtin.yaml` has the `set_image` capability.
-- **Rollback on ReplicaSets is unreachable.** The action lists ReplicaSets, but their descriptor lacks the `rollback` capability.
-- **Config read but not applied:** `hotkeys.yaml`, `jumps.yaml`, `k9rs.keymap`, `k9rs.fps`, `k9rs.sync_kubectl_context`.
-- **Flags accepted but no effect:** `--refresh` (the app is watch-driven; remove or repurpose), `k9rs config import --update` (should show a diff via `diff_since_lock`).
-- **Namespace persistence:** the controller's `persisted_namespace`/`persist_namespace` should use `StateFile::context` and `StateFile::update` (names with `:` or `/`, and write safety).
-- **Logs:**
-  - Workload logs with no pods stay at "connecting" instead of saying no pods match.
-  - Scrolling with hidden (filtered) lines steps over invisible entries.
-  - `FilterSpec::matches` ignores labels, so `app=web` in a log view matches every line.
-- **Plugins:**
-  - An `override: true` plugin on a key the table itself binds (sort, movement) never fires (now also `shift-o`, `shift-left`, `shift-right`).
-  - User hotkeys don't override action keys.
 - **Exec:**
   - On Windows the stdin reader thread swallows the first key after a session.
   - A node-shell pod is left behind if k9rs is killed mid-session.
   - Restored forwards show an empty CONTAINER column.
-- **Multi-namespace views:**
-  - The RBAC badge and pod metrics ask cluster-wide, which is wrong for namespace-only users.
-  - Helm, xray, diff and pulses ignore the namespace selection.
-- **Palette:** opening it can block the controller for up to 2 s while it lists namespaces.
+- **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
+- **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
+- **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
+- **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 
 ## Performance (see `docs/performance.md`)
 

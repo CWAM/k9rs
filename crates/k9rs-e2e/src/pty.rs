@@ -359,10 +359,15 @@ pub struct Session {
     pub api: FakeApi,
     /// The terminal running k9rs.
     pub term: Term,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Session {
+    /// The kubeconfig k9rs was started with.
+    pub fn kubeconfig(&self) -> PathBuf {
+        self.dir.path().join("kubeconfig")
+    }
+
     /// Start the fake API with `opts` and k9rs with `args`. `None` if the binary is missing.
     ///
     /// # Panics
@@ -386,11 +391,7 @@ impl Session {
         let kc = dir.path().join("kubeconfig");
         api.write_kubeconfig(&kc).expect("write kubeconfig");
         let term = Term::spawn_with(&bin, &kc, args, setup);
-        Some(Self {
-            api,
-            term,
-            _dir: dir,
-        })
+        Some(Self { api, term, dir })
     }
 
     /// [`Self::start`] with default fixtures, waiting for the pods table to appear.

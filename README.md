@@ -82,7 +82,7 @@ k9rs config import                # (re)run the k9s import
 
 Then `:help` inside the app. Kubeconfigs come from the `k9rs.kubeconfigs` setting
 or `--kubeconfig`, else `$KUBECONFIG`, else `~/.kube/config`. `k9rs --help`
-lists all flags (`--refresh` is accepted but has no effect yet).
+lists all flags (`--refresh` sets the metrics poll interval; all else is watched).
 
 ## Keys
 
@@ -108,14 +108,14 @@ never writes to k9s files or kubeconfigs; kubeconfigs are referenced by path.
 | Skins, `aliases.yaml`, `plugins.yaml` and `plugins/` | Used |
 | `views.yaml` | Columns used; keys with `@namespace` are ignored |
 | `config.yaml` | Read-only, skin, mouse, header/logo, default view, shell pod, port-forward address and logger settings are used |
-| Per-context config | Skin, favourites, `lockFavorites`, `nodeShell` gate and port-forward address are used; per-context `readOnly` is **not** |
+| Per-context config | Skin, favourites, `lockFavorites`, `nodeShell` gate, port-forward address and `readOnly` are used |
 | Active namespace | Kept in `state.yaml` |
-| `hotkeys.yaml`, `jumps.yaml` | Imported but **not applied yet** |
+| `hotkeys.yaml`, `jumps.yaml` | Applied ([details](docs/KEYBINDINGS.md)); per-context hotkey files are not read |
 | Pulses, popeye, benchmarks, image scans | Not available |
 
 k9rs-only settings go under `k9rs:` in `config.yaml`, for example
-`restore_port_forwards: true` to restart saved forwards on connect. The `fps`,
-`keymap` and `sync_kubectl_context` keys are accepted but not applied yet.
+`restore_port_forwards: true` to restart saved forwards on connect, `fps`,
+`keymap: vim`, and `sync_kubectl_context` (which **modifies your kubeconfig**).
 
 ## Docs
 

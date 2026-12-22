@@ -1,7 +1,7 @@
 //! Controller glue for navigation: history, the command palette, saved and
 //! default filters, several namespaces and mixed-kind views.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use k9rs_config::state::StateFile;
@@ -29,8 +29,11 @@ const WORKLOADS: [&str; 5] = [
     "cronjobs",
 ];
 
-/// How long the palette waits for the namespace list.
+/// How long a namespace list may take.
 const NAMESPACE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Namespace names shared with the task that lists them.
+pub(super) type NamespaceCache = Arc<Mutex<Vec<String>>>;
 
 /// An open palette: its dialog token and what each entry does.
 pub(super) struct OpenPalette {
@@ -411,27 +414,40 @@ impl AppController {
 
     // -------------------------------------------------------------- palette
 
-    async fn namespace_names(&self) -> Vec<String> {
-        let Some(live) = &self.live else {
-            return Vec::new();
-        };
+    /// List the namespaces in the background for the next palette.
+    pub(super) fn refresh_namespaces(&self) {
+        let Some(live) = &self.live else { return };
+        let cache = live.namespaces.clone();
         let api: Api<k8s_openapi::api::core::v1::Namespace> =
             Api::all(live.session.client().clone());
-        let params = ListParams::default();
-        match tokio::time::timeout(NAMESPACE_TIMEOUT, api.list_metadata(&params)).await {
-            Ok(Ok(list)) => list
-                .items
-                .into_iter()
-                .filter_map(|n| n.metadata.name)
-                .collect(),
-            // Not allowed to list them: offer the ones already known.
-            _ => self.favorites.keys(),
-        }
+        tokio::spawn(async move {
+            let params = ListParams::default();
+            let listed = tokio::time::timeout(NAMESPACE_TIMEOUT, api.list_metadata(&params)).await;
+            if let Ok(Ok(list)) = listed {
+                let names = list.items.into_iter().filter_map(|n| n.metadata.name);
+                *cache.lock().unwrap_or_else(PoisonError::into_inner) = names.collect();
+            }
+        });
+    }
+
+    /// The namespaces last listed; if there are none (not allowed, or not
+    /// answered yet) the ones already known.
+    fn namespace_names(&self) -> Vec<String> {
+        let cached = self.live.as_ref().map(|l| {
+            l.namespaces
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+        self.refresh_namespaces();
+        cached
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| self.favorites.keys())
     }
 
     /// `ctrl-p`: `hints` are the footer keys of the current view.
     pub(super) async fn open_palette(&mut self, hints: &[KeyHint]) {
-        let namespaces = self.namespace_names().await;
+        let namespaces = self.namespace_names();
         let mut p = Palette::default();
         let recent = &self.recent;
         p.add_actions(recent, hints);

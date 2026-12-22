@@ -16,8 +16,13 @@ use crate::input::{map_event, map_mouse};
 
 /// How often `Action::Tick` fires (time-based columns re-format on this).
 pub const TICK_RATE: Duration = Duration::from_secs(1);
-/// Upper bound on redraws per second is `1 / RENDER_INTERVAL`.
+/// Default upper bound on redraws per second is `1 / RENDER_INTERVAL`.
 pub const RENDER_INTERVAL: Duration = Duration::from_millis(33);
+
+/// The time between frames at `fps` frames per second.
+fn frame_interval(fps: u16) -> Duration {
+    Duration::from_secs(1) / u32::from(fps.clamp(1, 120))
+}
 
 type SuspendJob = Box<dyn FnOnce() + Send>;
 
@@ -52,6 +57,7 @@ pub struct App {
     suspend_tx: UnboundedSender<SuspendJob>,
     suspend_rx: UnboundedReceiver<SuspendJob>,
     root: Box<dyn Component>,
+    render_interval: Duration,
     tx: UnboundedSender<Action>,
     rx: UnboundedReceiver<Action>,
     should_quit: bool,
@@ -68,6 +74,7 @@ impl App {
             suspend_tx,
             suspend_rx,
             root,
+            render_interval: RENDER_INTERVAL,
             tx,
             rx,
             should_quit: false,
@@ -109,6 +116,13 @@ impl App {
                 let _ = self.tx.send(follow_up);
             }
         }
+    }
+
+    /// Cap redraws at `fps` per second (`k9rs.fps`; clamped to 1..=120).
+    #[must_use]
+    pub fn with_fps(mut self, fps: u16) -> Self {
+        self.render_interval = frame_interval(fps);
+        self
     }
 
     /// A handle for running terminal-owning child processes (see [`Suspender`]).
@@ -180,7 +194,7 @@ impl App {
     {
         let mut events = EventStream::new();
         let mut tick = interval(TICK_RATE);
-        let mut render = interval(RENDER_INTERVAL);
+        let mut render = interval(self.render_interval);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         render.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -257,5 +271,12 @@ mod tests {
         assert!(!app.is_dirty());
         app.update(&Action::Resize(20, 4));
         assert!(app.is_dirty());
+    }
+
+    #[test]
+    fn the_fps_setting_sets_the_frame_interval() {
+        assert_eq!(frame_interval(10), Duration::from_millis(100));
+        assert_eq!(frame_interval(0), Duration::from_secs(1));
+        assert_eq!(frame_interval(u16::MAX), frame_interval(120));
     }
 }
