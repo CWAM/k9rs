@@ -4,7 +4,8 @@
 //! cluster and no container runtime: discovery (classic and aggregated), LIST/WATCH with
 //! selectors, `Table` and `PartialObjectMetadata` responses, create/patch/delete, `scale`,
 //! pod logs, `exec`/`attach` (an echo shell, see [`SHELL_PROMPT`]) and `portforward`
-//! (echoes bytes) over WebSocket, `metrics.k8s.io` and access reviews. Objects come from the YAML fixtures in
+//! (echoes bytes) over WebSocket, `tar` and `test -d` over a pretend filesystem
+//! ([`FakeApi::put_file`]), ephemeral containers, `metrics.k8s.io` and access reviews. Objects come from the YAML fixtures in
 //! `fixtures/` and can be mutated at runtime through [`FakeApi::store`].
 //!
 //! ```no_run
@@ -21,6 +22,7 @@
 //! as a consistent snapshot: changes between pages are visible).
 
 mod churn;
+mod files;
 mod http;
 mod patch;
 mod registry;
@@ -107,6 +109,7 @@ pub struct FakeApi {
     runtime: Option<tokio::runtime::Runtime>,
     streams: http::StreamLog,
     counts: http::CountLog,
+    files: files::SharedFs,
 }
 
 impl FakeApi {
@@ -118,7 +121,9 @@ impl FakeApi {
         let addr = listener.local_addr()?;
         let streams = http::StreamLog::default();
         let counts = http::CountLog::default();
+        let files = files::SharedFs::default();
         let shared = Arc::new(http::Shared {
+            files: files.clone(),
             counts: counts.clone(),
             streams: streams.clone(),
             store: store.clone(),
@@ -143,6 +148,7 @@ impl FakeApi {
                 runtime: None,
                 streams,
                 counts,
+                files,
             },
         ))
     }
@@ -183,6 +189,23 @@ impl FakeApi {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Put a file into a container (`ns/pod/container`) for `tar` to serve.
+    pub fn put_file(&self, container: &str, path: &str, data: impl Into<Vec<u8>>) {
+        files::lock(&self.files).put(container, path, data.into());
+    }
+
+    /// A file of a container (`ns/pod/container`).
+    pub fn file(&self, container: &str, path: &str) -> Option<Vec<u8>> {
+        files::lock(&self.files).get(container, path)
+    }
+
+    /// Make a container (`ns/pod/container`) one without a `tar` binary.
+    pub fn remove_tar(&self, container: &str) {
+        files::lock(&self.files)
+            .without_tar
+            .insert(container.to_owned());
     }
 
     /// The object store, for mutating state while a test runs.

@@ -13,13 +13,19 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::response::Response;
 use bytes::Bytes;
 use serde_json::json;
+use std::time::Duration;
+
+use crate::files::{SharedFs, lock};
 
 /// What the echo shell prints when a session starts.
 pub const PROMPT: &str = "fake$ ";
 
 const STDIN: u8 = 0;
 const STDOUT: u8 = 1;
+const STDERR: u8 = 2;
 const STATUS: u8 = 3;
+/// `v5`: the payload is the number of the stream being closed.
+const CLOSE: u8 = 255;
 
 /// Subprotocols offered for exec and attach.
 const EXEC_PROTOCOLS: [&str; 2] = ["v5.channel.k8s.io", "v4.channel.k8s.io"];
@@ -36,6 +42,104 @@ fn frame(channel: u8, payload: &[u8]) -> Message {
 /// Accept an exec/attach upgrade and run the echo shell on it.
 pub fn exec(upgrade: axum::extract::ws::WebSocketUpgrade) -> Response {
     upgrade.protocols(EXEC_PROTOCOLS).on_upgrade(shell)
+}
+
+/// Run `command` in a container: `tar` and `test -d` act on the pretend
+/// filesystem, anything else is the echo shell.
+pub(crate) fn command(
+    upgrade: axum::extract::ws::WebSocketUpgrade,
+    fs: SharedFs,
+    container: String,
+    command: Vec<String>,
+) -> Response {
+    let words: Vec<&str> = command.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["tar", ..] | ["test", "-d", _] => upgrade
+            .protocols(EXEC_PROTOCOLS)
+            .on_upgrade(move |ws| run_tool(ws, fs, container, command)),
+        _ => exec(upgrade),
+    }
+}
+
+/// An end-of-archive marker on a record boundary (as k9rs pads it).
+fn complete(tar: &[u8]) -> bool {
+    tar.len() >= 10 * 1024
+        && tar.len().is_multiple_of(10 * 1024)
+        && tar[tar.len() - 1024..].iter().all(|b| *b == 0)
+}
+
+async fn run_tool(mut ws: WebSocket, fs: SharedFs, container: String, command: Vec<String>) {
+    let words: Vec<&str> = command.iter().map(String::as_str).collect();
+    let no_tar = lock(&fs).without_tar.contains(&container);
+    let result: Result<(), (i32, String)> = match words.as_slice() {
+        // The runtime cannot start it: an error status without an exit code.
+        ["tar", ..] if no_tar => {
+            let status = json!({
+                "metadata": {}, "status": "Failure", "reason": "InternalError",
+                "message": "Internal error occurred: exec: \"tar\": executable file not found in $PATH",
+            });
+            return finish(ws, &status).await;
+        }
+        ["test", "-d", path] => {
+            if lock(&fs).is_dir(&container, path) {
+                Ok(())
+            } else {
+                Err((1, String::new()))
+            }
+        }
+        ["tar", "cf", "-", "-C", dir, name] => {
+            let archive = lock(&fs).archive(&container, dir, name);
+            match archive {
+                Ok(data) => {
+                    for chunk in data.chunks(4096) {
+                        if ws.send(frame(STDOUT, chunk)).await.is_err() {
+                            return;
+                        }
+                    }
+                    Ok(())
+                }
+                Err(message) => {
+                    let _ = ws.send(frame(STDERR, message.as_bytes())).await;
+                    Err((2, String::new()))
+                }
+            }
+        }
+        ["tar", "xf", "-", "-C", dir] => {
+            let mut data = Vec::new();
+            while !complete(&data) {
+                let Some(Ok(msg)) = ws.recv().await else {
+                    return;
+                };
+                let Message::Binary(b) = msg else { continue };
+                match b.split_first() {
+                    Some((&STDIN, chunk)) => data.extend_from_slice(chunk),
+                    Some((&CLOSE, _)) => break,
+                    _ => {}
+                }
+            }
+            let unpacked = lock(&fs).unpack(&container, dir, &data);
+            unpacked.map_err(|m| (2, m))
+        }
+        _ => Err((2, "unsupported command".into())),
+    };
+    let status = match result {
+        Ok(()) => json!({"metadata": {}, "status": "Success"}),
+        Err((code, message)) => json!({
+            "metadata": {}, "status": "Failure", "reason": "NonZeroExitCode",
+            "message": format!("command terminated with non-zero exit code: {message}"),
+            "details": {"causes": [{"reason": "ExitCode", "message": code.to_string()}]},
+        }),
+    };
+    finish(ws, &status).await;
+}
+
+/// Send the exit status and close. Input still on its way is read first:
+/// dropping the socket over it would reset the connection and lose the status.
+async fn finish(mut ws: WebSocket, status: &serde_json::Value) {
+    let _ = ws.send(frame(STATUS, status.to_string().as_bytes())).await;
+    let _ = ws.send(Message::Close(None)).await;
+    let drain = async { while let Some(Ok(_)) = ws.recv().await {} };
+    let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
 }
 
 /// Accept a port-forward upgrade for `ports`.

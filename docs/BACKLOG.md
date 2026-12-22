@@ -56,6 +56,9 @@ may have been fixed in passing; check before working on it.
   - a test for the interactive pipe mode;
   - a PTY test for the `P` source list.
 - **Pulses:** the pods tile should open a phase-filtered list.
+- **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
+- **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
+- **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
 - **Drain:** a cancel handle.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Plugins:** warn about `bash -c` plugins that substitute `$INPUT_*` unescaped.

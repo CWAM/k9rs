@@ -123,6 +123,13 @@ pub enum Command {
     },
     /// `:diff kind/name side [side]`.
     Diff(DiffCmd),
+    /// `:create`, `:apply` or `:cp`, with the rest of the line as typed.
+    Workflow {
+        /// `create`, `apply` or `cp`.
+        verb: &'static str,
+        /// Arguments (may contain paths, so no `/filter` is split off).
+        args: String,
+    },
     /// A known command with bad arguments: the usage to show.
     Invalid(String),
     /// Anything else: a resource list.
@@ -195,6 +202,13 @@ pub fn parse(input: &str) -> Option<Command> {
     let input = input.trim().trim_start_matches(':').trim();
     if input.is_empty() {
         return None;
+    }
+    let (first, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
+    if let Some(verb) = ["create", "apply", "cp"].into_iter().find(|v| *v == first) {
+        return Some(Command::Workflow {
+            verb,
+            args: args.trim().to_owned(),
+        });
     }
     // The filter swallows the rest of the line, so cut it off first.
     let (head, filter) = match input
@@ -318,6 +332,24 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Some(Command::Invalid(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn workflow_commands_keep_paths() {
+        assert_eq!(
+            parse(":cp web:/etc/hosts /tmp/hosts"),
+            Some(Command::Workflow {
+                verb: "cp",
+                args: "web:/etc/hosts /tmp/hosts".into(),
+            })
+        );
+        assert_eq!(
+            parse("create"),
+            Some(Command::Workflow {
+                verb: "create",
+                args: String::new(),
+            })
+        );
     }
 
     #[test]

@@ -120,9 +120,15 @@ pub static ACTIONS: &[ActionDef] = &[
         "create",
     )
     .via("pods/portforward"),
-    def("debug", "Debug container", &[], C::Debug, "patch")
+    def("debug", "Debug container", &["shift-d"], C::Exec, "patch")
+        .on(&["pods", "containers"])
         .via("pods/ephemeralcontainers")
-        .mutating(Confirm::YesNo),
+        .mutating(Confirm::None),
+    def("transfer", "Copy files", &["t"], C::Exec, "create")
+        .on(&["pods", "containers"])
+        .via("pods/exec")
+        .mutating(Confirm::None),
+    def("create", "Create", &["ctrl-n"], C::Yaml, "create").mutating(Confirm::None),
     def("scale", "Scale", &["s"], C::Scale, "patch")
         .via("deployments/scale")
         .mutating(Confirm::None),
