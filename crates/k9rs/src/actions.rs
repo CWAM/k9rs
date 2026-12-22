@@ -473,7 +473,15 @@ enum Bound {
 }
 
 /// Actions offered on the rows of a container list.
-const CONTAINER_ACTIONS: &[&str] = &["shell", "attach", "logs", "logs_previous", "port_forward"];
+const CONTAINER_ACTIONS: &[&str] = &[
+    "shell",
+    "attach",
+    "logs",
+    "logs_previous",
+    "port_forward",
+    "debug",
+    "transfer",
+];
 
 /// Actions whose flow opens a dialog at once, which takes over the held keys.
 /// Every other action releases them before it starts.
@@ -491,6 +499,8 @@ const DIALOG_FIRST: &[&str] = &[
     "shell",
     "attach",
     "port_forward",
+    "debug",
+    "transfer",
 ];
 
 /// Actions that have a flow in this module.
@@ -514,6 +524,9 @@ const IMPLEMENTED: &[&str] = &[
     "shell",
     "attach",
     "port_forward",
+    "debug",
+    "transfer",
+    "create",
 ];
 
 /// The `gvr_string` plugin scopes match against.
@@ -698,17 +711,26 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
     if crate::shell::on_key(ctx, rt, io, key, sel).await {
         return;
     }
-    let (Some(desc), Some(row)) = (&ctx.descriptor, &sel.key) else {
+    let Some(desc) = &ctx.descriptor else {
         return;
     };
     let ns = ctx
         .pod
         .as_ref()
         .map(|(ns, _)| ns.as_str())
-        .or(row.namespace.as_deref());
+        .or(match &sel.key {
+            Some(row) => row.namespace.as_deref(),
+            None => ctx.scope_ns.as_deref(),
+        });
     let acts = ctx.actions(desc, ns, ctx.read_only).await;
     let binds = bindings(ctx, rt, &acts);
     match lookup(&binds, key) {
+        // Needs no row: an empty table is where one creates.
+        Some(Bound::Action(def, ActionState::Enabled)) if def.id == "create" => {
+            io.hold_keys();
+            crate::create::from_table(ctx, rt, io).await;
+        }
+        _ if sel.key.is_none() => {}
         Some(Bound::Plugin(name)) => {
             plugin_exec::run_plugin(ctx, rt, io, name, sel).await;
         }
@@ -827,6 +849,27 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
             };
             let container = container.map(str::to_owned);
             crate::shell::open(ctx, rt, io, mode, ns, pod, container).await;
+        }
+        "debug" | "transfer" => {
+            let (ns, pod, container) = match &ctx.pod {
+                Some((ns, pod)) => (ns.as_str(), pod.as_str(), Some(first.name.as_str())),
+                None => (
+                    first.ns.as_deref().unwrap_or_default(),
+                    first.name.as_str(),
+                    None,
+                ),
+            };
+            if def.id == "debug" {
+                crate::debug::open(ctx, rt, io, ns, pod, container).await;
+            } else {
+                let env = crate::cp::CopyEnv {
+                    client: ctx.client.clone(),
+                    access: ctx.access.clone(),
+                    read_only: ctx.read_only,
+                    namespace: ns.to_owned(),
+                };
+                crate::cp::dialog(&env, io, ns, pod, container).await;
+            }
         }
         "edit" => {
             let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {

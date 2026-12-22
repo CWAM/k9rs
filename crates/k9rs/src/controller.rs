@@ -702,12 +702,38 @@ impl AppController {
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
             Command::Diff(d) => self.open_diff(d).await,
             Command::History => self.push_history(),
+            Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),
         }
         if again && self.views.len() > depth {
             let scope = self.active();
             self.record(Target::Command(line.to_owned()), scope);
         }
+    }
+
+    /// `:create`, `:apply`, `:cp`.
+    fn workflow(&mut self, verb: &str, args: &str) {
+        let Some(live) = &self.live else {
+            return self.err("not connected");
+        };
+        let namespace = match self.active() {
+            Namespaces::One(Scope::Namespace(n)) => n,
+            _ => live.session.default_namespace().to_owned(),
+        };
+        let current = self
+            .view_ctx()
+            .filter(|c| c.plain && c.descriptor.is_some())
+            .map(|c| c.gvr);
+        let env = crate::create::CmdEnv {
+            client: live.session.client().clone(),
+            discovery: live.discovery.clone(),
+            access: live.access.clone(),
+            read_only: self.state.read_only,
+            namespace,
+            current,
+        };
+        let (io, rt) = self.svc.flow();
+        crate::create::command(env, rt, io, verb, args);
     }
 
     async fn resource_command(&mut self, r: ResourceCmd) {
@@ -1095,6 +1121,17 @@ impl AppController {
             ("s / a", "shell (node shell on nodes) / attach"),
             ("shift-f", "port-forward"),
             (":pf", "list port-forwards (ctrl-d stops one)"),
+            ("shift-d (pods)", "add a debug container and attach"),
+            ("t (pods)", "copy files to or from a container"),
+            (
+                ":cp [ns/]pod[:c]:/path local",
+                "copy files (or the reverse)",
+            ),
+            (
+                "ctrl-n / :create [kind]",
+                "create from a template in $EDITOR",
+            ),
+            (":apply <file>", "server-side apply a manifest"),
             ("Enter", "drill down"),
             (":helm [ns]", "helm releases (Enter: history; v/m/n)"),
             (":xray <kind> [ns] / shift-x", "relationship tree"),
