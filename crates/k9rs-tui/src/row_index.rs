@@ -44,46 +44,6 @@ impl Default for Spec {
     }
 }
 
-/// Case-insensitive, then exact: the order of [`CellValue::sort_cmp`] for
-/// text, without its two allocations per comparison (which dominate a sort of
-/// 50k rows).
-fn cmp_text(a: &str, b: &str) -> Ordering {
-    let folded = if a.is_ascii() && b.is_ascii() {
-        a.bytes()
-            .map(|c| c.to_ascii_lowercase())
-            .cmp(b.bytes().map(|c| c.to_ascii_lowercase()))
-    } else {
-        a.chars()
-            .flat_map(char::to_lowercase)
-            .cmp(b.chars().flat_map(char::to_lowercase))
-    };
-    folded.then_with(|| a.cmp(b))
-}
-
-/// The order of [`Row::sort_cmp`]: typed value, missing last, then
-/// `(namespace, name)` ascending.
-fn cmp_rows(a: &Row, b: &Row, column: usize, desc: bool) -> Ordering {
-    let missing = CellValue::Missing;
-    let (x, y) = (
-        a.cells.get(column).unwrap_or(&missing),
-        b.cells.get(column).unwrap_or(&missing),
-    );
-    let value = |x: &CellValue, y: &CellValue| match (x, y) {
-        (CellValue::Text(x), CellValue::Text(y)) => cmp_text(x, y),
-        _ => x.sort_cmp(y),
-    };
-    let by_value = match (x, y) {
-        (CellValue::Missing, CellValue::Missing) => Ordering::Equal,
-        (CellValue::Missing, _) => Ordering::Greater,
-        (_, CellValue::Missing) => Ordering::Less,
-        _ if desc => value(y, x),
-        _ => value(x, y),
-    };
-    by_value
-        .then_with(|| a.key.namespace.cmp(&b.key.namespace))
-        .then_with(|| a.key.name.cmp(&b.key.name))
-}
-
 /// Write the displayed text of `row` (cells joined with single spaces), which
 /// is what filters match, into `out`.
 fn row_text(out: &mut String, row: &Row, now: Timestamp) {
@@ -125,7 +85,7 @@ impl Spec {
     }
 
     fn cmp(&self, a: &Row, b: &Row) -> Ordering {
-        cmp_rows(a, b, self.column, self.desc)
+        a.sort_cmp(b, self.column, self.desc)
     }
 
     /// Order of the shown rows: best fuzzy score first, then the sort order.
@@ -287,7 +247,7 @@ impl Index {
                 self.rows.clear();
                 self.rows.reserve(rows.len());
                 for r in rows {
-                    self.rows.insert(r.key.clone(), Arc::new(r.clone()));
+                    self.rows.insert(r.key.clone(), Arc::clone(r));
                 }
                 true
             }
@@ -298,7 +258,7 @@ impl Index {
             Delta::Reset(_) => {}
             Delta::Upsert(rows) => {
                 for r in rows {
-                    let new = Arc::new(r.clone());
+                    let new = Arc::clone(r);
                     let old = self.rows.insert(r.key.clone(), Arc::clone(&new));
                     if !bulk {
                         self.changed(&r.key, old.as_ref(), Some(&new), busy);
@@ -440,12 +400,12 @@ mod tests {
             .map(|n| status(n, "Completed"))
             .collect();
         rows.push(status("a", "Running"));
-        index.apply(&Delta::Reset(rows), false);
+        index.apply(&Delta::reset(rows), false);
         let task = index.task(s, false);
         index.install(task.run());
         assert_eq!(names(&index), ["a"]);
         for (value, shown) in [("Completed", 0), ("Running", 1)] {
-            index.apply(&Delta::Upsert(vec![status("a", value)]), false);
+            index.apply(&Delta::upsert([status("a", value)]), false);
             assert_eq!(index.len(), shown, "{value}");
         }
     }
@@ -488,7 +448,7 @@ mod tests {
             let s = spec(column, desc, filter);
             let mut index = Index::default();
             let initial: Vec<Row> = (0..80).map(|_| random_row(&mut seed)).collect();
-            index.apply(&Delta::Reset(initial), false);
+            index.apply(&Delta::reset(initial), false);
             let task = index.task(s.clone(), false);
             index.install(task.run());
 
@@ -501,7 +461,7 @@ mod tests {
                 let delta = if next(&mut seed).is_multiple_of(3) {
                     Delta::Delete(vec![row.key])
                 } else {
-                    Delta::Upsert(vec![row])
+                    Delta::upsert([row])
                 };
                 let applied = index.apply(&delta, running.is_some());
                 assert!(matches!(applied, Applied::InPlace));
@@ -519,9 +479,9 @@ mod tests {
     fn bulk_changes_during_a_task_ask_for_another_one() {
         let s = spec(0, false, "");
         let mut index = Index::default();
-        index.apply(&Delta::Reset(vec![row("b", CellValue::Int(1))]), false);
+        index.apply(&Delta::reset([row("b", CellValue::Int(1))]), false);
         let task = index.task(s.clone(), true);
-        let more = Delta::Upsert(vec![
+        let more = Delta::upsert(vec![
             row("a", CellValue::Int(1)),
             row("c", CellValue::Int(1)),
         ]);

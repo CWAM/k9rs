@@ -481,6 +481,30 @@ impl Descriptor {
         self.render_inner(obj, None, rc)
     }
 
+    /// Only the cells of the `metrics` columns of `obj`, as `(index into
+    /// [`Row::cells`], value)`: what a metrics poll can change in a row already
+    /// rendered, without computing its status, labels or other columns. Empty if
+    /// [`Self::render`] would return `None`.
+    pub fn render_metrics(&self, obj: &Value, rc: &RenderCtx<'_>) -> Vec<(usize, CellValue)> {
+        let Some(key) = ObjectKey::from_value(&self.gvr, obj) else {
+            return Vec::new();
+        };
+        let (metrics, pod_count) = self.metrics_for(&key, obj, rc);
+        let health = HealthReport::default();
+        let ctx = Ctx {
+            obj,
+            metrics,
+            pod_count,
+            health: &health,
+            cells: None,
+        };
+        self.visible(rc.all_namespaces)
+            .enumerate()
+            .filter(|(_, c)| self.columns[c.def].metrics)
+            .map(|(i, c)| (i, self.eval_col(c, &ctx)))
+            .collect()
+    }
+
     /// Render many objects, skipping nameless ones.
     pub fn render_all(&self, objs: &[Value], rc: &RenderCtx<'_>) -> Vec<Row> {
         objs.iter().filter_map(|o| self.render(o, rc)).collect()

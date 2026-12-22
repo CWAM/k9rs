@@ -34,7 +34,7 @@ pub use event::{ConnState, WatchEvent};
 pub use gvr::{Gvr, Scope};
 pub use object::ObjectKey;
 pub use quantity::Quantity;
-pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, RowStore, sort_rows};
+pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, sort_rows};
 pub use value::CellValue;
 
 /// Re-exported time types so downstream crates agree on one time library.

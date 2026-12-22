@@ -6,10 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{
-    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row, Scope,
-    Timestamp, WatchEvent,
+    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row, Scope, Timestamp,
 };
-use k9rs_kube::SharedSubscription;
+use k9rs_kube::{SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, RenderCtx};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -74,7 +73,7 @@ pub enum Watch {
     /// A single shared subscription.
     One(SharedSubscription),
     /// Several merged by [`Watch::new`].
-    Merged(UnboundedReceiver<WatchEvent>, TaskGuard),
+    Merged(UnboundedReceiver<SharedEvent>, TaskGuard),
 }
 
 impl Watch {
@@ -90,25 +89,26 @@ impl Watch {
         Self::Merged(rx, TaskGuard(task))
     }
 
-    /// The next event.
-    pub async fn recv(&mut self) -> Option<WatchEvent> {
+    /// The next event. Objects are the reflector's own (see
+    /// [`SharedSubscription::recv_shared`]).
+    pub async fn recv(&mut self) -> Option<SharedEvent> {
         match self {
-            Self::One(s) => s.rx.recv().await,
+            Self::One(s) => s.recv_shared().await,
             Self::Merged(rx, _) => rx.recv().await,
         }
     }
 }
 
-fn events(sub: SharedSubscription) -> BoxStream<'static, WatchEvent> {
+fn events(sub: SharedSubscription) -> BoxStream<'static, SharedEvent> {
     stream::unfold(
         sub,
-        |mut s| async move { s.rx.recv().await.map(|e| (e, s)) },
+        |mut s| async move { s.recv_shared().await.map(|e| (e, s)) },
     )
     .boxed()
 }
 
 /// Tag each subscription's events with its index and interleave them.
-fn tagged(subs: Vec<SharedSubscription>) -> SelectAll<BoxStream<'static, (usize, WatchEvent)>> {
+fn tagged(subs: Vec<SharedSubscription>) -> SelectAll<BoxStream<'static, (usize, SharedEvent)>> {
     stream::select_all(
         subs.into_iter()
             .enumerate()
@@ -130,58 +130,58 @@ fn key_of(o: &Value) -> Option<StoreKey> {
 /// others, and one that never syncs (forbidden namespace) does not block them.
 #[derive(Default)]
 struct Merge {
-    buffers: HashMap<usize, Vec<Value>>,
+    buffers: HashMap<usize, Vec<Arc<Value>>>,
     known: HashMap<usize, HashSet<StoreKey>>,
     started: bool,
 }
 
 impl Merge {
-    fn push(&mut self, source: usize, ev: WatchEvent) -> Vec<WatchEvent> {
+    fn push(&mut self, source: usize, ev: SharedEvent) -> Vec<SharedEvent> {
         match ev {
-            WatchEvent::Init => {
+            SharedEvent::Init => {
                 self.buffers.insert(source, Vec::new());
                 Vec::new()
             }
-            WatchEvent::InitApply(o) => {
+            SharedEvent::InitApply(o) => {
                 self.buffers.entry(source).or_default().push(o);
                 Vec::new()
             }
-            WatchEvent::InitDone => {
+            SharedEvent::InitDone => {
                 let objs = self.buffers.remove(&source).unwrap_or_default();
-                let new: HashSet<StoreKey> = objs.iter().filter_map(key_of).collect();
+                let new: HashSet<StoreKey> = objs.iter().filter_map(|o| key_of(o)).collect();
                 let old = self.known.insert(source, new.clone()).unwrap_or_default();
                 if !self.started {
                     self.started = true;
-                    return std::iter::once(WatchEvent::Init)
-                        .chain(objs.into_iter().map(WatchEvent::InitApply))
-                        .chain([WatchEvent::InitDone])
+                    return std::iter::once(SharedEvent::Init)
+                        .chain(objs.into_iter().map(SharedEvent::InitApply))
+                        .chain([SharedEvent::InitDone])
                         .collect();
                 }
                 old.difference(&new)
                     .map(|(ns, name)| {
-                        WatchEvent::Delete(json!({"metadata": {"name": name, "namespace": ns}}))
+                        SharedEvent::Delete(json!({"metadata": {"name": name, "namespace": ns}}))
                     })
-                    .chain(objs.into_iter().map(WatchEvent::Apply))
+                    .chain(objs.into_iter().map(SharedEvent::Apply))
                     .collect()
             }
-            WatchEvent::Apply(o) => {
+            SharedEvent::Apply(o) => {
                 if let Some(k) = key_of(&o) {
                     self.known.entry(source).or_default().insert(k);
                 }
-                vec![WatchEvent::Apply(o)]
+                vec![SharedEvent::Apply(o)]
             }
-            WatchEvent::Delete(o) => {
+            SharedEvent::Delete(o) => {
                 if let Some(k) = key_of(&o) {
                     self.known.entry(source).or_default().remove(&k);
                 }
-                vec![WatchEvent::Delete(o)]
+                vec![SharedEvent::Delete(o)]
             }
-            status @ WatchEvent::Status(_) => vec![status],
+            status @ SharedEvent::Status(_) => vec![status],
         }
     }
 }
 
-async fn merge(subs: Vec<SharedSubscription>, tx: UnboundedSender<WatchEvent>) {
+async fn merge(subs: Vec<SharedSubscription>, tx: UnboundedSender<SharedEvent>) {
     let mut all = tagged(subs);
     let mut state = Merge::default();
     while let Some((i, ev)) = all.next().await {
@@ -307,7 +307,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
         );
     }
     let mut all = stream::select_all(streams);
-    let mut buffers: Vec<Vec<Value>> = vec![Vec::new(); meta.len()];
+    let mut buffers: Vec<Vec<Arc<Value>>> = vec![Vec::new(); meta.len()];
     let mut dirty = false;
     let mut tick = tokio::time::interval(FLUSH);
     loop {
@@ -317,20 +317,20 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 let store = &meta[i].3;
                 let lock = || store.lock().unwrap_or_else(PoisonError::into_inner);
                 match ev {
-                    WatchEvent::Status(c) => { let _ = tx.send(Action::ConnState(c)); }
-                    WatchEvent::Init => buffers[i].clear(),
-                    WatchEvent::InitApply(o) => buffers[i].push(o),
-                    WatchEvent::InitDone => {
+                    SharedEvent::Status(c) => { let _ = tx.send(Action::ConnState(c)); }
+                    SharedEvent::Init => buffers[i].clear(),
+                    SharedEvent::InitApply(o) => buffers[i].push(o),
+                    SharedEvent::InitDone => {
                         let mut st = lock();
                         st.clear();
-                        st.extend(buffers[i].drain(..).filter_map(|o| Some((key_of(&o)?, Arc::new(o)))));
+                        st.extend(buffers[i].drain(..).filter_map(|o| Some((key_of(&o)?, o))));
                         dirty = true;
                     }
-                    WatchEvent::Apply(o) => if let Some(k) = key_of(&o) {
-                        lock().insert(k, Arc::new(o));
+                    SharedEvent::Apply(o) => if let Some(k) = key_of(&o) {
+                        lock().insert(k, o);
                         dirty = true;
                     },
-                    WatchEvent::Delete(o) => if let Some(k) = key_of(&o) {
+                    SharedEvent::Delete(o) => if let Some(k) = key_of(&o) {
                         dirty |= lock().remove(&k).is_some();
                     },
                 }
@@ -344,7 +344,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                         mixed_row(&view, gvr, kind, desc.as_deref(), o)
                     }));
                 }
-                let _ = tx.send(Action::TableDelta(view.clone(), Delta::Reset(rows)));
+                let _ = tx.send(Action::TableDelta(view.clone(), Delta::reset(rows)));
                 dirty = false;
             }
         }
@@ -355,13 +355,13 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
 mod tests {
     use super::*;
 
-    fn obj(name: &str) -> Value {
-        json!({"metadata": {"name": name, "namespace": "n"}})
+    fn obj(name: &str) -> Arc<Value> {
+        Arc::new(json!({"metadata": {"name": name, "namespace": "n"}}))
     }
 
     #[test]
     fn a_relist_of_one_source_leaves_the_others() {
-        use WatchEvent::{Apply, Delete, Init, InitApply, InitDone};
+        use SharedEvent::{Apply, Delete, Init, InitApply, InitDone};
         let mut m = Merge::default();
         for e in [Init, InitApply(obj("a"))] {
             assert!(m.push(0, e).is_empty());

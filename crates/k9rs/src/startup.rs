@@ -216,7 +216,20 @@ pub async fn run(cli: Cli) -> Result<()> {
     let stdout = || Box::new(std::io::stdout()) as Box<dyn std::io::Write>;
     let title = TerminalTitle::new(Box::new(std::io::stdout()));
     let current_title = title.current();
+    // The app's sender only exists once it owns the root.
+    let wake_tx = std::sync::Arc::new(std::sync::OnceLock::<
+        tokio::sync::mpsc::UnboundedSender<k9rs_core::Action>,
+    >::new());
+    let wake = {
+        let tx = wake_tx.clone();
+        std::sync::Arc::new(move || {
+            if let Some(tx) = tx.get() {
+                let _ = tx.send(k9rs_core::Action::Render);
+            }
+        })
+    };
     let root = Root::new(ctl_tx.clone(), ui_rx, theme.theme, mouse)
+        .with_wake(wake)
         .with_chrome(ChromeOptions {
             headless: config.ui.headless,
             logoless: config.ui.logoless,
@@ -227,6 +240,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             std::io::stdout(),
         ))));
     let mut app = App::new(Box::new(root)).with_mouse(mouse);
+    let _ = wake_tx.set(app.action_sender());
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
     }

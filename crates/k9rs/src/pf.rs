@@ -332,6 +332,11 @@ impl PfColumn {
         Self { at, added: true }
     }
 
+    /// Where cell `i` of a descriptor's row is once [`Self::fill`] has run.
+    pub fn shifted(self, i: usize) -> usize {
+        i + usize::from(self.added && i >= self.at)
+    }
+
     /// Set the marker of `row`, a `resource` object.
     pub fn fill(self, row: &mut Row, resource: &str, marks: &Marks) {
         let key = (
@@ -435,7 +440,7 @@ pub async fn run_view(view: Gvr, forwards: Forwards, tx: UnboundedSender<Action>
         }
         let rows = forwards.rows(&view);
         if shown.as_ref() != Some(&rows) {
-            let _ = tx.send(Action::TableDelta(view.clone(), Delta::Reset(rows.clone())));
+            let _ = tx.send(Action::TableDelta(view.clone(), Delta::reset(rows.clone())));
             shown = Some(rows);
         }
     }

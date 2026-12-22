@@ -1,11 +1,11 @@
 //! A live table: one background task per open table view that turns
-//! [`WatchEvent`]s into rendered [`Delta`]s, batched per flush interval.
+//! watch events into rendered [`Delta`]s, batched per flush interval.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope, WatchEvent};
+use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage};
 use kube::Client;
@@ -28,6 +28,10 @@ pub type Store = HashMap<StoreKey, Arc<Value>>;
 pub const FLUSH: Duration = Duration::from_millis(50);
 /// Minimum spacing of Table re-fetches in fallback mode.
 const TABLE_REFETCH: Duration = Duration::from_millis(500);
+/// Rows of a large initial list that are rendered and shown before the rest.
+const FIRST_PAINT: usize = 500;
+/// Smallest set rendered on several threads (and worth a first paint).
+const PARALLEL_MIN: usize = 4_000;
 
 /// Aborts the task on drop.
 pub struct TaskGuard(pub JoinHandle<()>);
@@ -160,18 +164,18 @@ impl PodCounts {
         true
     }
 
-    fn apply(&mut self, ev: &WatchEvent) -> bool {
+    fn apply(&mut self, ev: &SharedEvent) -> bool {
         match ev {
-            WatchEvent::Init => {
+            SharedEvent::Init => {
                 let had = !self.node_of.is_empty();
                 self.node_of.clear();
                 self.counts.values_mut().for_each(|c| *c = 0);
                 had
             }
-            WatchEvent::InitApply(o) | WatchEvent::Apply(o) => self.set(o, true),
-            WatchEvent::Delete(o) => self.set(o, false),
-            WatchEvent::InitDone => true,
-            WatchEvent::Status(_) => false,
+            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => self.set(o, true),
+            SharedEvent::Delete(o) => self.set(o, false),
+            SharedEvent::InitDone => true,
+            SharedEvent::Status(_) => false,
         }
     }
 
@@ -182,29 +186,11 @@ impl PodCounts {
     }
 }
 
-impl Watch {
-    /// [`Watch::recv`] without copying the objects of a single watch (see
-    /// [`SharedSubscription::recv_shared`]). Merged watches already own theirs.
-    async fn recv_shared(&mut self) -> Option<SharedEvent> {
-        if let Self::One(sub) = self {
-            return sub.recv_shared().await;
-        }
-        Some(match self.recv().await? {
-            WatchEvent::Init => SharedEvent::Init,
-            WatchEvent::InitApply(o) => SharedEvent::InitApply(Arc::new(o)),
-            WatchEvent::InitDone => SharedEvent::InitDone,
-            WatchEvent::Apply(o) => SharedEvent::Apply(Arc::new(o)),
-            WatchEvent::Delete(o) => SharedEvent::Delete(o),
-            WatchEvent::Status(c) => SharedEvent::Status(c),
-        })
-    }
-}
-
-async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<WatchEvent> {
+async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<SharedEvent> {
     let Some(sub) = p else {
         return std::future::pending().await;
     };
-    let ev = sub.rx.recv().await;
+    let ev = sub.recv_shared().await;
     if ev.is_none() {
         // A closed channel would otherwise be polled in a busy loop.
         *p = None;
@@ -231,27 +217,111 @@ impl Renderer {
         row
     }
 
-    fn rows<'a>(
-        &self,
-        objs: impl Iterator<Item = &'a Arc<Value>>,
-        metrics: Option<&MetricsSet>,
-    ) -> Vec<Row> {
+    fn render_into(&self, out: &mut Vec<Arc<Row>>, obj: &Value, rc: &RenderCtx<'_>) {
+        let mut push = |o: &Value| {
+            out.extend(self.desc.render(o, rc).map(|r| Arc::new(self.present(r))));
+        };
+        if self.containers {
+            Registry::container_objects(obj).iter().for_each(&mut push);
+        } else {
+            push(obj);
+        }
+    }
+
+    /// Render `objs`, splitting large sets over the available cores.
+    fn rows(&self, objs: &[Arc<Value>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
         let rc = RenderCtx {
             all_namespaces: self.all_ns,
             metrics,
         };
+        let render = |part: &[Arc<Value>]| {
+            let mut out = Vec::with_capacity(part.len());
+            for o in part {
+                self.render_into(&mut out, o, &rc);
+            }
+            out
+        };
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if threads < 2 || objs.len() < PARALLEL_MIN {
+            return render(objs);
+        }
+        std::thread::scope(|s| {
+            let parts: Vec<_> = objs
+                .chunks(objs.len().div_ceil(threads))
+                .map(|part| s.spawn(move || render(part)))
+                .collect();
+            let mut out = Vec::with_capacity(objs.len());
+            for part in parts {
+                match part.join() {
+                    Ok(rows) => out.extend(rows),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            out
+        })
+    }
+
+    /// The rows of `objs` whose displayed usage differs from what `cache`
+    /// holds, with only the metric cells recomputed.
+    fn metric_updates(
+        &self,
+        objs: &[Arc<Value>],
+        metrics: Option<&MetricsSet>,
+        cache: &mut RowCache,
+    ) -> Vec<Arc<Row>> {
+        let rc = RenderCtx {
+            all_namespaces: self.all_ns,
+            metrics,
+        };
+        let column = |i| self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
         let mut out = Vec::new();
         for o in objs {
-            if self.containers {
-                for c in Registry::container_objects(o) {
-                    out.extend(self.desc.render(&c, &rc));
-                }
-            } else {
-                out.extend(self.desc.render(o, &rc));
+            let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
+                continue;
+            };
+            let mut cells = self.desc.render_metrics(o, &rc);
+            cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
+            if cells.is_empty() {
+                continue;
             }
+            let mut new = Row::clone(row);
+            for (i, v) in cells {
+                if let Some(cell) = new.cells.get_mut(column(i)) {
+                    *cell = v;
+                }
+            }
+            *row = Arc::new(new);
+            out.push(Arc::clone(row));
         }
-        out.into_iter().map(|r| self.present(r)).collect()
+        out
     }
+}
+
+/// The rows last sent, kept so that a metrics poll only patches them.
+type RowCache = HashMap<StoreKey, Arc<Row>>;
+
+fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
+    if let Some(cache) = cache {
+        cache.extend(
+            rows.iter()
+                .map(|r| ((r.key.namespace.clone(), r.key.name.clone()), Arc::clone(r))),
+        );
+    }
+}
+
+/// The [`FIRST_PAINT`] objects that sort first by `(name, namespace)`, the
+/// default order of a table: what its first screens will show.
+fn first_screen(objs: &[Arc<Value>]) -> Vec<Arc<Value>> {
+    fn name_key(o: &Value) -> (Option<&str>, Option<&str>) {
+        let text = |p| o.pointer(p).and_then(Value::as_str);
+        (text("/metadata/name"), text("/metadata/namespace"))
+    }
+    let mut keyed: Vec<_> = objs.iter().map(|o| (name_key(o), o)).collect();
+    if keyed.len() > FIRST_PAINT {
+        keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.cmp(&b.0));
+        keyed.truncate(FIRST_PAINT);
+    }
+    keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
 }
 
 /// Run until the subscription closes (or the task is aborted).
@@ -310,6 +380,9 @@ pub async fn run(mut a: LiveArgs) {
         .unwrap_or_else(Instant::now);
     let mut metrics_now: Option<MetricsSet> = None;
     let mut pod_counts = PodCounts::default();
+    let mut metrics_dirty = false;
+    let mut cache: Option<RowCache> =
+        (a.metrics.is_some() && a.pods.is_none() && !r.containers).then(HashMap::new);
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -323,120 +396,162 @@ pub async fn run(mut a: LiveArgs) {
 
     loop {
         tokio::select! {
-                   ev = a.sub.recv_shared() => {
-                       let Some(ev) = ev else { break };
-                       match ev {
-                           SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
-                           _ if table_mode => table_dirty = true,
-                           SharedEvent::Init => init_buf.clear(),
-                           SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
-                           SharedEvent::InitDone => {
-                               let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                               st.clear();
-                               for o in init_buf.drain(..) {
-                                   if let Some(k) = store_key(&o) { st.insert(k, o); }
-                               }
-                               reset = true;
-                               // Draw the first rows now, not a flush interval later.
-                               tick.reset_immediately();
-                           }
-                           SharedEvent::Apply(o) => {
-                               let Some(k) = store_key(&o) else { continue };
-                               let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                               if passes(&o) {
-                                   st.insert(k.clone(), o);
-                                   pending.insert(k);
-                               } else if st.remove(&k).is_some() {
-                                   deleted.push(k);
-                               }
-                           }
-                           SharedEvent::Delete(o) => {
-                               let Some(k) = store_key(&o) else { continue };
-                               let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                               pending.remove(&k);
-                               if st.remove(&k).is_some() { deleted.push(k); }
-                           }
-                       }
-                   }
-                   marks = marks_changed(&mut a.forwards) => {
-                       if let Some((_, old)) = &mut r.marks {
-                           *old = marks;
-                           dirty_all = true;
-                       }
-                   }
-                   changed = metrics_changed(&mut a.metrics) => {
-                       metrics_now = changed;
-                       if a.pods.is_some() {
-                           pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
-                       }
-                       dirty_all = true;
-                   }
-                   Some(ev) = pod_event(&mut a.pods) => {
-                       if pod_counts.apply(&ev) {
-                           pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
-                           dirty_all = true;
-                       }
-                   }
-                   _ = tick.tick() => {
-                       if table_mode {
-                           if table_dirty && last_fetch.elapsed() >= TABLE_REFETCH {
-                               table_dirty = false;
-                               last_fetch = Instant::now();
-                               match fetch_table(&a.client, &a.data_gvr, &a.scope).await {
-                                   Ok(t) => {
-                                       let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
-                                       let rows: Vec<Row> = t.rows.iter()
-                                           .filter_map(|row| desc.render_table_row(row, &rc))
-                                           .map(|row| r.present(row))
-                                           .collect();
-                                       let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
-                                   }
-                                   Err(e) => { let _ = a.tx.send(Action::Error(e)); }
-                               }
-                           }
-                           continue;
-                       }
-                       if !reset && !dirty_all && pending.is_empty() && deleted.is_empty() {
-        continue;
+            ev = a.sub.recv() => {
+                let Some(ev) = ev else { break };
+                match ev {
+                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
+                    _ if table_mode => table_dirty = true,
+                    SharedEvent::Init => init_buf.clear(),
+                    SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
+                    SharedEvent::InitDone => {
+                        let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                        st.clear();
+                        for o in init_buf.drain(..) {
+                            if let Some(k) = store_key(&o) { st.insert(k, o); }
+                        }
+                        reset = true;
+                        // Draw the first rows now, not a flush interval later.
+                        tick.reset_immediately();
+                    }
+                    SharedEvent::Apply(o) => {
+                        let Some(k) = store_key(&o) else { continue };
+                        let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                        if passes(&o) {
+                            st.insert(k.clone(), o);
+                            pending.insert(k);
+                        } else if st.remove(&k).is_some() {
+                            deleted.push(k);
+                        }
+                    }
+                    SharedEvent::Delete(o) => {
+                        let Some(k) = store_key(&o) else { continue };
+                        let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                        pending.remove(&k);
+                        if st.remove(&k).is_some() { deleted.push(k); }
+                    }
+                }
+            }
+            marks = marks_changed(&mut a.forwards) => {
+                if let Some((_, old)) = &mut r.marks {
+                    *old = marks;
+                    dirty_all = true;
+                }
+            }
+            changed = metrics_changed(&mut a.metrics) => {
+                metrics_now = changed;
+                if a.pods.is_some() {
+                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                }
+                if cache.is_some() {
+                    metrics_dirty = true;
+                } else {
+                    dirty_all = true;
+                }
+            }
+            Some(ev) = pod_event(&mut a.pods) => {
+                if pod_counts.apply(&ev) {
+                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                    dirty_all = true;
+                }
+            }
+            _ = tick.tick() => {
+                if table_mode {
+                    if table_dirty && last_fetch.elapsed() >= TABLE_REFETCH {
+                        table_dirty = false;
+                        last_fetch = Instant::now();
+                        match fetch_table(&a.client, &a.data_gvr, &a.scope).await {
+                            Ok(t) => {
+                                let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
+                                let rows: Vec<Arc<Row>> = t.rows.iter()
+                                    .filter_map(|row| desc.render_table_row(row, &rc))
+                                    .map(|row| Arc::new(r.present(row)))
+                                    .collect();
+                                let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
+                            }
+                            Err(e) => { let _ = a.tx.send(Action::Error(e)); }
+                        }
+                    }
+                    continue;
+                }
+                if !reset && !dirty_all && !metrics_dirty && pending.is_empty() && deleted.is_empty() {
+                    continue;
+                }
+                let started = Instant::now();
+                let whole = reset || dirty_all
+                    || (r.containers && !(pending.is_empty() && deleted.is_empty()));
+                // Only take `Arc`s under the lock: rendering must not
+                // block the controller's reads of the store.
+                let (all, changed): (Vec<Arc<Value>>, Vec<Arc<Value>>) = {
+                    let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    let all = if whole || metrics_dirty {
+                        st.values().cloned().collect()
+                    } else {
+                        Vec::new()
+                    };
+                    let changed = if whole {
+                        Vec::new()
+                    } else {
+                        pending.iter().filter_map(|k| st.get(k)).cloned().collect()
+                    };
+                    (all, changed)
+                };
+                let m = metrics_now.as_ref();
+                let send = |delta| {
+                    let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), delta));
+                };
+                if whole {
+                    if reset && !r.containers && all.len() >= PARALLEL_MIN {
+                        send(Delta::Reset(r.rows(&first_screen(&all), m)));
+                    }
+                    let rows = r.rows(&all, m);
+                    if let Some(cache) = &mut cache {
+                        cache.clear();
+                    }
+                    remember(&mut cache, &rows);
+                    if reset || r.containers {
+                        send(Delta::Reset(rows));
+                    } else {
+                        send(Delta::Upsert(rows));
+                    }
+                } else {
+                    if let Some(cache) = &mut cache {
+                        for k in &deleted {
+                            cache.remove(k);
+                        }
+                    }
+                    let mut rows = r.rows(&changed, m);
+                    remember(&mut cache, &rows);
+                    // After the changed rows are cached, so they compare equal.
+                    if metrics_dirty && let Some(cache) = &mut cache {
+                        rows.extend(r.metric_updates(&all, m, cache));
+                    }
+                    if !rows.is_empty() {
+                        send(Delta::Upsert(rows));
+                    }
+                    if !deleted.is_empty() {
+                        let keys = deleted.iter().map(|(ns, n)| {
+                            ObjectKey::new(a.view_gvr.clone(), ns.clone(), n.clone())
+                        }).collect();
+                        send(Delta::Delete(keys));
+                    }
+                }
+                tracing::debug!(
+                    target: "profile",
+                    reset,
+                    all = dirty_all,
+                    metrics = metrics_dirty,
+                    upserts = pending.len(),
+                    deletes = deleted.len(),
+                    ms = started.elapsed().as_secs_f64() * 1000.0,
+                    "flush"
+                );
+                reset = false;
+                dirty_all = false;
+                metrics_dirty = false;
+                pending.clear();
+                deleted.clear();
+            }
         }
-                       let started = Instant::now();
-                       let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                       let m = metrics_now.as_ref();
-                       if reset || (r.containers && (dirty_all || !pending.is_empty() || !deleted.is_empty())) {
-                           let rows = r.rows(st.values(), m);
-                           let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
-                       } else if dirty_all {
-                           let rows = r.rows(st.values(), m);
-                           let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Upsert(rows)));
-                       } else {
-                           if !pending.is_empty() {
-                               let objs: Vec<&Arc<Value>> = pending.iter().filter_map(|k| st.get(k)).collect();
-                               let rows = r.rows(objs.into_iter(), m);
-                               let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Upsert(rows)));
-                           }
-                           if !deleted.is_empty() {
-                               let keys = deleted.iter().map(|(ns, n)| {
-                                   ObjectKey::new(a.view_gvr.clone(), ns.clone(), n.clone())
-                               }).collect();
-                               let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Delete(keys)));
-                           }
-                       }
-                       drop(st);
-                       tracing::debug!(
-                           target: "profile",
-                           reset,
-                           all = dirty_all,
-                           upserts = pending.len(),
-                           deletes = deleted.len(),
-                           ms = started.elapsed().as_secs_f64() * 1000.0,
-                           "flush"
-                       );
-                       reset = false;
-                       dirty_all = false;
-                       pending.clear();
-                       deleted.clear();
-                   }
-               }
     }
 }
 
@@ -474,22 +589,21 @@ mod tests {
 
     #[test]
     fn pod_counts_follow_the_watch() {
+        use SharedEvent::{Apply, InitApply};
+        let shared = |v: Value| Arc::new(v);
         let mut c = PodCounts::default();
-        assert!(c.apply(&WatchEvent::InitApply(pod("a", Some("n1")))));
-        assert!(c.apply(&WatchEvent::InitApply(pod("b", Some("n1")))));
-        assert!(c.apply(&WatchEvent::InitApply(pod("c", Some("n2")))));
-        assert!(
-            !c.apply(&WatchEvent::InitApply(pod("p", None))),
-            "pending pod"
-        );
+        assert!(c.apply(&InitApply(shared(pod("a", Some("n1"))))));
+        assert!(c.apply(&InitApply(shared(pod("b", Some("n1"))))));
+        assert!(c.apply(&InitApply(shared(pod("c", Some("n2"))))));
+        assert!(!c.apply(&InitApply(shared(pod("p", None)))), "pending pod");
         let mut set = MetricsSet::new();
         c.fill(&mut set);
         assert_eq!(set.node_pod_count("n1"), Some(2));
         assert_eq!(set.node_pod_count("n2"), Some(1));
         // Rescheduled / updated twice: no double count.
-        assert!(!c.apply(&WatchEvent::Apply(pod("a", Some("n1")))));
-        assert!(c.apply(&WatchEvent::Apply(pod("c", Some("n1")))));
-        assert!(c.apply(&WatchEvent::Delete(pod("b", Some("n1")))));
+        assert!(!c.apply(&Apply(shared(pod("a", Some("n1"))))));
+        assert!(c.apply(&Apply(shared(pod("c", Some("n1"))))));
+        assert!(c.apply(&SharedEvent::Delete(pod("b", Some("n1")))));
         c.fill(&mut set);
         assert_eq!(set.node_pod_count("n1"), Some(2));
         assert_eq!(set.node_pod_count("n2"), Some(0), "drained node shows 0");

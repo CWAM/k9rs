@@ -18,8 +18,11 @@ async fn next_reset(
     let fut = async {
         loop {
             match rx.recv().await.expect("action channel closed") {
-                Action::TableDelta(g, Delta::Reset(rows)) if &g == view && want(&rows) => {
-                    return rows;
+                Action::TableDelta(g, Delta::Reset(rows)) if &g == view => {
+                    let rows: Vec<Row> = rows.iter().map(|r| Row::clone(r)).collect();
+                    if want(&rows) {
+                        return rows;
+                    }
                 }
                 _ => {}
             }

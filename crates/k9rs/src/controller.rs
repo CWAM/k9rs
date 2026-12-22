@@ -1016,7 +1016,7 @@ impl AppController {
             title: title.to_owned(),
         });
         self.act(Action::SetColumns(vg.clone(), cols));
-        self.act(Action::TableDelta(vg, Delta::Reset(rows)));
+        self.act(Action::TableDelta(vg, Delta::reset(rows)));
     }
 
     fn push_contexts(&mut self) {

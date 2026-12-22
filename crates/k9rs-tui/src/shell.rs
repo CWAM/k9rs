@@ -310,8 +310,8 @@ mod tests {
                 health: Health::Ok,
                 labels: std::collections::BTreeMap::default(),
             })
-            .collect();
-        s.handle_action(&Action::TableDelta(gvr(), Delta::Reset(rows)));
+            .collect::<Vec<_>>();
+        s.handle_action(&Action::TableDelta(gvr(), Delta::reset(rows)));
         s
     }
 

@@ -115,7 +115,12 @@ pub struct Root {
     prepared: Prepared,
     /// A key the command palette asked for.
     replay: Option<Key>,
+    /// Tells the app a table's background job has finished.
+    wake: Option<Wake>,
 }
+
+/// Called from a worker thread when a table has a new result to draw.
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 impl Root {
     /// A root showing a "connecting" placeholder until the controller pushes views.
@@ -152,6 +157,7 @@ impl Root {
             read_only: false,
             prepared: Prepared::default(),
             replay: None,
+            wake: None,
         }
     }
 
@@ -181,6 +187,13 @@ impl Root {
     #[must_use]
     pub fn with_clipboard(mut self, clipboard: Box<dyn Clipboard>) -> Self {
         self.clipboard = Some(clipboard);
+        self
+    }
+
+    /// Redraw as soon as a table's background filter or sort is done.
+    #[must_use]
+    pub fn with_wake(mut self, wake: Wake) -> Self {
+        self.wake = Some(wake);
         self
     }
 
@@ -263,6 +276,9 @@ impl Root {
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse)
                         .with_filter(&prepared.filter, prepared.is_default);
+                    if let Some(wake) = &self.wake {
+                        v = v.with_wake(wake.clone());
+                    }
                     if let Some((ns, name)) = prepared.selected {
                         v = v.with_selection(ns, name);
                     }
@@ -727,7 +743,7 @@ mod tests {
             health: Health::Ok,
             labels: BTreeMap::new(),
         };
-        root.handle_action(&Action::TableDelta(gvr, Delta::Reset(vec![row])));
+        root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         (root, ctl_rx)
     }
 
@@ -866,7 +882,7 @@ mod tests {
             health: Health::Ok,
             labels: BTreeMap::new(),
         };
-        root.handle_action(&Action::TableDelta(gvr, Delta::Reset(vec![row])));
+        root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         root.handle_action(&key('c'));
         assert_eq!(*copies.0.lock().unwrap(), ["n1"]);
         assert!(ctl_msgs(&mut rx).is_empty());

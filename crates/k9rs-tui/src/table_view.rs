@@ -25,7 +25,7 @@ pub const ASYNC_THRESHOLD: usize = 5_000;
 /// Above this many rows, filtering and sorting on user request (and the first
 /// fill) also run on a background job. Below it they take well under 100 ms and
 /// are done inline, so the result is on the very next frame.
-pub const INTERACTIVE_THRESHOLD: usize = 150_000;
+pub const INTERACTIVE_THRESHOLD: usize = 20_000;
 
 /// Rows per wheel notch.
 const WHEEL_STEP: isize = 3;
@@ -777,7 +777,7 @@ mod tests {
         v.handle_action(&Action::SetColumns(gvr(), cols()));
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Reset(vec![
+            Delta::reset(vec![
                 row("web-2", "Running", 0, Health::Ok),
                 row("api-1", "CrashLoopBackOff", 12, Health::Error),
                 row("db-0", "Pending", 1, Health::Warn),
@@ -823,7 +823,7 @@ mod tests {
         let mut v = view();
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Upsert(vec![row("big", "Running", 100, Health::Ok)]),
+            Delta::upsert(vec![row("big", "Running", 100, Health::Ok)]),
         ));
         v.sort = Some(SortIndicator {
             column: 3,
@@ -906,7 +906,7 @@ mod tests {
         v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(others)));
         assert_eq!(v.visible_len(), 1);
         assert_eq!(v.cursor(), 0);
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(vec![])));
+        v.handle_action(&Action::TableDelta(gvr(), Delta::reset(vec![])));
         assert_eq!(v.cursor(), 0);
         assert!(v.selected().is_none());
         // Enter on empty table emits nothing
@@ -979,7 +979,7 @@ mod tests {
         let mut v = view();
         let other = Gvr::core("v1", "services");
         assert!(
-            v.handle_action(&Action::TableDelta(other, Delta::Reset(vec![])))
+            v.handle_action(&Action::TableDelta(other, Delta::reset(vec![])))
                 .is_empty()
         );
         assert_eq!(v.visible_len(), 4);
@@ -1074,7 +1074,7 @@ mod tests {
         let mut v = view();
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Upsert(vec![
+            Delta::upsert(vec![
                 row("xxwxxexxb", "Running", 0, Health::Ok),
                 row("web", "Running", 0, Health::Ok),
             ]),
@@ -1088,7 +1088,7 @@ mod tests {
         let mut v = view();
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Reset(vec![
+            Delta::reset(vec![
                 labelled_row("a", "web"),
                 labelled_row("b", "db"),
                 labelled_row("c", "web"),
@@ -1166,11 +1166,11 @@ mod tests {
         v.handle_action(&Action::SetColumns(gvr(), cols()));
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Reset(
+            Delta::reset(
                 ["d", "b", "a", "c", "e"]
                     .iter()
                     .map(|n| row(n, "Running", 0, Health::Ok))
-                    .collect(),
+                    .collect::<Vec<_>>(),
             ),
         ));
         v
@@ -1236,7 +1236,7 @@ mod tests {
         let ts: Timestamp = "2000-01-01T00:00:00Z".parse().unwrap();
         let mut r = row("x", "", 0, Health::Ok);
         r.cells = vec![CellValue::Text("x".into()), CellValue::Timestamp(ts)];
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(vec![r])));
+        v.handle_action(&Action::TableDelta(gvr(), Delta::reset(vec![r])));
         snapshot(&mut v, 40, 4); // sets the page size
         let before = v.state.natural_width(1).unwrap();
         // Tick moves the clock on a day: "1s" becomes "5m30s".

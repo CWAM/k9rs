@@ -154,7 +154,7 @@ pub async fn run_table(mut a: TableArgs) {
     let send = |data: &SharedHelm| {
         let rows = table_rows(&data.lock(), &a.page, &a.view);
         let _ =
-            a.tx.send(Action::TableDelta(a.view.clone(), Delta::Reset(rows)));
+            a.tx.send(Action::TableDelta(a.view.clone(), Delta::reset(rows)));
     };
     // Payloads that could not be read: do not retry until they change.
     let mut broken: HashSet<(String, String)> = HashSet::new();
