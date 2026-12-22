@@ -1781,9 +1781,10 @@ dependencies = [
  "bytes",
  "clap",
  "form_urlencoded",
- "futures",
  "http",
  "jiff 1.1.1",
+ "k9rs-core",
+ "k9rs-filter",
  "serde-saphyr 3.1.0",
  "serde_json",
  "tokio",
@@ -1795,6 +1796,7 @@ version = "0.0.1"
 dependencies = [
  "nucleo-matcher",
  "regex",
+ "serde_json",
 ]
 
 [[package]]
@@ -1826,6 +1828,7 @@ dependencies = [
  "k8s-openapi",
  "k9rs-core",
  "k9rs-fakeapi",
+ "k9rs-filter",
  "k9rs-testkit",
  "kube",
  "serde",
@@ -1843,8 +1846,6 @@ name = "k9rs-mcp"
 version = "0.0.1"
 dependencies = [
  "clap",
- "http",
- "k8s-openapi",
  "k9rs-core",
  "k9rs-fakeapi",
  "k9rs-kube",
@@ -1874,6 +1875,7 @@ version = "0.0.1"
 dependencies = [
  "insta",
  "k9rs-core",
+ "k9rs-filter",
  "serde",
  "serde-saphyr 3.1.0",
  "serde_json",

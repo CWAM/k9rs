@@ -17,6 +17,7 @@
 //! passed to `build` take part; a reference to an object that was not supplied
 //! is simply not drawn.
 
+use k9rs_filter::labels_of;
 use std::collections::{BTreeMap, HashMap};
 
 use k9rs_core::{Gvr, Health, ObjectKey};
@@ -335,17 +336,6 @@ impl OwnerGraph {
 /// The `metadata.uid` of an object.
 fn uid_of(obj: &Value) -> Option<String> {
     str_at(obj.get("metadata")?, "uid")
-}
-
-fn labels_of(obj: &Value) -> BTreeMap<String, String> {
-    obj.pointer("/metadata/labels")
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn str_at(v: &Value, key: &str) -> Option<String> {

@@ -1,8 +1,8 @@
 //! What Enter does on a row: the drill-down mapping.
 
-use std::collections::BTreeMap;
-
 use k9rs_core::Gvr;
+/// The selector string of a selector object (owned by `k9rs-filter`).
+pub use k9rs_filter::selector_string;
 use serde_json::Value;
 
 /// Client-side restriction applied to a watched list.
@@ -42,43 +42,6 @@ pub enum Drill {
     Namespace(String),
     /// Show the custom resources of a CRD.
     CustomResources(Gvr),
-}
-
-/// `matchLabels` + simple `matchExpressions` of a selector object → `k=v,k in (a,b)` string.
-pub fn selector_string(sel: &Value) -> Option<String> {
-    let mut parts = Vec::new();
-    if let Some(m) = sel.get("matchLabels").and_then(Value::as_object) {
-        for (k, v) in m {
-            parts.push(format!("{k}={}", v.as_str().unwrap_or_default()));
-        }
-    }
-    if let Some(exprs) = sel.get("matchExpressions").and_then(Value::as_array) {
-        for e in exprs {
-            let key = e.get("key").and_then(Value::as_str)?;
-            let vals: Vec<&str> = e
-                .get("values")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            match e.get("operator").and_then(Value::as_str)? {
-                "In" => parts.push(format!("{key} in ({})", vals.join(","))),
-                "NotIn" => parts.push(format!("{key} notin ({})", vals.join(","))),
-                "Exists" => parts.push(key.to_owned()),
-                "DoesNotExist" => parts.push(format!("!{key}")),
-                _ => return None,
-            }
-        }
-    }
-    if parts.is_empty() {
-        // A plain `key: value` map (services).
-        let m = sel.as_object()?;
-        if m.values().all(Value::is_string) {
-            for (k, v) in m {
-                parts.push(format!("{k}={}", v.as_str().unwrap_or_default()));
-            }
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(","))
 }
 
 fn str_at<'a>(obj: &'a Value, ptr: &str) -> Option<&'a str> {
@@ -148,18 +111,8 @@ pub fn crd_target(crd: &Value) -> Option<Gvr> {
 pub fn row_matches(filter: &RowFilter, obj: &Value) -> bool {
     match filter {
         RowFilter::None => true,
-        RowFilter::Labels(sel) => {
-            let labels: BTreeMap<String, String> = obj
-                .pointer("/metadata/labels")
-                .and_then(Value::as_object)
-                .map(|m| {
-                    m.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                        .collect()
-                })
-                .unwrap_or_default();
-            k9rs_filter::LabelSelector::parse(sel).is_ok_and(|s| s.matches(&labels))
-        }
+        RowFilter::Labels(sel) => k9rs_filter::LabelSelector::parse(sel)
+            .is_ok_and(|s| s.matches(&k9rs_filter::labels_of(obj))),
         RowFilter::Node(n) => str_at(obj, "/spec/nodeName") == Some(n),
         RowFilter::Owner(n) => obj
             .pointer("/metadata/ownerReferences")

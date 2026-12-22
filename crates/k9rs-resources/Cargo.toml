@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 k9rs-core.workspace = true
+k9rs-filter.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true

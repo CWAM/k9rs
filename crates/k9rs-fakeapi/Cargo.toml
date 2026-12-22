@@ -25,9 +25,10 @@ axum = { workspace = true, features = ["ws"] }
 bytes.workspace = true
 clap.workspace = true
 form_urlencoded.workspace = true
-futures.workspace = true
 http.workspace = true
 jiff.workspace = true
+k9rs-core.workspace = true
+k9rs-filter.workspace = true
 serde_json.workspace = true
 serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
