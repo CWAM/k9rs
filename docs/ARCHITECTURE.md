@@ -25,10 +25,10 @@ Arrows point from a crate to what it depends on. There are no back-edges.
 | Crate | Depends on (workspace) | Rule |
 |---|---|---|
 | `k9rs-core` | — | No I/O, no UI. Defines every cross-crate contract. |
-| `k9rs-filter` | — | Pure text matching. |
+| `k9rs-filter` | — | Pure matching: filter text, labels and label selectors. Used by resources, kube, tui, fakeapi and the bin. |
 | `k9rs-config` | — | serde types, JSON Schema, platform paths. |
-| `k9rs-resources` | core | **No kube dependency.** Objects arrive as `serde_json::Value`. |
-| `k9rs-kube` | core | **No UI dependency.** Can power headless subcommands. |
+| `k9rs-resources` | core, filter | **No kube dependency.** Objects arrive as `serde_json::Value`. |
+| `k9rs-kube` | core, filter | **No UI dependency.** Can power headless subcommands. |
 | `k9rs-plugin` | config | Plugin model and `$VAR` expansion. |
 | `k9rs-tui` | core | **No kube dependency.** Speaks `Action`, never crossterm, to the rest of the app. |
 | `k9rs-testkit` | — | Dev-dependency only. |
@@ -139,6 +139,11 @@ actions, which are queued rather than handled recursively.
 | Action table (what each kind can do, and the keys) | `k9rs-resources` descriptors + `k9rs-tui` keymap (Phase 1) |
 | File-watch service (kubeconfig, config, skins) | `k9rs-kube`/`k9rs-config` single `notify` service (Phase 1) |
 | Filter engine | `k9rs_filter::FilterSpec` |
+| Label selectors: parsing, matching, JSON object ↔ string | `k9rs_filter::{LabelSelector, selector_string, equality_selector, labels_of}` |
+| GET of JSON documents; event lists by involved object | `k9rs_kube::fetch::{get_json, list_events}` |
+| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors) |
+| `metrics.k8s.io` quantities → usage samples | `k9rs_resources::{pod_usage, node_usage}` |
+| Hiding `managedFields` from a reader | `k9rs_resources::strip_managed_fields` |
 | Job runner (latest-wins async work) | `k9rs-jobs` (Phase 1) |
 | `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value::format_age` |
 | File locations (config, state, logs) | `k9rs_config::paths` |
