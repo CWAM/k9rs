@@ -275,6 +275,52 @@ fn every_other_kind_snapshot() {
     insta::assert_snapshot!(out);
 }
 
+/// Cluster-scoped and control-plane kinds added in wave 7 (see `builtin.yaml`).
+#[test]
+fn cluster_kinds_snapshot() {
+    let reg = reg();
+    let map: BTreeMap<String, Value> = serde_json::from_value(fixture("cluster_kinds")).unwrap();
+    let mut out = String::new();
+    for (gvr, objs) in &map {
+        let g: Gvr = gvr.parse().unwrap();
+        let d = reg.get(&g).unwrap_or_else(|| panic!("no descriptor {g}"));
+        out.push_str(&format!("===== {g}\n"));
+        out.push_str(&table(d, &items(objs), &RenderCtx::default()));
+    }
+    insta::assert_snapshot!(out);
+}
+
+/// Health colouring of the kinds that have a health function.
+#[test]
+fn cluster_kinds_health() {
+    let map: BTreeMap<String, Value> = serde_json::from_value(fixture("cluster_kinds")).unwrap();
+    let h = |gvr: &str| -> Vec<Health> {
+        let g: Gvr = gvr.parse().unwrap();
+        map[gvr]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| health_of(&g, o))
+            .collect()
+    };
+    assert_eq!(
+        h("certificates.k8s.io/v1/certificatesigningrequests"),
+        [Health::Warn, Health::Ok, Health::Error]
+    );
+    assert_eq!(
+        h("storage.k8s.io/v1/volumeattachments"),
+        [Health::Ok, Health::Error]
+    );
+    assert_eq!(
+        h("apiregistration.k8s.io/v1/apiservices"),
+        [Health::Ok, Health::Error, Health::Ok]
+    );
+    assert_eq!(
+        h("flowcontrol.apiserver.k8s.io/v1/flowschemas"),
+        [Health::Ok, Health::Warn]
+    );
+}
+
 #[test]
 fn builtin_descriptors_are_valid_and_cover_required_kinds() {
     let reg = Registry::try_builtin().expect("valid");

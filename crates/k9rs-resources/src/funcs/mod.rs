@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::metrics::MetricsSample;
 
+mod cluster;
 mod common;
 mod misc;
 mod net;
@@ -76,6 +77,7 @@ pub fn cell_fn(name: &str) -> Option<CellFn> {
         net::CELL_FNS,
         storage::CELL_FNS,
         misc::CELL_FNS,
+        cluster::CELL_FNS,
     ]
     .into_iter()
     .flatten()
@@ -91,6 +93,7 @@ pub fn health_fn(name: &str) -> Option<HealthFn> {
         workload::HEALTH_FNS,
         storage::HEALTH_FNS,
         misc::HEALTH_FNS,
+        cluster::HEALTH_FNS,
     ]
     .into_iter()
     .flatten()
@@ -108,6 +111,7 @@ pub fn cell_fn_names() -> Vec<&'static str> {
         net::CELL_FNS,
         storage::CELL_FNS,
         misc::CELL_FNS,
+        cluster::CELL_FNS,
     ]
     .into_iter()
     .flatten()

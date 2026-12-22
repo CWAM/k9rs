@@ -30,6 +30,8 @@ may take a built-in key.
 | `space`, `ctrl-space`, `ctrl-\` | mark, mark range, clear marks |
 | `w` / `ctrl-w` | wide columns |
 | `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
+| `shift-o` | sort by the selected column (k9s); again flips the direction |
+| `shift-left`, `shift-right` | move the selected column, wrapping (k9s); wide columns only when shown |
 | `enter` | drill down |
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |

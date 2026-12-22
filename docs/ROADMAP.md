@@ -175,12 +175,12 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
-  - *Partial:* 29 built-in descriptors (of about 40 planned); every other kind uses the server-side `Table`.
+  - *Partial:* 46 built-in descriptors. Every kind that k9s renders with its own `Header()` has one. The 17 added in wave 7 (priority classes, leases, ingress classes, webhook configurations, limit ranges, quotas, runtime classes, CSRs, CSI drivers and nodes, volume attachments, controller revisions, pod templates, API services, flow schemas, priority levels) have no k9s renderer: k9s shows their server Table, so their columns follow the kubectl printer columns. Every other kind uses the server-side `Table`.
 - [ ] **Virtualised table:**
   - format only the visible window
   - sort with typed values (`Quantity`, durations, ints), fixing #3793 and #4423
   - wide mode, column sort keys, marks
-  - *Partial:* windowed rendering, typed sorting, wide mode and marks work. Sort keys exist only for name, age and status.
+  - *Partial:* windowed rendering, typed sorting, wide mode and marks work. Sort keys are name, age and status, plus `shift-o` on the column the cursor is on (`shift-left`/`shift-right` move it, as in k9s). Typed sorting is tested for every column kind. No column picker yet.
 - [x] **Command and filter:**
   - `:` grammar (`:pod kube-system /re -l app=x @ctx`) with a single tested parser
   - `/` filter: regex with smart case (ripgrep), `!` inverse, `-l`, `-f` fuzzy (nucleo)
