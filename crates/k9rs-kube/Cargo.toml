@@ -26,13 +26,14 @@ glob.workspace = true
 http.workspace = true
 jiff.workspace = true
 serde-saphyr.workspace = true
+tar.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 k9rs-fakeapi.workspace = true
 tokio-tungstenite.workspace = true
 k9rs-testkit.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-std", "signal"] }
 
 # kube needs a k8s-openapi version feature selected by some crate in the build.

@@ -59,6 +59,7 @@ schemars = "1.2"
 regex = "1.13"
 sha2 = "0.10"
 similar = "2"
+tar = { version = "0.4", default-features = false }
 nucleo-matcher = "0.3"
 indexmap = "2"
 jiff = "1"
