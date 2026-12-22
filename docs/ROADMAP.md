@@ -1,6 +1,6 @@
 # k9rs Roadmap
 
-_Last updated: 2026-12-21 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
+_Last updated: 2026-12-22 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
 
 k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
 The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
@@ -20,7 +20,7 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ---
 
-## Status as of 2026-12-21
+## Status as of 2026-12-22
 
 The app covers browsing, logs, the common actions, shell/attach,
 port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is
@@ -35,7 +35,7 @@ note says what exists and what is missing.
 - **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
 - **Phase 1:** import, discovery, commands and filtering done; the rest partial.
 - **Phase 2:** most items partial; see the notes. No packaging.
-- **Phase 3:** early pieces only (JSON logs, xray, diff, Helm, node shell).
+- **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
 - **Phase 4:** the `k9rs-mcp` server.
 
 ---
@@ -210,7 +210,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - automatic reconnect that resumes with `sinceTime` (#1228, #1399, #901)
   - follow, previous, timestamps, wrap, fast horizontal scroll (#1705, #4337)
   - container picker, time ranges, save with a configurable path (#343), local-timezone timestamps (#1302)
-  - *Partial:* ring buffer with a dropped-line counter, reconnect with `sinceTime`, follow, previous, timestamps (local/UTC), wrap, container picker, time windows and save work. A workload's pod list is fixed when the view opens.
+  - *Partial:* ring buffer with a dropped-line counter, reconnect with `sinceTime`, follow, previous, timestamps (local/UTC), wrap, container picker, time windows and save work. New pods of a workload join its log view live.
 - [ ] **Native operations ([ADR-0004](adr/0004-native-operations.md)):**
   - exec/shell and attach over WebSocket v5, with a `kubectl` fallback for SPDY-only clusters
   - edit with `$EDITOR` and server-side apply, with a conflict view on failure
@@ -258,19 +258,22 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] JSON log mode: detect, pretty-print, filter by field and level, optional `jaq` expressions (#364, 147 👍).
   - *Partial:* detection, pretty form and level filter; no `jaq` expressions.
 - [ ] Pipe the visible buffer to an external command (#785). Search and highlighting work like ripgrep.
-  - *Partial:* the log view has the `|` key and search, but the app does not run the command yet.
+  - *Partial:* `|` / `:pipe` runs a command on the visible buffer (no shell unless chosen); search works. Interactive pipe mode is untested.
 
 **Navigation and workspace**
 - [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
-- [ ] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens).
+  - *Partial:* `[`/`]` history and `:history` work; no tabs or split panes.
+- [x] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens). On `ctrl-p` (`ctrl-k` is kill).
 - [ ] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
+  - *Partial:* saved/default filters and `shift-h` hide-completed work; number keys switch favourite namespaces (k9s), not pinned contexts.
 
 **Multi-scope views**
-- [ ] Choose several namespaces at once (#1679).
-- [ ] Mixed-kind views (#771) — "workloads" generalised to any user-defined set of kinds.
+- [x] Choose several namespaces at once (#1679): `:pods a,b`, `-n a,b`, multi-select in `:ns`.
+- [x] Mixed-kind views (#771) — "workloads" generalised to any user-defined set of kinds: `:pods,svc`, `:workloads`, `k9rs.views`. No mutating actions in mixed views yet.
 
 **Insight**
 - [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
+  - *Partial:* `:pulses` dashboard and `:capacity` view work; per-pod sparklines and ephemeral-storage columns not yet.
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
   - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
