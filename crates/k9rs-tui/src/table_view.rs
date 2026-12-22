@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use k9rs_core::{Action, ColumnSpec, ConnState, Gvr, Key, ObjectKey, Row, RowStore, Timestamp};
+use k9rs_core::{Action, ColumnSpec, ConnState, Delta, Gvr, Key, ObjectKey, Row, Timestamp};
 use k9rs_filter::{FilterError, FilterSpec};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -12,87 +12,39 @@ use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 use crate::jobs::{Blocking, Executor, LatestWins};
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
+use crate::row_index::{Computed, Index, Spec};
 use crate::theme::Theme;
 use crate::widgets::{
     CellHighlight, ResourceTable, RowRef, RowSource, SortDir, SortIndicator, TableState,
 };
 
-/// Above this many rows, filtering and sorting run on a background job
-/// ([`LatestWins`]) instead of the render path.
+/// Above this many rows, recomputing the table after a bulk data change runs on
+/// a background job ([`LatestWins`]), so periodic refreshes never stall input.
 pub const ASYNC_THRESHOLD: usize = 5_000;
+
+/// Above this many rows, filtering and sorting on user request (and the first
+/// fill) also run on a background job. Below it they take well under 100 ms and
+/// are done inline, so the result is on the very next frame.
+pub const INTERACTIVE_THRESHOLD: usize = 150_000;
 
 /// Rows per wheel notch.
 const WHEEL_STEP: isize = 3;
 
-/// The displayed text of a row: its cells joined with single spaces. Filters
-/// match against this text.
-fn row_text(row: &Row, now: Timestamp) -> String {
-    let mut out = String::new();
-    for c in &row.cells {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(&c.display(now));
-    }
-    out
-}
-
-/// Filter then sort: the display order for `store`. Pure, so it can run on any thread.
-///
-/// Rows are sorted by `(column, desc)` first. A plain filter keeps matching rows
-/// in that order. A fuzzy filter (`~x`, `-f x`) then re-orders the survivors by
-/// match score, best first; the sort order breaks ties (the sort is stable).
-fn compute_order(
-    store: &RowStore,
-    sort: (usize, bool),
-    filter: &FilterSpec,
-    hidden_status: Option<usize>,
-    now: Timestamp,
-) -> Vec<ObjectKey> {
-    let mut rows = store.sorted(sort.0, sort.1);
-    if let Some(col) = hidden_status {
-        rows.retain(|r| !is_completed(r, col, now));
-    }
-    if filter.is_empty() {
-        return rows.into_iter().map(|r| r.key.clone()).collect();
-    }
-    let mut hits: Vec<(u32, &Row)> = rows
-        .into_iter()
-        .filter_map(|r| {
-            filter
-                .matches_row(&row_text(r, now), &r.labels)
-                .map(|m| (m.score, r))
-        })
-        .collect();
-    if filter.ranks_by_score() {
-        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-    }
-    hits.into_iter().map(|(_, r)| r.key.clone()).collect()
-}
-
-/// Did the pod of this row finish successfully? `status` is the STATUS column.
-fn is_completed(row: &Row, status: usize, now: Timestamp) -> bool {
-    row.cells
-        .get(status)
-        .is_some_and(|c| matches!(c.display(now).as_str(), "Completed" | "Succeeded"))
-}
-
 struct View<'a> {
-    store: &'a RowStore,
-    order: &'a [ObjectKey],
+    shown: &'a Index,
     marks: &'a HashSet<ObjectKey>,
     highlights: &'a HashMap<usize, Vec<CellHighlight>>,
 }
 
 impl RowSource for View<'_> {
     fn len(&self) -> usize {
-        self.order.len()
+        self.shown.len()
     }
     fn get(&self, i: usize) -> Option<RowRef<'_>> {
-        let key = self.order.get(i)?;
+        let row = self.shown.row(i)?;
         Some(RowRef {
-            row: self.store.get(key)?,
-            marked: self.marks.contains(key),
+            row,
+            marked: !self.marks.is_empty() && self.marks.contains(&row.key),
             highlights: self.highlights.get(&i).map_or(&[], Vec::as_slice),
         })
     }
@@ -105,18 +57,16 @@ pub struct TableView {
     gvr: Gvr,
     title: String,
     columns: Vec<ColumnSpec>,
-    /// Shared so a background job can read it without copying; deltas copy on
-    /// write only while a job holds a reference.
-    store: Arc<RowStore>,
-    /// Display order: filtered and sorted.
-    order: Vec<ObjectKey>,
+    /// The rows and their display order, maintained incrementally.
+    index: Index,
     filter_text: String,
     filter: FilterSpec,
     filter_error: Option<FilterError>,
-    jobs: LatestWins<Vec<ObjectKey>>,
+    jobs: LatestWins<Computed>,
     executor: Arc<dyn Executor>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     async_threshold: usize,
+    interactive_threshold: usize,
     pending_relayout: bool,
     sort: Option<SortIndicator>,
     wide: bool,
@@ -136,6 +86,8 @@ pub struct TableView {
     default_filter: Option<String>,
     /// Row to put the cursor on once it shows up (`namespace`, `name`).
     pending_selection: Option<(Option<String>, String)>,
+    /// Set once rows have been drawn (logged for `K9RS_PROFILE`).
+    drawn: bool,
 }
 
 impl TableView {
@@ -145,8 +97,7 @@ impl TableView {
             title: gvr.resource.clone(),
             gvr,
             columns: Vec::new(),
-            store: Arc::new(RowStore::new()),
-            order: Vec::new(),
+            index: Index::default(),
             filter_text: String::new(),
             filter: FilterSpec::compile(""),
             filter_error: None,
@@ -154,6 +105,7 @@ impl TableView {
             executor: Arc::new(Blocking),
             wake: None,
             async_threshold: ASYNC_THRESHOLD,
+            interactive_threshold: INTERACTIVE_THRESHOLD,
             pending_relayout: false,
             sort: None,
             wide: false,
@@ -171,6 +123,7 @@ impl TableView {
             hide_completed: false,
             default_filter: None,
             pending_selection: None,
+            drawn: false,
         }
     }
 
@@ -237,10 +190,11 @@ impl TableView {
         self
     }
 
-    /// Row count above which filtering and sorting leave the render path
-    /// (default [`ASYNC_THRESHOLD`]).
+    /// Row count above which every filter and sort leaves the render path
+    /// (defaults: [`ASYNC_THRESHOLD`], [`INTERACTIVE_THRESHOLD`]).
     pub fn with_async_threshold(mut self, rows: usize) -> Self {
         self.async_threshold = rows;
+        self.interactive_threshold = rows;
         self
     }
 
@@ -291,7 +245,7 @@ impl TableView {
 
     /// Number of rows after filtering.
     pub fn visible_len(&self) -> usize {
-        self.order.len()
+        self.index.len()
     }
 
     /// Index of the cursor in the visible rows.
@@ -301,20 +255,22 @@ impl TableView {
 
     /// The row under the cursor.
     pub fn selected(&self) -> Option<&Row> {
-        self.order
-            .get(self.state.selected())
-            .and_then(|k| self.store.get(k))
+        self.index.row(self.state.selected())
     }
 
     /// Key of the row under the cursor.
     pub fn selected_key(&self) -> Option<&ObjectKey> {
-        self.order.get(self.state.selected())
+        self.selected().map(|r| &r.key)
     }
 
     /// Marked rows that are currently visible, in display order.
     pub fn marked_keys(&self) -> Vec<&ObjectKey> {
-        self.order
-            .iter()
+        if self.marks.is_empty() {
+            return Vec::new();
+        }
+        self.index
+            .rows()
+            .map(|r| &r.key)
             .filter(|k| self.marks.contains(*k))
             .collect()
     }
@@ -353,7 +309,7 @@ impl TableView {
 
     /// Names of the visible rows in display order (handy for tests and status).
     pub fn visible_names(&self) -> Vec<&str> {
-        self.order.iter().map(|k| k.name.as_str()).collect()
+        self.index.rows().map(|r| r.key.name.as_str()).collect()
     }
 
     fn name_column(&self) -> usize {
@@ -372,60 +328,72 @@ impl TableView {
         })
     }
 
-    /// Recompute filtered+sorted order. Small tables do it inline; large ones
-    /// submit a latest-wins job and keep showing the old order until it lands
-    /// (see [`Self::poll_jobs`]).
+    fn spec(&self) -> Spec {
+        let (column, desc) = self.sort_key();
+        Spec {
+            column,
+            desc,
+            filter: self.filter.clone(),
+            hidden_status: self.hidden_status(),
+            now: self.now,
+        }
+    }
+
+    /// Recompute after the user changed the sort, the filter or the columns.
     fn rebuild(&mut self, relayout: bool) {
-        if self.store.len() > self.async_threshold {
+        self.recompute(relayout, self.interactive_threshold);
+    }
+
+    /// Recompute the filtered and sorted rows. Up to `inline_limit` rows this
+    /// happens here; above it a latest-wins job runs and the old rows stay on
+    /// screen until it lands (see [`Self::poll_jobs`]).
+    fn recompute(&mut self, relayout: bool, inline_limit: usize) {
+        let selected = self.cursor_anchor();
+        let large = self.index.total() > inline_limit;
+        let task = self.index.task(self.spec(), large);
+        if large {
             self.pending_relayout |= relayout;
-            let (store, sort, filter, hidden, now) = (
-                Arc::clone(&self.store),
-                self.sort_key(),
-                self.filter.clone(),
-                self.hidden_status(),
-                self.now,
-            );
-            self.jobs
-                .submit(move || compute_order(&store, sort, &filter, hidden, now));
+            self.jobs.submit(move || task.run());
         } else {
             self.jobs.cancel();
-            let order = compute_order(
-                &self.store,
-                self.sort_key(),
-                &self.filter,
-                self.hidden_status(),
-                self.now,
-            );
-            self.apply_order(order, relayout);
+            self.index.install(task.run());
+            self.settle(selected, relayout);
         }
     }
 
     /// Take a finished background result, if any. Returns whether the view changed.
     fn poll_jobs(&mut self) -> bool {
-        let Some(order) = self.jobs.poll() else {
+        let Some(computed) = self.jobs.poll() else {
             return false;
         };
+        let selected = self.cursor_anchor();
+        let outdated = self.index.install(computed);
         let relayout = std::mem::take(&mut self.pending_relayout);
-        self.apply_order(order, relayout);
+        self.settle(selected, relayout);
+        if outdated {
+            // Bulk changes arrived while computing: show this result, go again.
+            self.recompute(relayout, self.async_threshold);
+        }
         true
     }
 
-    /// Install a new display order, keeping the cursor on the same object if it
+    fn cursor_anchor(&self) -> (Option<ObjectKey>, usize) {
+        let at = self.state.selected();
+        (self.selected_key().cloned(), at)
+    }
+
+    /// After the rows changed: keep the cursor on the same object if it
     /// survived, else at the same index clamped into range.
-    fn apply_order(&mut self, order: Vec<ObjectKey>, relayout: bool) {
-        let prev_key = self.order.get(self.state.selected()).cloned();
-        let prev_idx = self.state.selected();
-        self.order = order;
-        self.marks.retain(|k| self.store.get(k).is_some());
-        let pos = prev_key.and_then(|k| self.order.iter().position(|o| *o == k));
-        self.state.select(pos.unwrap_or(prev_idx), self.order.len());
+    fn settle(&mut self, (key, at): (Option<ObjectKey>, usize), relayout: bool) {
+        let pos = key.and_then(|k| self.index.position(&k));
+        self.state.select(pos.unwrap_or(at), self.index.len());
         let wanted = self.pending_selection.as_ref().and_then(|(ns, name)| {
-            self.order
-                .iter()
-                .position(|k| k.namespace == *ns && k.name == *name)
+            self.index
+                .rows()
+                .position(|r| r.key.namespace == *ns && r.key.name == *name)
         });
         if let Some(i) = wanted {
-            self.state.select(i, self.order.len());
+            self.state.select(i, self.index.len());
             self.pending_selection = None;
         }
         self.mark_anchor = None;
@@ -434,11 +402,39 @@ impl TableView {
         }
     }
 
+    fn apply_delta(&mut self, delta: &Delta) {
+        let selected = self.cursor_anchor();
+        // With nothing on screen there is nothing to keep showing meanwhile.
+        let empty = self.index.total() == 0;
+        let gone: Vec<&ObjectKey> = match delta {
+            Delta::Delete(keys) => keys.iter().collect(),
+            _ => Vec::new(),
+        };
+        let applied = self.index.apply(delta, self.jobs.is_pending());
+        for k in gone {
+            self.marks.remove(k);
+        }
+        if matches!(delta, Delta::Reset(_)) {
+            self.marks.retain(|k| self.index.contains(k));
+        }
+        match applied {
+            crate::row_index::Applied::InPlace => self.settle(selected, true),
+            crate::row_index::Applied::Rebuild => {
+                let limit = if empty {
+                    self.interactive_threshold
+                } else {
+                    self.async_threshold
+                };
+                self.recompute(true, limit);
+            }
+            crate::row_index::Applied::Deferred => self.pending_relayout = true,
+        }
+    }
+
     fn relayout(&mut self) {
         let empty = HashMap::new();
         let view = View {
-            store: &self.store,
-            order: &self.order,
+            shown: &self.index,
             marks: &self.marks,
             highlights: &empty,
         };
@@ -460,7 +456,7 @@ impl TableView {
 
     fn toggle_mark(&mut self) {
         let idx = self.state.selected();
-        if let Some(k) = self.order.get(idx).cloned() {
+        if let Some(k) = self.index.row(idx).map(|r| r.key.clone()) {
             if !self.marks.remove(&k) {
                 self.marks.insert(k);
             }
@@ -472,14 +468,14 @@ impl TableView {
         let cur = self.state.selected();
         let anchor = self.mark_anchor.unwrap_or(cur);
         let (a, b) = (anchor.min(cur), anchor.max(cur));
-        for k in self.order.iter().skip(a).take(b + 1 - a) {
-            self.marks.insert(k.clone());
+        for r in self.index.rows().skip(a).take(b + 1 - a) {
+            self.marks.insert(r.key.clone());
         }
         self.mark_anchor = Some(cur);
     }
 
     fn do_action(&mut self, id: &str) -> Vec<Action> {
-        let len = self.order.len();
+        let len = self.index.len();
         let page = isize::try_from(self.state.page_size()).unwrap_or(isize::MAX);
         match id {
             ids::UP => self.state.move_by(-1, len),
@@ -544,9 +540,9 @@ impl TableView {
         if self.filter.is_empty() {
             return out;
         }
-        let end = (self.state.offset() + self.state.page_size()).min(self.order.len());
+        let end = (self.state.offset() + self.state.page_size()).min(self.index.len());
         for i in self.state.offset()..end {
-            let Some(row) = self.order.get(i).and_then(|k| self.store.get(k)) else {
+            let Some(row) = self.index.row(i) else {
                 continue;
             };
             let cells: Vec<String> = row.cells.iter().map(|c| c.display(self.now)).collect();
@@ -595,8 +591,7 @@ impl Component for TableView {
                 vec![Action::Render]
             }
             Action::TableDelta(gvr, delta) if *gvr == self.gvr => {
-                Arc::make_mut(&mut self.store).apply(delta.clone());
-                self.rebuild(true);
+                self.apply_delta(delta);
                 vec![Action::Render]
             }
             Action::SetFilter(text) => {
@@ -626,8 +621,7 @@ impl Component for TableView {
                 self.poll_jobs();
                 // AGE text grows ("59s" -> "1m10s"): widen the column if needed.
                 let view = View {
-                    store: &self.store,
-                    order: &self.order,
+                    shown: &self.index,
                     marks: &self.marks,
                     highlights: &HashMap::new(),
                 };
@@ -645,11 +639,10 @@ impl Component for TableView {
         frame.buffer_mut().set_style(area, self.theme.body);
         // Settle the viewport first so we only highlight rows that are drawn.
         self.state
-            .fit_viewport(usize::from(area.height.saturating_sub(1)), self.order.len());
+            .fit_viewport(usize::from(area.height.saturating_sub(1)), self.index.len());
         let highlights = self.window_highlights();
         let view = View {
-            store: &self.store,
-            order: &self.order,
+            shown: &self.index,
             marks: &self.marks,
             highlights: &highlights,
         };
@@ -658,13 +651,23 @@ impl Component for TableView {
             .sorted_by(self.sort)
             .dim(self.dim);
         frame.render_stateful_widget(widget, area, &mut self.state);
+        if !self.drawn && self.index.len() > 0 {
+            self.drawn = true;
+            tracing::debug!(
+                target: "profile",
+                gvr = %self.gvr,
+                rows = self.index.len(),
+                at_us = Timestamp::now().as_microsecond(),
+                "first rows drawn"
+            );
+        }
     }
 
     fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
         if !self.mouse_enabled {
             return Vec::new();
         }
-        let len = self.order.len();
+        let len = self.index.len();
         match *event {
             MouseInput::ScrollUp => self.state.scroll_by(-WHEEL_STEP, len),
             MouseInput::ScrollDown => self.state.scroll_by(WHEEL_STEP, len),
@@ -887,7 +890,7 @@ mod tests {
     fn cursor_follows_object_and_clamps_when_rows_disappear() {
         let mut v = view();
         press(&mut v, 'G'); // web-2, index 3
-        let first = v.store.iter().next().unwrap().key.clone();
+        let first = v.index.rows().next().unwrap().key.clone();
         v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(vec![first])));
         // removing some other row keeps the cursor on web-2 if it survived
         let sel = v.selected().map(|r| r.key.name.clone());
@@ -895,8 +898,8 @@ mod tests {
         // Delete everything but one: cursor clamps.
         let keep = v.selected().unwrap().key.clone();
         let others: Vec<_> = v
-            .store
-            .iter()
+            .index
+            .rows()
             .map(|r| r.key.clone())
             .filter(|k| *k != keep)
             .collect();
@@ -1203,9 +1206,9 @@ mod tests {
         exec.run_all();
         v.handle_action(&Action::Tick);
         v.handle_action(&Action::SetFilter("default a ".into())); // job queued
-        let keys: Vec<_> = v.store.iter().map(|r| r.key.clone()).take(3).collect();
+        let keys: Vec<_> = v.index.rows().map(|r| r.key.clone()).take(3).collect();
         v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(keys)));
-        assert_eq!(v.store.len(), 2);
+        assert_eq!(v.index.total(), 2);
         exec.run_all();
         v.handle_action(&Action::Tick);
         // The stale "a" job did not clobber the synchronous result.

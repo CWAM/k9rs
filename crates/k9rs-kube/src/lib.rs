@@ -57,5 +57,5 @@ pub use portforward::{
     PortForwardConfig, PortForwardManager, PortForwardSpec, ReconnectPolicy, SavedForward,
 };
 pub use rbac::AccessCache;
-pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedSubscription};
+pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedEvent, SharedSubscription};
 pub use session::{ClusterSession, ConnectOptions, ServerVersion, Subscription};

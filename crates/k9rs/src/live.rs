@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope, WatchEvent};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription};
+use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage};
 use kube::Client;
 use serde_json::Value;
@@ -182,6 +182,24 @@ impl PodCounts {
     }
 }
 
+impl Watch {
+    /// [`Watch::recv`] without copying the objects of a single watch (see
+    /// [`SharedSubscription::recv_shared`]). Merged watches already own theirs.
+    async fn recv_shared(&mut self) -> Option<SharedEvent> {
+        if let Self::One(sub) = self {
+            return sub.recv_shared().await;
+        }
+        Some(match self.recv().await? {
+            WatchEvent::Init => SharedEvent::Init,
+            WatchEvent::InitApply(o) => SharedEvent::InitApply(Arc::new(o)),
+            WatchEvent::InitDone => SharedEvent::InitDone,
+            WatchEvent::Apply(o) => SharedEvent::Apply(Arc::new(o)),
+            WatchEvent::Delete(o) => SharedEvent::Delete(o),
+            WatchEvent::Status(c) => SharedEvent::Status(c),
+        })
+    }
+}
+
 async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<WatchEvent> {
     let Some(sub) = p else {
         return std::future::pending().await;
@@ -305,32 +323,34 @@ pub async fn run(mut a: LiveArgs) {
 
     loop {
         tokio::select! {
-                   ev = a.sub.recv() => {
+                   ev = a.sub.recv_shared() => {
                        let Some(ev) = ev else { break };
                        match ev {
-                           WatchEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
+                           SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
                            _ if table_mode => table_dirty = true,
-                           WatchEvent::Init => init_buf.clear(),
-                           WatchEvent::InitApply(o) => if passes(&o) { init_buf.push(Arc::new(o)); },
-                           WatchEvent::InitDone => {
+                           SharedEvent::Init => init_buf.clear(),
+                           SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
+                           SharedEvent::InitDone => {
                                let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                                st.clear();
                                for o in init_buf.drain(..) {
                                    if let Some(k) = store_key(&o) { st.insert(k, o); }
                                }
                                reset = true;
+                               // Draw the first rows now, not a flush interval later.
+                               tick.reset_immediately();
                            }
-                           WatchEvent::Apply(o) => {
+                           SharedEvent::Apply(o) => {
                                let Some(k) = store_key(&o) else { continue };
                                let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                                if passes(&o) {
-                                   st.insert(k.clone(), Arc::new(o));
+                                   st.insert(k.clone(), o);
                                    pending.insert(k);
                                } else if st.remove(&k).is_some() {
                                    deleted.push(k);
                                }
                            }
-                           WatchEvent::Delete(o) => {
+                           SharedEvent::Delete(o) => {
                                let Some(k) = store_key(&o) else { continue };
                                let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                                pending.remove(&k);
@@ -379,6 +399,7 @@ pub async fn run(mut a: LiveArgs) {
                        if !reset && !dirty_all && pending.is_empty() && deleted.is_empty() {
         continue;
         }
+                       let started = Instant::now();
                        let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                        let m = metrics_now.as_ref();
                        if reset || (r.containers && (dirty_all || !pending.is_empty() || !deleted.is_empty())) {
@@ -401,6 +422,15 @@ pub async fn run(mut a: LiveArgs) {
                            }
                        }
                        drop(st);
+                       tracing::debug!(
+                           target: "profile",
+                           reset,
+                           all = dirty_all,
+                           upserts = pending.len(),
+                           deletes = deleted.len(),
+                           ms = started.elapsed().as_secs_f64() * 1000.0,
+                           "flush"
+                       );
                        reset = false;
                        dirty_all = false;
                        pending.clear();

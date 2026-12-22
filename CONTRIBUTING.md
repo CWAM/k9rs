@@ -123,6 +123,9 @@ nodes and 50 000 fake pods, subscribes to all pods through `k9rs-kube`, and appe
 first snapshot and RSS to `target/bench/results.jsonl`. Options: `--nodes`, `--pods`,
 `--batch`, `--runtime`, `--keep`. Pod creation is batched through `kubectl` and takes a while.
 
+Without a cluster, `cargo xtask bench --fake` drives the release binary against the fake
+API server; see [docs/performance.md](docs/performance.md).
+
 ### Troubleshooting
 
 * **"container runtime is not running"**: start Docker Desktop, `orb start` or `colima start`.

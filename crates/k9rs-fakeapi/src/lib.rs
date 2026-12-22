@@ -17,7 +17,8 @@
 //! Known simplifications: plain HTTP only (kube-rs accepts `http://` servers), no
 //! controllers (deleting a pod does not respawn it), strategic-merge patches are applied as
 //! JSON merge patches, label-selector transitions are not synthesised as ADDED/DELETED
-//! watch events, `limit`/`continue` paging is ignored (the whole list is returned).
+//! watch events. `limit`/`continue` paging works for lists without selectors (not
+//! as a consistent snapshot: changes between pages are visible).
 
 mod churn;
 mod http;
@@ -38,6 +39,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 
+pub use http::RequestCount;
 pub use registry::Res;
 pub use store::{ApiError, EvKind, Event, Key, Store};
 pub use stream::PROMPT as SHELL_PROMPT;
@@ -104,6 +106,7 @@ pub struct FakeApi {
     tasks: Vec<JoinHandle<()>>,
     runtime: Option<tokio::runtime::Runtime>,
     streams: http::StreamLog,
+    counts: http::CountLog,
 }
 
 impl FakeApi {
@@ -114,7 +117,9 @@ impl FakeApi {
         let listener = tokio::net::TcpListener::bind(opts.bind).await?;
         let addr = listener.local_addr()?;
         let streams = http::StreamLog::default();
+        let counts = http::CountLog::default();
         let shared = Arc::new(http::Shared {
+            counts: counts.clone(),
             streams: streams.clone(),
             store: store.clone(),
             deny: opts.deny.clone(),
@@ -137,6 +142,7 @@ impl FakeApi {
                 tasks,
                 runtime: None,
                 streams,
+                counts,
             },
         ))
     }
@@ -166,6 +172,14 @@ impl FakeApi {
     /// streams opened so far, oldest first.
     pub fn stream_requests(&self) -> Vec<String> {
         self.streams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// `LIST` and `WATCH` requests served so far, per resource (see [`RequestCount`]).
+    pub fn request_counts(&self) -> std::collections::BTreeMap<String, RequestCount> {
+        self.counts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()

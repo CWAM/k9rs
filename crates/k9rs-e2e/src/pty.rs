@@ -178,7 +178,7 @@ impl Term {
     pub fn screen(&self) -> String {
         let p = self.parser.lock().unwrap_or_else(PoisonError::into_inner);
         p.screen()
-            .rows(0, COLS)
+            .rows(0, p.screen().size().1.get())
             .map(|r| r.trim_end().to_owned())
             .collect::<Vec<_>>()
             .join("\n")
@@ -188,6 +188,31 @@ impl Term {
     pub fn output(&self) -> String {
         String::from_utf8_lossy(&self.raw.lock().unwrap_or_else(PoisonError::into_inner))
             .into_owned()
+    }
+
+    /// Process id of the running program.
+    pub fn pid(&self) -> Option<u32> {
+        self.child.process_id()
+    }
+
+    /// The visible screen including colour and attribute escapes: changes when
+    /// only a highlight (such as the cursor line) moves.
+    pub fn screen_formatted(&self) -> String {
+        self.parser
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .screen()
+            .contents_formatted()
+    }
+
+    /// Frames drawn so far: the TUI hides the cursor once per draw.
+    pub fn frames(&self) -> usize {
+        self.raw
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .windows(6)
+            .filter(|w| *w == b"\x1b[?25l")
+            .count()
     }
 
     /// The background colour of the cell at (`row`, `col`).
@@ -293,6 +318,16 @@ impl Term {
 
     /// Resize the terminal.
     pub fn resize(&self, rows: u16, cols: u16) {
+        if let (Some(r), Some(c)) = (
+            std::num::NonZeroU16::new(rows),
+            std::num::NonZeroU16::new(cols),
+        ) {
+            self.parser
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .screen_mut()
+                .set_size(r, c);
+        }
         let _ = self.master.resize(PtySize {
             rows,
             cols,

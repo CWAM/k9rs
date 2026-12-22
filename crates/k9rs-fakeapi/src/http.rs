@@ -21,6 +21,19 @@ use crate::{patch, stream, synth, table};
 /// Request URIs of the streams that were opened.
 pub type StreamLog = Arc<std::sync::Mutex<Vec<String>>>;
 
+/// List and watch requests per resource: the plural, or `plural.group` outside
+/// the core group (so polls of `pods.metrics.k8s.io` are not counted as pod lists).
+pub type CountLog = Arc<std::sync::Mutex<std::collections::BTreeMap<String, RequestCount>>>;
+
+/// How often one resource was listed and watched.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RequestCount {
+    /// `LIST` requests (each page of a paginated list counts once).
+    pub list: u64,
+    /// `WATCH` requests.
+    pub watch: u64,
+}
+
 /// State shared by all handlers.
 pub struct Shared {
     /// Where opened streams are recorded.
@@ -31,6 +44,8 @@ pub struct Shared {
     pub deny: Vec<String>,
     /// Interval between lines of a followed log.
     pub log_interval: Duration,
+    /// How many list and watch requests were served.
+    pub counts: CountLog,
 }
 
 type Query = HashMap<String, String>;
@@ -494,6 +509,24 @@ impl Ctx<'_> {
                 res.plural, res.plural
             )));
         }
+        if verb == "list" || verb == "watch" {
+            let mut counts = self
+                .sh
+                .counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let key = if res.group.is_empty() {
+                res.plural.clone()
+            } else {
+                format!("{}.{}", res.plural, res.group)
+            };
+            let c = counts.entry(key).or_default();
+            if verb == "list" {
+                c.list += 1;
+            } else {
+                c.watch += 1;
+            }
+        }
         let res_ref = res;
         match (method.as_str(), name, sub) {
             ("GET", None, None) if legacy_watch || self.flag("watch") => self.watch(res_ref, ns),
@@ -571,8 +604,30 @@ impl Ctx<'_> {
         )
     }
 
+    /// The requested page of a stored resource, when the list can be paginated:
+    /// a `limit` is given and there are no selectors (which would filter after
+    /// paging). Returns the items and the `continue` token.
+    fn page(&self, res: &Res, ns: Option<&str>) -> Option<(u64, Vec<Value>, Option<String>)> {
+        let limit: usize = self.q.get("limit")?.parse().ok().filter(|n| *n > 0)?;
+        if !res.stored
+            || self.q.contains_key("labelSelector")
+            || self.q.contains_key("fieldSelector")
+        {
+            return None;
+        }
+        let after = self.q.get("continue").and_then(|t| t.split_once('/'));
+        let (rv, items, next) = self
+            .sh
+            .store
+            .list_page(&res.group, &res.plural, ns, after, limit);
+        Some((rv, items, next.map(|(ns, name)| format!("{ns}/{name}"))))
+    }
+
     fn list(&self, res: &Res, ns: Option<&str>) -> Response {
-        let (rv, items) = self.matching(res, ns);
+        let (rv, items, next) = self.page(res, ns).unwrap_or_else(|| {
+            let (rv, items) = self.matching(res, ns);
+            (rv, items, None)
+        });
         let fmt = accept_fmt(&self.accept);
         if fmt == Fmt::Table && res.stored {
             let include = self
@@ -613,9 +668,13 @@ impl Ctx<'_> {
         } else {
             res.api_version()
         };
+        let mut metadata = json!({"resourceVersion": rv.to_string()});
+        if let Some(next) = next {
+            metadata["continue"] = json!(next);
+        }
         json_resp(
             200,
-            &json!({"kind": kind, "apiVersion": api, "metadata": {"resourceVersion": rv.to_string()}, "items": items}),
+            &json!({"kind": kind, "apiVersion": api, "metadata": metadata, "items": items}),
         )
     }
 

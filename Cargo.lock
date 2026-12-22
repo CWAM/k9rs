@@ -1914,6 +1914,7 @@ dependencies = [
  "syntect",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
  "unicode-width 0.2.3",
 ]
 
