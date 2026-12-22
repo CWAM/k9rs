@@ -58,6 +58,7 @@ serde-saphyr = "3.1"
 schemars = "1.2"
 regex = "1.13"
 sha2 = "0.10"
+shell-words = "1"
 similar = "2"
 nucleo-matcher = "0.3"
 indexmap = "2"
@@ -71,7 +72,7 @@ clap = { version = "4.6", features = ["derive"] }
 color-eyre = "0.6"
 ctrlc = "3"
 miette = "7"
-rustix = { version = "1", features = ["event", "stdio"] }
+rustix = { version = "1", features = ["event", "process", "stdio"] }
 thiserror = "2"
 etcetera = "0.11"
 tracing = "0.1"

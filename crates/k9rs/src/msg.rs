@@ -45,6 +45,26 @@ pub enum CtlMsg {
     ToggleDiff,
     /// `a` in a helm values view: all / user values.
     ToggleValues,
+    /// The filter and cursor of the top table, sent before a navigation.
+    Snapshot {
+        /// `/` filter text.
+        filter: String,
+        /// The row under the cursor.
+        selected: Option<ObjectKey>,
+    },
+    /// `[`: back in the history.
+    Back,
+    /// `]`: forward in the history.
+    Forward,
+    /// `ctrl-p`: open the command palette.
+    Palette {
+        /// Footer hints of the current view (its actions and plugins).
+        hints: Vec<KeyHint>,
+    },
+    /// `ctrl-s` in the filter prompt.
+    SaveFilter(String),
+    /// Enter on the namespaces table with several rows marked.
+    Namespaces(Vec<String>),
     /// Connect and open the first view.
     Start,
     /// A time-window key was pressed in the log view.
@@ -89,6 +109,10 @@ pub enum UiCmd {
     },
     /// Push a streaming log view.
     PushLog(crate::logs::SharedLog),
+    /// Push the `:pulses` view.
+    PushPulses(crate::pulses::SharedPulses),
+    /// Push the `:capacity` view.
+    PushCapacity(crate::capacity_view::SharedCapacity),
     /// Push a text view with a diff gutter.
     PushDiff {
         /// Crumb title.
@@ -117,6 +141,21 @@ pub enum UiCmd {
     PopView,
     /// Use this theme for the chrome and every view pushed from now on.
     Theme(Box<k9rs_tui::Theme>),
+    /// How to open the table pushed next.
+    PrepareTable {
+        /// Filter to start with (empty: none).
+        filter: String,
+        /// The filter is the configured default of the kind.
+        is_default: bool,
+        /// Row to select (`namespace`, `name`).
+        selected: Option<(Option<String>, String)>,
+        /// Saved filters of the kind.
+        saved: Vec<String>,
+    },
+    /// The saved filters of the top view changed.
+    SavedFilters(Vec<String>),
+    /// Handle this key as if it was pressed (a palette action).
+    Replay(Key),
     /// Keys of the table view `view` that belong to `override: true` plugins,
     /// so the root must not give them their built-in meaning.
     Overrides {

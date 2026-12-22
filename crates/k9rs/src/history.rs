@@ -1,0 +1,217 @@
+//! Back/forward history of the places the user has been, one [`History`] per
+//! context. Pure data: the controller decides what a [`Location`] reopens.
+
+use k9rs_core::Gvr;
+
+use crate::drill::RowFilter;
+use crate::multi::Namespaces;
+
+/// Entries kept per context.
+pub const CAP: usize = 50;
+
+/// What a location shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// One kind.
+    Table {
+        /// The resource (the containers pseudo-resource's pod GVR for containers).
+        gvr: Gvr,
+        /// Client-side restriction (label selector, node, owner).
+        rows: RowFilter,
+        /// Containers of this pod (`namespace`, `name`).
+        containers_of: Option<(String, String)>,
+    },
+    /// Several kinds in one table.
+    Mixed {
+        /// View title (`pods,svc` or a view name).
+        title: String,
+        /// The kinds.
+        kinds: Vec<Gvr>,
+    },
+    /// A view reopened by running its command again (contexts, helm, xray, …).
+    Command(String),
+}
+
+/// One visited place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Location {
+    /// What is shown.
+    pub target: Target,
+    /// The namespaces the view lists.
+    pub scope: Namespaces,
+    /// The active namespace selection at the time.
+    pub active: Namespaces,
+    /// `/` filter text.
+    pub filter: String,
+    /// Selected row (`namespace`, `name`).
+    pub selected: Option<(Option<String>, String)>,
+}
+
+impl Location {
+    /// The same kind(s) in the same namespaces (filter and cursor aside).
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.target == other.target && self.scope == other.scope
+    }
+
+    /// One-line description, e.g. `pods(kube-system)`.
+    pub fn title(&self) -> String {
+        let scope = |name: &str| match &self.scope {
+            Namespaces::One(k9rs_core::Scope::Cluster) => name.to_owned(),
+            s => format!("{name}({})", s.label()),
+        };
+        match &self.target {
+            Target::Table {
+                containers_of: Some((_, pod)),
+                ..
+            } => format!("containers({pod})"),
+            Target::Table { gvr, .. } => scope(&gvr.resource),
+            Target::Mixed { title, .. } => scope(title),
+            Target::Command(c) => format!(":{c}"),
+        }
+    }
+}
+
+/// A browser-like list of locations with a current position.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    entries: Vec<Location>,
+    pos: usize,
+}
+
+impl History {
+    /// Visit `loc`: forward entries are dropped. Visiting the current place
+    /// again keeps its filter and selection.
+    pub fn record(&mut self, loc: Location) {
+        if let Some(cur) = self.entries.get_mut(self.pos)
+            && cur.same_place(&loc)
+        {
+            cur.active = loc.active;
+            return;
+        }
+        if !self.entries.is_empty() {
+            self.entries.truncate(self.pos + 1);
+        }
+        self.entries.push(loc);
+        if self.entries.len() > CAP {
+            self.entries.remove(0);
+        }
+        self.pos = self.entries.len() - 1;
+    }
+
+    /// The user closed the view on top and `loc` is showing again: step back if
+    /// that is where the history came from, else record it.
+    pub fn returned(&mut self, loc: Location) {
+        match self.pos.checked_sub(1).and_then(|i| self.entries.get(i)) {
+            Some(prev) if prev.same_place(&loc) => self.pos -= 1,
+            _ => self.record(loc),
+        }
+    }
+
+    /// Remember the filter and cursor of the current entry, if it is `place`.
+    pub fn update(&mut self, place: &Location) {
+        if let Some(cur) = self.entries.get_mut(self.pos)
+            && cur.same_place(place)
+        {
+            cur.filter.clone_from(&place.filter);
+            cur.selected.clone_from(&place.selected);
+        }
+    }
+
+    /// Move to entry `index` (oldest first) and return it.
+    pub fn jump(&mut self, index: usize) -> Option<Location> {
+        let loc = self.entries.get(index)?.clone();
+        self.pos = index;
+        Some(loc)
+    }
+
+    /// One step back.
+    pub fn back(&mut self) -> Option<Location> {
+        self.jump(self.pos.checked_sub(1)?)
+    }
+
+    /// One step forward.
+    pub fn forward(&mut self) -> Option<Location> {
+        self.jump(self.pos + 1)
+    }
+
+    /// The current entry.
+    pub fn current(&self) -> Option<&Location> {
+        self.entries.get(self.pos)
+    }
+
+    /// Index of the current entry.
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
+    /// All entries, oldest first.
+    pub fn entries(&self) -> &[Location] {
+        &self.entries
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k9rs_core::Scope;
+
+    fn loc(resource: &str) -> Location {
+        Location {
+            target: Target::Table {
+                gvr: Gvr::core("v1", resource),
+                rows: RowFilter::None,
+                containers_of: None,
+            },
+            scope: Scope::AllNamespaces.into(),
+            active: Scope::AllNamespaces.into(),
+            filter: String::new(),
+            selected: None,
+        }
+    }
+
+    fn titles(h: &History) -> Vec<String> {
+        h.entries().iter().map(Location::title).collect()
+    }
+
+    #[test]
+    fn back_forward_and_truncation() {
+        let mut h = History::default();
+        assert!(h.back().is_none());
+        for r in ["a", "b", "c"] {
+            h.record(loc(r));
+        }
+        assert_eq!(h.back(), Some(loc("b")));
+        assert_eq!(h.back(), Some(loc("a")));
+        assert!(h.back().is_none());
+        assert_eq!(h.forward(), Some(loc("b")));
+        h.record(loc("d"));
+        assert_eq!(titles(&h), ["a(all)", "b(all)", "d(all)"]);
+        assert!(h.forward().is_none());
+    }
+
+    #[test]
+    fn same_place_keeps_filter_and_returned_steps_back() {
+        let mut h = History::default();
+        h.record(loc("a"));
+        let mut seen = loc("a");
+        seen.filter = "web".into();
+        h.update(&seen);
+        h.record(loc("a"));
+        assert_eq!(h.current().map(|l| l.filter.as_str()), Some("web"));
+        h.record(loc("b"));
+        h.returned(loc("a"));
+        assert_eq!(h.position(), 0);
+        assert_eq!(h.entries().len(), 2);
+    }
+
+    #[test]
+    fn capped() {
+        let mut h = History::default();
+        for i in 0..CAP + 10 {
+            h.record(loc(&format!("r{i}")));
+        }
+        assert_eq!(h.entries().len(), CAP);
+        assert_eq!(h.position(), CAP - 1);
+        assert_eq!(h.entries()[0].title(), "r10(all)");
+    }
+}

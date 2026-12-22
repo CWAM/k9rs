@@ -165,7 +165,7 @@ fn linux_xdg_layout_full_import() {
     assert_eq!(cfg.config.k9rs.kubeconfigs, ["~/.kube/config"]);
 
     // per-context: favourites kept in config, active ns/view moved to state.
-    let ctx_cfg = fs::read_to_string(dest.join("contexts/cl/ct/config.yaml")).unwrap();
+    let ctx_cfg = fs::read_to_string(dest.join("clusters/cl/ct/config.yaml")).unwrap();
     assert!(ctx_cfg.contains("favorites"));
     let parsed: k9rs_config::k9s::ContextConfigFile = serde_saphyr::from_str(&ctx_cfg).unwrap();
     assert!(parsed.k9s.namespace.active.is_empty() && parsed.k9s.view.active.is_empty());

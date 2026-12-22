@@ -79,6 +79,14 @@
     "K9rsSection": {
       "description": "`k9rs:` section.",
       "properties": {
+        "default_filters": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Filter applied when a kind (plural resource name, e.g. `pods`) is opened.",
+          "type": "object"
+        },
         "fps": {
           "default": 30,
           "description": "UI frame rate cap.",
@@ -100,6 +108,13 @@
           },
           "type": "array"
         },
+        "logs": {
+          "$ref": "#/$defs/LogsSection",
+          "default": {
+            "json_pretty": true
+          },
+          "description": "Log settings."
+        },
         "metrics_interval_secs": {
           "default": 10,
           "description": "How often to poll metrics-server, in seconds.",
@@ -107,10 +122,26 @@
           "minimum": 0,
           "type": "integer"
         },
+        "restore_port_forwards": {
+          "default": false,
+          "description": "Start the port-forwards saved in `state.yaml` when connecting.",
+          "type": "boolean"
+        },
         "sync_kubectl_context": {
           "default": false,
           "description": "Also write the chosen context to kubectl's `current-context`.",
           "type": "boolean"
+        },
+        "views": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "default": {},
+          "description": "Named mixed-kind views: `:<name>` lists all these kinds in one table.\n`workloads` exists even when not configured.",
+          "type": "object"
         }
       },
       "type": "object"
@@ -310,6 +341,17 @@
         "textWrap": {
           "default": false,
           "description": "Wrap long lines.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LogsSection": {
+      "description": "`k9rs.logs:` section.",
+      "properties": {
+        "json_pretty": {
+          "default": true,
+          "description": "Start log views with JSON records rendered in pretty form (`J` toggles).",
           "type": "boolean"
         }
       },
@@ -521,11 +563,17 @@
     "k9rs": {
       "$ref": "#/$defs/K9rsSection",
       "default": {
+        "default_filters": {},
         "fps": 30,
         "keymap": "default",
         "kubeconfigs": [],
+        "logs": {
+          "json_pretty": true
+        },
         "metrics_interval_secs": 10,
-        "sync_kubectl_context": false
+        "restore_port_forwards": false,
+        "sync_kubectl_context": false,
+        "views": {}
       },
       "description": "k9rs-only settings."
     },

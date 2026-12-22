@@ -97,6 +97,8 @@ pub struct Prompt {
     commands: History,
     filters: History,
     completions: Vec<String>,
+    /// What [`Prompt::set_saved_filters`] put into the filter history.
+    saved: Vec<String>,
     /// `(prefix, next candidate index)` while cycling with Tab.
     tab: Option<(String, usize)>,
 }
@@ -110,6 +112,19 @@ impl Prompt {
     /// Supply the words Tab completes in command mode (resource aliases, …).
     pub fn set_completions(&mut self, words: Vec<String>) {
         self.completions = words;
+    }
+
+    /// Saved filters of the current view: ↑/↓ recall them (the latest saved
+    /// first), after the filters typed since.
+    pub fn set_saved_filters(&mut self, saved: &[String]) {
+        let typed = std::mem::take(&mut self.filters.items);
+        let old = std::mem::replace(&mut self.saved, saved.to_vec());
+        let kept = typed
+            .into_iter()
+            .filter(|t| !saved.contains(t) && !old.contains(t));
+        for f in saved.iter().cloned().chain(kept).collect::<Vec<_>>() {
+            self.filters.push(&f);
+        }
     }
 
     /// Open a prompt. Filter mode starts with `initial` (the current filter).

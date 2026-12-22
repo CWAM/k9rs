@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::cluster::fetch_table;
 use crate::drill::{RowFilter, row_matches};
+use crate::multi::Watch;
 use crate::pf;
 
 /// `(namespace, name)` of a stored object.
@@ -53,8 +54,8 @@ pub struct LiveArgs {
     pub filter: RowFilter,
     /// Show the containers of this pod (`namespace`, `name`).
     pub containers_of: Option<(String, String)>,
-    /// Watch subscription.
-    pub sub: SharedSubscription,
+    /// Watch subscription (several merged for a multi-namespace view).
+    pub sub: Watch,
     /// Metrics subscription (only when the descriptor uses metrics).
     pub metrics: Option<MetricsSubscription>,
     /// Nodes view only: a full pods watch used to fill the `PODS` column.
@@ -87,11 +88,16 @@ fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
 
 /// Build a [`MetricsSet`] from a poll result.
 pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
+    let mut set = MetricsSet::new();
+    fill_metrics(&mut set, state).then_some(set)
+}
+
+/// Add a poll result to `set`; `false` when it holds no data.
+pub fn fill_metrics(set: &mut MetricsSet, state: &MetricsState) -> bool {
     let sample = |u: &k9rs_kube::metrics::Usage| MetricsSample {
         cpu: Quantity::parse(&u.cpu).unwrap_or_default(),
         memory: Quantity::parse(&u.memory).unwrap_or_default(),
     };
-    let mut set = MetricsSet::new();
     match state {
         MetricsState::Pods(pods) => {
             for p in pods.iter() {
@@ -111,9 +117,9 @@ pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
                 set.insert_object(key, sample(&n.usage));
             }
         }
-        MetricsState::Pending | MetricsState::Unavailable => return None,
+        MetricsState::Pending | MetricsState::Unavailable => return false,
     }
-    Some(set)
+    true
 }
 
 /// Counts pods per node from a pods watch.
@@ -255,6 +261,7 @@ pub async fn run(mut a: LiveArgs) {
     let Some(desc) = a.desc.clone().or(table_desc) else {
         return;
     };
+    // Several namespaces arrive as `AllNamespaces`: the column tells them apart.
     let all_ns = matches!(a.scope, Scope::AllNamespaces) && a.namespaced;
     let mut cols = desc.column_specs(all_ns);
     let marks = a
@@ -300,7 +307,7 @@ pub async fn run(mut a: LiveArgs) {
 
     loop {
         tokio::select! {
-                   ev = a.sub.rx.recv() => {
+                   ev = a.sub.recv() => {
                        let Some(ev) = ev else { break };
                        match ev {
                            WatchEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }

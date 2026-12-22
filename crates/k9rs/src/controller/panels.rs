@@ -1,0 +1,218 @@
+//! Controller glue for `:pulses`, `:capacity` and the log pipe (a child module
+//! so it can reach the controller's state without widening its API).
+
+use k9rs_core::{Action, Gvr, Scope};
+use k9rs_kube::MetricsTarget;
+use k9rs_tui::DialogValue;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use super::{AppController, Extra, Special, ViewKind, ViewState};
+use crate::actions::suspended;
+use crate::capacity_view::{self, CapacityArgs, SharedCapacity};
+use crate::command::NsArg;
+use crate::live::TaskGuard;
+use crate::logs::SharedLog;
+use crate::msg::UiCmd;
+use crate::pipe::{self, PipeDialog, PipeRequest};
+use crate::pulses::{self, PulseArgs, SharedPulses};
+
+/// Dialog tokens of the pipe prompt start here (below the container picker's).
+const PIPE_TOKENS: u64 = 1 << 62;
+
+/// A finished pipe command.
+pub(super) struct PipeDone {
+    /// The log view it read.
+    log: SharedLog,
+    command: String,
+    /// Output to show (`None`: it had the terminal).
+    result: Result<Option<String>, String>,
+}
+
+pub(super) struct PipeState {
+    /// The open prompt: its token and the view to read.
+    asked: Option<(u64, SharedLog)>,
+    history: Vec<String>,
+    pub(super) done: (UnboundedSender<PipeDone>, UnboundedReceiver<PipeDone>),
+}
+
+impl Default for PipeState {
+    fn default() -> Self {
+        Self {
+            asked: None,
+            history: Vec::new(),
+            done: unbounded_channel(),
+        }
+    }
+}
+
+impl PipeState {
+    pub(super) fn owns(&self, token: u64) -> bool {
+        self.asked.as_ref().is_some_and(|(t, _)| *t == token)
+    }
+
+    pub(super) fn forget(&mut self) {
+        self.asked = None;
+    }
+}
+
+/// A view fed by `task`; dropping it stops the task and its subscriptions.
+fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
+    let gvr = Gvr::new("k9rs.local", "v1", name);
+    ViewState {
+        kind,
+        view_gvr: gvr.clone(),
+        scope_ns: None,
+        special: Special::None,
+        gvr,
+        containers_of: None,
+        table_fallback: false,
+        store: std::sync::Arc::default(),
+        detail: None,
+        decoded: false,
+        log: None,
+        extra: Extra::None,
+        task,
+        loc: None,
+        mixed: Vec::new(),
+    }
+}
+
+impl AppController {
+    /// `:pulses [ns]`.
+    pub(super) fn open_pulses(&mut self, ns: Option<NsArg>) {
+        let Some(live) = &self.live else {
+            self.err("not connected; use :ctx to pick a context");
+            return;
+        };
+        // TODO(phase-3): pulses of several namespaces show all of them.
+        let scope = self.scope_for(&Gvr::pods(), ns).covering();
+        let mgr = live.session.reflectors();
+        let view = SharedPulses::new(self.cfg.theme.clone());
+        let args = PulseArgs {
+            pods: mgr.subscribe(&Gvr::pods(), &scope),
+            deployments: mgr.subscribe(&Gvr::deployments(), &scope),
+            events: mgr.subscribe(&Gvr::core("v1", "events"), &scope),
+            metrics: live.metrics.subscribe(MetricsTarget::Nodes),
+            interval: self.cfg.metrics_interval,
+            view: view.clone(),
+            tx: self.actions.clone(),
+        };
+        let task = TaskGuard(tokio::spawn(pulses::run(args)));
+        self.views
+            .push(panel(ViewKind::Panel, "pulses", Some(task)));
+        self.ui(UiCmd::PushPulses(view));
+    }
+
+    /// `:capacity`.
+    pub(super) fn open_capacity(&mut self) {
+        let Some(live) = &self.live else {
+            self.err("not connected; use :ctx to pick a context");
+            return;
+        };
+        let mgr = live.session.reflectors();
+        let view = SharedCapacity::new(self.cfg.theme.clone());
+        let args = CapacityArgs {
+            nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
+            pods: mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces),
+            node_metrics: live.metrics.subscribe(MetricsTarget::Nodes),
+            pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(None)),
+            view: view.clone(),
+            tx: self.actions.clone(),
+        };
+        let task = TaskGuard(tokio::spawn(capacity_view::run(args)));
+        self.views
+            .push(panel(ViewKind::Panel, "capacity", Some(task)));
+        self.ui(UiCmd::PushCapacity(view));
+    }
+
+    fn top_log(&self) -> Option<&SharedLog> {
+        self.views.last()?.log.as_ref().map(|s| &s.view)
+    }
+
+    /// `|` in a log view, or `:pipe`.
+    pub(super) fn ask_pipe(&mut self) {
+        let Some(log) = self.top_log().cloned() else {
+            self.err("pipe works in a log view");
+            return;
+        };
+        let token = PIPE_TOKENS + self.next_id;
+        self.next_id += 1;
+        self.pipe.asked = Some((token, log));
+        self.ui(UiCmd::Dialog {
+            token,
+            dialog: Box::new(PipeDialog::new(self.pipe.history.clone())),
+        });
+    }
+
+    /// The answer of the pipe prompt: run the command in the background.
+    pub(super) fn pipe_answered(&mut self, value: Option<DialogValue>) {
+        let Some((_, log)) = self.pipe.asked.take() else {
+            return;
+        };
+        let Some(request) = PipeRequest::from_value(value.as_ref()) else {
+            return;
+        };
+        let history = &mut self.pipe.history;
+        history.retain(|c| *c != request.command);
+        history.push(request.command.clone());
+        if history.len() > pipe::HISTORY {
+            history.remove(0);
+        }
+        let argv = match request.argv() {
+            Ok(a) => a,
+            Err(e) => return self.err(e),
+        };
+        let input = log.lock().visible_text(true);
+        let done = self.pipe.done.0.clone();
+        let PipeRequest {
+            command,
+            interactive,
+            ..
+        } = request;
+        self.act(Action::Status(format!("running {command}")));
+        let (_, rt) = self.svc.flow();
+        tokio::spawn(async move {
+            let result = if interactive {
+                suspended(rt.suspend.as_ref(), move || {
+                    pipe::run_interactive(&argv, input)
+                })
+                .await
+                .unwrap_or_else(|| Err("could not suspend the terminal".into()))
+                .map(|()| None)
+            } else {
+                tokio::task::spawn_blocking(move || pipe::run_captured(&argv, input, pipe::TIMEOUT))
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+                    .map(Some)
+            };
+            let _ = done.send(PipeDone {
+                log,
+                command,
+                result,
+            });
+        });
+    }
+
+    /// Show the output, unless the user has left the log view meanwhile.
+    pub(super) fn pipe_finished(&mut self, done: PipeDone) {
+        let PipeDone {
+            log,
+            command,
+            result,
+        } = done;
+        let text = match result {
+            Ok(Some(text)) => text,
+            Ok(None) => return self.act(Action::Render),
+            Err(e) => return self.err(e),
+        };
+        if !self.top_log().is_some_and(|top| top.same(&log)) {
+            return self.act(Action::Status(format!("{command}: output discarded")));
+        }
+        self.views.push(panel(ViewKind::Detail, "pipe", None));
+        self.act(Action::Status(format!("{command}: done")));
+        self.ui(UiCmd::PushDetail {
+            title: format!("pipe {command}"),
+            text,
+        });
+    }
+}

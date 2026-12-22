@@ -17,7 +17,7 @@ pub struct Cli {
     /// Kubeconfig context to use.
     #[arg(long)]
     pub context: Option<String>,
-    /// Namespace to start in.
+    /// Namespace to start in (`ns1,ns2` lists several).
     #[arg(short, long)]
     pub namespace: Option<String>,
     /// Start with all namespaces.

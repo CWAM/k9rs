@@ -7,6 +7,7 @@
 //! - [`import`]: discovery of k9s config and kubeconfigs, import plan/apply, `import.lock`.
 //! - [`parse`]: YAML loading with miette diagnostics and unknown-field warnings.
 //! - [`paths`]: the one owner of "where do files live".
+//! - [`state`]: `state.yaml`; [`migrate`]: moving files from older layouts.
 
 // Config structs mirror bool-heavy k9s files; errors carry the source text for miette snippets; they are cold-path.
 #![allow(clippy::result_large_err, clippy::struct_excessive_bools)]
@@ -14,12 +15,14 @@
 pub mod import;
 pub mod k9rs;
 pub mod k9s;
+pub mod migrate;
 pub mod parse;
 pub mod paths;
 pub mod state;
 
 pub use k9rs::{
-    CONFIG_FILE, CliOverrides, Config, K9rsConfig, K9rsSection, LoadOutcome, UserFiles, load_skin,
+    CONFIG_FILE, CliOverrides, Config, K9rsConfig, K9rsSection, LoadOutcome, UserFiles,
+    load_context_config, load_skin,
 };
 pub use parse::{ConfigError, Loaded, Warning, load_file, parse_str};
 pub use paths::{Env, Os};

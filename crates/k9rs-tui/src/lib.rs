@@ -27,6 +27,7 @@ pub mod jobs;
 pub mod keymap;
 pub mod log_json;
 pub mod log_view;
+pub mod palette;
 pub mod prompt;
 pub mod search;
 pub mod shell;

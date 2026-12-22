@@ -221,3 +221,16 @@ metadata:
 spec:
   nodeName: k9rs-control-plane
   containers: [{name: etcd, image: "registry.k8s.io/etcd:3.5.15-0"}]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: json-logger
+  namespace: demo
+  creationTimestamp: "-1h"
+  labels: {app: json-logger}
+  annotations: {k9rs.fake/log-format: json}
+spec:
+  nodeName: k9rs-worker
+  containers:
+    - {name: app, image: "registry.k8s.io/pause:3.10"}

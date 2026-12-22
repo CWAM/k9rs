@@ -1,0 +1,119 @@
+# Keys and commands
+
+Sources: the action table (`crates/k9rs-resources/src/actions.rs`), the keymap
+(`crates/k9rs-tui/src/keymap.rs`) and the view key handlers. An action appears
+only on kinds that support it; the footer shows what applies. `shift-x` means
+typing `X`. Keys cannot be remapped yet, except that plugins with
+`override: true` may take a built-in key.
+
+"Set image" is in the action table (`i`) but no kind currently offers it.
+
+## Everywhere
+
+| Key | Does |
+|---|---|
+| `:` | command prompt (`tab` completes, `up`/`down` history) |
+| `/` | filter (tables), search (text views) |
+| `esc` | clear the filter, else go back |
+| `q` | go back; quit at the top view |
+| `ctrl-c` | quit |
+| `ctrl-p` | command palette (`ctrl-k` is taken by kill) |
+| `[` / `]` | back / forward in the view history, per context (as k9s) |
+
+## Tables
+
+| Key | Does |
+|---|---|
+| `up`/`k`, `down`/`j` | move |
+| `g`/`home`, `G`/`end` | first, last row |
+| `pageup`/`ctrl-b`, `pagedown`/`ctrl-f`, `ctrl-u` | page up, page down, half page up |
+| `left`, `right` | scroll columns |
+| `space`, `ctrl-space`, `ctrl-\` | mark, mark range, clear marks |
+| `w` / `ctrl-w` | wide columns |
+| `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
+| `enter` | drill down |
+| `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
+| `c` | copy the name (on nodes: cordon, unless read-only) |
+| `shift-x` | xray the selected object |
+| `shift-h` | hide or show completed pods (pod tables) |
+| `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
+
+## Actions on the selected row
+
+Actions marked ✎ change the cluster and are absent in read-only mode.
+
+| Key | Action | Kinds |
+|---|---|---|
+| `y` | YAML | any |
+| `d` | describe | any |
+| `x` | decode | secrets |
+| `l` / `p` | logs / previous logs | pods, containers, workloads |
+| `e` | edit ✎ | editable kinds |
+| `ctrl-d` | delete ✎ | deletable kinds |
+| `ctrl-k` | kill ✎ | pods |
+| `s` | shell ✎ | pods, containers |
+| `s` | node shell ✎ (needs the `nodeShell` feature gate) | nodes |
+| `s` | scale ✎ | deployments, statefulsets, replicasets |
+| `s` | suspend or resume ✎ | cronjobs |
+| `a` | attach ✎ | pods, containers |
+| `shift-f` | port-forward | pods, containers, services |
+| `r` | restart ✎ | deployments, statefulsets, daemonsets |
+| `r` | drain ✎ (type the name to confirm) | nodes |
+| `ctrl-l` | rollback ✎ | deployments |
+| `t` | trigger ✎ | cronjobs |
+| `c` / `u` | cordon / uncordon ✎ | nodes |
+
+## YAML and describe views
+
+| Key | Does |
+|---|---|
+| `n` / `N` | next / previous match |
+| `w` / `ctrl-w` | wrap |
+| `up`/`k`, `down`/`j`, `left`/`h`, `right`/`l` | scroll |
+| `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
+| `c` | copy the view |
+| `x` | decode or encode a secret |
+| `shift-d` | diff against last-applied, and back |
+| `m` | show managed fields |
+| `a` | all values (Helm values) |
+
+## Logs
+
+| Key | Does |
+|---|---|
+| `f` | follow on/off |
+| `0`–`6` | tail, head, last 1m, 5m, 15m, 30m, 1h |
+| `t` / `shift-t` | timestamps / UTC or local |
+| `w` | wrap |
+| `p` / `shift-p` | source prefix / source list (mute) |
+| `shift-j` / `shift-l` | JSON pretty form / level filter |
+| `/`, `n`, `N` | search |
+| `c` / `s` | clear / save |
+| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`) |
+
+## Other views
+
+| View | Keys |
+|---|---|
+| `:helm` | `enter` history, `v` values, `m` manifest, `n` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
+| `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` open |
+| `:pf` | `ctrl-d` stop the selected or marked forwards |
+
+## Commands
+
+| Command | Does |
+|---|---|
+| `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR) |
+| `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
+| `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
+| `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
+| `:history` | visited views (`enter` jumps) |
+| `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
+| `:xray <kind> [ns]` | owner tree |
+| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
+| `:helm`, `:pf` | Helm releases, port-forwards |
+| `:q` | quit |
+
+Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects
+labels, `-f text` (or `~text`) is fuzzy. `k9rs.default_filters` in
+`config.yaml` (for example `{pods: "!Completed"}`) filters a kind when it opens.

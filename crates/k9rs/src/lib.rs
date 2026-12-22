@@ -16,6 +16,7 @@
 )]
 
 pub mod actions;
+pub mod capacity_view;
 pub mod cli;
 pub mod clipboard;
 pub mod cluster;
@@ -26,12 +27,17 @@ pub mod drill;
 pub mod editor;
 pub mod favorites;
 pub mod helm_view;
+pub mod history;
 pub mod import_ui;
 pub mod live;
 pub mod logs;
 pub mod msg;
+pub mod multi;
+pub mod palette;
 pub mod pf;
+pub mod pipe;
 pub mod plugin_exec;
+pub mod pulses;
 pub mod root;
 pub mod secret;
 pub mod shell;
