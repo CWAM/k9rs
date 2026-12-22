@@ -1,0 +1,265 @@
+---
+source: crates/k9rs-resources/tests/render.rs
+expression: out
+---
+===== admissionregistration.k8s.io/v1/mutatingwebhookconfigurations
+--- istio-sidecar-injector [Unknown]
+ NAME                   istio-sidecar-injector
+ WEBHOOKS               2
+*LABELS                 
+*VALID                  
+ AGE                    62d
+===== admissionregistration.k8s.io/v1/validatingwebhookconfigurations
+--- kyverno-policy-validating [Unknown]
+ NAME                   kyverno-policy-validating
+ WEBHOOKS               1
+*LABELS                 
+*VALID                  
+ AGE                    33d
+--- empty-hook [Unknown]
+ NAME                   empty-hook
+ WEBHOOKS               0
+*LABELS                 
+*VALID                  
+ AGE                    2d
+===== apiregistration.k8s.io/v1/apiservices
+--- v1beta1.metrics.k8s.io [Ok]
+ NAME                   v1beta1.metrics.k8s.io
+ SERVICE                kube-system/metrics-server
+ AVAILABLE              True
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- v1beta1.custom.example.io [Error]
+ NAME                   v1beta1.custom.example.io
+ SERVICE                platform/custom-api
+ AVAILABLE              False
+*LABELS                 
+*VALID                  endpoints for service/custom-api in "platform" have no addresses
+ AGE                    42d
+--- v1. [Ok]
+ NAME                   v1.
+ SERVICE                Local
+ AVAILABLE              True
+*LABELS                 
+*VALID                  
+ AGE                    62d
+===== apps/v1/controllerrevisions
+--- shop/api-6d8f7b9c5 [Unknown]
+ NAME                   api-6d8f7b9c5
+ CONTROLLER             StatefulSet/api
+ REVISION               4
+*LABELS                 
+*VALID                  
+ AGE                    20d
+--- kube-system/agent-7c5d4b8f9 [Unknown]
+ NAME                   agent-7c5d4b8f9
+ CONTROLLER             DaemonSet/agent
+ REVISION               12
+*LABELS                 
+*VALID                  
+ AGE                    26d
+===== certificates.k8s.io/v1/certificatesigningrequests
+--- csr-7wq2k [Warn]
+ NAME                   csr-7wq2k
+ SIGNERNAME             kubernetes.io/kube-apiserver-client
+ REQUESTOR              system:node:node-2
+ REQUESTEDDURATION      24h
+ CONDITION              Pending
+*LABELS                 
+*VALID                  certificate request is pending
+ AGE                    29h
+--- csr-r8dz1 [Ok]
+ NAME                   csr-r8dz1
+ SIGNERNAME             kubernetes.io/kubelet-serving
+ REQUESTOR              system:node:node-3
+ REQUESTEDDURATION      
+ CONDITION              Approved
+*LABELS                 
+*VALID                  
+ AGE                    3d5h
+--- csr-x0n4c [Error]
+ NAME                   csr-x0n4c
+ SIGNERNAME             example.io/custom
+ REQUESTOR              alice@example.io
+ REQUESTEDDURATION      
+ CONDITION              Denied
+*LABELS                 
+*VALID                  certificate request Denied
+ AGE                    6d5h
+===== coordination.k8s.io/v1/leases
+--- kube-system/kube-controller-manager [Unknown]
+ NAME                   kube-controller-manager
+ HOLDER                 ctrl-node-1_3f2a
+*LABELS                 
+*VALID                  
+ AGE                    49d
+--- kube-node-lease/node-lease-old [Unknown]
+ NAME                   node-lease-old
+ HOLDER                 
+*LABELS                 
+*VALID                  
+ AGE                    11d
+===== flowcontrol.apiserver.k8s.io/v1/flowschemas
+--- system-leader-election [Ok]
+ NAME                   system-leader-election
+ PRIORITYLEVEL          leader-election
+ MATCHINGPRECEDENCE     800
+ DISTINGUISHERMETHOD    ByUser
+ MISSINGPL              False
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- team-batch [Warn]
+ NAME                   team-batch
+ PRIORITYLEVEL          team-batch-pl
+ MATCHINGPRECEDENCE     2000
+ DISTINGUISHERMETHOD    <none>
+ MISSINGPL              True
+*LABELS                 
+*VALID                  priority level team-batch-pl is missing
+ AGE                    17d
+===== flowcontrol.apiserver.k8s.io/v1/prioritylevelconfigurations
+--- global-default [Unknown]
+ NAME                   global-default
+ TYPE                   Limited
+ NOMINALCONCURRENCYSHARES 20
+ QUEUES                 64
+ HANDSIZE               6
+ QUEUELENGTHLIMIT       50
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- exempt [Unknown]
+ NAME                   exempt
+ TYPE                   Exempt
+ NOMINALCONCURRENCYSHARES 
+ QUEUES                 
+ HANDSIZE               
+ QUEUELENGTHLIMIT       
+*LABELS                 
+*VALID                  
+ AGE                    62d
+===== networking.k8s.io/v1/ingressclasses
+--- nginx [Unknown]
+ NAME                   nginx
+ CONTROLLER             k8s.io/ingress-nginx
+ PARAMETERS             <none>
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- internal [Unknown]
+ NAME                   internal
+ CONTROLLER             example.io/internal-gw
+ PARAMETERS             infra/GatewayParams.gateway.example.io/internal
+*LABELS                 
+*VALID                  
+ AGE                    36d
+===== node.k8s.io/v1/runtimeclasses
+--- gvisor [Unknown]
+ NAME                   gvisor
+ HANDLER                runsc
+*LABELS                 
+*VALID                  
+ AGE                    46d
+===== scheduling.k8s.io/v1/priorityclasses
+--- system-cluster-critical [Unknown]
+ NAME                   system-cluster-critical
+ VALUE                  2000000000
+ GLOBAL-DEFAULT         false
+*PREEMPTIONPOLICY       PreemptLowerPriority
+*LABELS                 k8s.io/bootstrapping=rbac-defaults
+*VALID                  
+ AGE                    49d
+--- batch-low [Unknown]
+ NAME                   batch-low
+ VALUE                  -10
+ GLOBAL-DEFAULT         false
+*PREEMPTIONPOLICY       Never
+*LABELS                 
+*VALID                  
+ AGE                    19d
+===== storage.k8s.io/v1/csidrivers
+--- ebs.csi.aws.com [Unknown]
+ NAME                   ebs.csi.aws.com
+ ATTACHREQUIRED         true
+ PODINFOONMOUNT         false
+ STORAGECAPACITY        true
+ TOKENREQUESTS          false
+ REQUIRESREPUBLISH      false
+ MODES                  Persistent
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- secrets.csi.example.io [Unknown]
+ NAME                   secrets.csi.example.io
+ ATTACHREQUIRED         false
+ PODINFOONMOUNT         true
+ STORAGECAPACITY        false
+ TOKENREQUESTS          true
+ REQUIRESREPUBLISH      true
+ MODES                  Ephemeral,Persistent
+*LABELS                 
+*VALID                  
+ AGE                    30d
+===== storage.k8s.io/v1/csinodes
+--- node-1 [Unknown]
+ NAME                   node-1
+ DRIVERS                2
+*LABELS                 
+*VALID                  
+ AGE                    62d
+--- node-2 [Unknown]
+ NAME                   node-2
+ DRIVERS                0
+*LABELS                 
+*VALID                  
+ AGE                    62d
+===== storage.k8s.io/v1/volumeattachments
+--- csi-4c1d9e [Ok]
+ NAME                   csi-4c1d9e
+ ATTACHER               ebs.csi.aws.com
+ PV                     pvc-5a7b
+ NODE                   node-1
+ ATTACHED               true
+*LABELS                 
+*VALID                  
+ AGE                    4h
+--- csi-9ff03a [Error]
+ NAME                   csi-9ff03a
+ ATTACHER               ebs.csi.aws.com
+ PV                     pvc-c001
+ NODE                   node-3
+ ATTACHED               false
+*LABELS                 
+*VALID                  rpc error: volume is still attached to node-2
+ AGE                    3h30m
+===== v1/limitranges
+--- team-a/defaults [Unknown]
+ NAME                   defaults
+*LABELS                 
+*VALID                  
+ AGE                    21d
+===== v1/podtemplates
+--- shop/debug-shell [Unknown]
+ NAME                   debug-shell
+*CONTAINERS             shell,tools
+*IMAGES                 busybox:1.36,ghcr.io/example/tools:2.1
+*LABELS                 purpose=debug
+*VALID                  
+ AGE                    8d
+===== v1/resourcequotas
+--- team-a/compute [Unknown]
+ NAME                   compute
+ REQUEST                pods: 18/20, requests.cpu: 3500m/4, requests.memory: 2Gi/8Gi
+ LIMIT                  limits.cpu: 6/8
+*LABELS                 
+*VALID                  
+ AGE                    21d
+--- team-b/objects [Unknown]
+ NAME                   objects
+ REQUEST                count/configmaps: 51/50
+ LIMIT                  <none>
+*LABELS                 
+*VALID                  
+ AGE                    18d
