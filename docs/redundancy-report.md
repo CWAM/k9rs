@@ -10,8 +10,11 @@ The first systematic redundancy pass ([ADR-0008](adr/0008-redundancy-gates.md)).
 | Settings | Clones | Duplicated lines | Duplicated tokens |
 |---|---|---|---|
 | Gate (`--min-tokens 70`), before | 3 | 26 (0.07 %) | 295 (0.08 %) |
-| Gate (`--min-tokens 70`), after | 1 | 9 (0.02 %) | 95 (0.03 %) |
-| Stricter (`--min-tokens 50 --min-lines 6`), after | 8 | 62 (0.16 %) | 741 (0.20 %) |
+| Gate (`--min-tokens 70`), after | 1 | 9 (0.02 %) | 95 (0.02 %) |
+| Stricter (`--min-tokens 50 --min-lines 6`), after | 8 | 62 (0.15 %) | 741 (0.19 %) |
+
+Net change in non-test source lines from this pass: 119 fewer.
+The "after" numbers include the wave6/docs and wave6/wire code; wave6/nav landed later.
 
 The CI threshold (`JSCPD_THRESHOLD`) went from 1 % to 0.1 %. It may only be lowered.
 
@@ -33,6 +36,9 @@ words, which it cannot see; those were found by searching for each concept.
 | Removing `managedFields` for display | `controller.rs`, mcp `sanitize.rs` | `k9rs_resources::strip_managed_fields` |
 | Age formatting | `k9rs-fakeapi/table.rs` | `k9rs_core::value::format_age` |
 | Service and container port cells | `funcs/net.rs`, `funcs/pod.rs` | `funcs::util::port_label` |
+| Event timestamp for `:pulses` warnings | `pulses.rs` | `k9rs_kube::fetch::event_time` |
+| Parsing usage quantities for `:pulses` | `pulses.rs` | `k9rs_resources::MetricsSample::parse` |
+| Splitting a command line into words | `pipe.rs` (`shell-words` crate), `k9rs-plugin` | `k9rs_plugin::split_words` |
 | Test environment lookup closure | `editor.rs`, `clipboard.rs` | `testutil::env_of` |
 
 `ReflectorManager::subscribe_metadata_selected` is new: the Helm views now ask the
@@ -46,6 +52,7 @@ API server for `owner=helm` secrets only, not the metadata of every secret.
 * Selector strings list `matchLabels` sorted by key everywhere.
 * The fake API server selects nothing for a selector that does not parse. It used
   to ignore the bad part. Its `Table` ages now match the client's format.
+* The log pipe no longer treats a `#` word as the start of a comment.
 * A malformed selector object (unknown operator) renders as empty in a `SELECTOR` cell.
 
 ## Removed as dead
@@ -53,7 +60,8 @@ API server for `owner=helm` secrets only, not the metadata of every secret.
 * `k9rs_helm::rows::row_time`, `ReflectorManager::reset_forbidden`,
   `pf::forward_dialog`: no callers.
 * The `_Applied` type alias in `ops/apply.rs` (`#[allow(dead_code)]`).
-* Unused dependencies: `futures` (fakeapi), `http` and `k8s-openapi` (mcp).
+* Unused dependencies: `futures` (fakeapi), `http` and `k8s-openapi` (mcp), `serde` and
+  `shell-words` (bin).
 
 ## Kept on purpose
 
@@ -61,6 +69,8 @@ API server for `owner=helm` secrets only, not the metadata of every secret.
 |---|---|
 | `portforward::pod_is_ready` vs the pod status functions | Different question (may this pod take a forward?) on a typed `Pod`; only the `Ready` condition scan overlaps, and sharing it needs a new `kube → resources` edge. |
 | `managedFields` removal in `ops/apply.rs` | `k9rs-kube` does not depend on `k9rs-resources`; it is part of preparing a write, not of display. |
+| Event time in `funcs/misc.rs` (`LAST SEEN`) vs `fetch::event_time` | **Still overlapping.** `k9rs-resources` and `k9rs-kube` cannot see each other; the owner would have to be `k9rs-core`. |
+| `:pulses` pod phase and "deployment ready" counts | Coarser questions than the `STATUS` and `READY` cells. |
 | Service → pod match in `tree.rs` | A map subset test, not selector parsing. |
 | `secret.rs` (decode), mcp `sanitize.rs` (redact), helm payload decoding | Three different operations on base64 data. |
 | `shell.rs` raw mode | Raw mode for a remote shell without the alternate screen; `k9rs_tui::terminal` owns the app's screen. |
@@ -74,5 +84,5 @@ API server for `owner=helm` secrets only, not the metadata of every secret.
 ## Next pass
 
 * Give kubeconfig discovery one owner.
-* Delete the `drill::selector_string` re-export once `logs.rs` imports from `k9rs-filter`.
+* Move event time into `k9rs-core`.
 * `xtask/` is outside the jscpd scan.
