@@ -46,9 +46,13 @@ fn compute_order(
     store: &RowStore,
     sort: (usize, bool),
     filter: &FilterSpec,
+    hidden_status: Option<usize>,
     now: Timestamp,
 ) -> Vec<ObjectKey> {
-    let rows = store.sorted(sort.0, sort.1);
+    let mut rows = store.sorted(sort.0, sort.1);
+    if let Some(col) = hidden_status {
+        rows.retain(|r| !is_completed(r, col, now));
+    }
     if filter.is_empty() {
         return rows.into_iter().map(|r| r.key.clone()).collect();
     }
@@ -64,6 +68,13 @@ fn compute_order(
         hits.sort_by_key(|h| std::cmp::Reverse(h.0));
     }
     hits.into_iter().map(|(_, r)| r.key.clone()).collect()
+}
+
+/// Did the pod of this row finish successfully? `status` is the STATUS column.
+fn is_completed(row: &Row, status: usize, now: Timestamp) -> bool {
+    row.cells
+        .get(status)
+        .is_some_and(|c| matches!(c.display(now).as_str(), "Completed" | "Succeeded"))
 }
 
 struct View<'a> {
@@ -120,6 +131,11 @@ pub struct TableView {
     matcher: KeyMatcher,
     body: Rect,
     mouse_enabled: bool,
+    hide_completed: bool,
+    /// The filter the view was opened with by configuration.
+    default_filter: Option<String>,
+    /// Row to put the cursor on once it shows up (`namespace`, `name`).
+    pending_selection: Option<(Option<String>, String)>,
 }
 
 impl TableView {
@@ -152,6 +168,9 @@ impl TableView {
             matcher: KeyMatcher::new(),
             body: Rect::default(),
             mouse_enabled: false,
+            hide_completed: false,
+            default_filter: None,
+            pending_selection: None,
         }
     }
 
@@ -166,6 +185,37 @@ impl TableView {
     /// Change the title after construction.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Open with this filter already set (an unparsable one is ignored).
+    /// `is_default` marks it in the title as coming from the configuration.
+    #[must_use]
+    pub fn with_filter(mut self, text: &str, is_default: bool) -> Self {
+        if let Ok(spec) = FilterSpec::parse(text) {
+            self.filter = spec;
+            text.clone_into(&mut self.filter_text);
+            self.default_filter = is_default.then(|| text.to_owned());
+        }
+        self
+    }
+
+    /// Put the cursor on this object as soon as its row arrives (unless the
+    /// user moves first).
+    #[must_use]
+    pub fn with_selection(mut self, namespace: Option<String>, name: String) -> Self {
+        self.pending_selection = Some((namespace, name));
+        self
+    }
+
+    /// Are completed pods hidden?
+    pub fn hides_completed(&self) -> bool {
+        self.hide_completed
+    }
+
+    fn hidden_status(&self) -> Option<usize> {
+        self.hide_completed
+            .then(|| self.column_named("STATUS"))
+            .flatten()
     }
 
     /// Replace the theme.
@@ -328,17 +378,24 @@ impl TableView {
     fn rebuild(&mut self, relayout: bool) {
         if self.store.len() > self.async_threshold {
             self.pending_relayout |= relayout;
-            let (store, sort, filter, now) = (
+            let (store, sort, filter, hidden, now) = (
                 Arc::clone(&self.store),
                 self.sort_key(),
                 self.filter.clone(),
+                self.hidden_status(),
                 self.now,
             );
             self.jobs
-                .submit(move || compute_order(&store, sort, &filter, now));
+                .submit(move || compute_order(&store, sort, &filter, hidden, now));
         } else {
             self.jobs.cancel();
-            let order = compute_order(&self.store, self.sort_key(), &self.filter, self.now);
+            let order = compute_order(
+                &self.store,
+                self.sort_key(),
+                &self.filter,
+                self.hidden_status(),
+                self.now,
+            );
             self.apply_order(order, relayout);
         }
     }
@@ -362,6 +419,15 @@ impl TableView {
         self.marks.retain(|k| self.store.get(k).is_some());
         let pos = prev_key.and_then(|k| self.order.iter().position(|o| *o == k));
         self.state.select(pos.unwrap_or(prev_idx), self.order.len());
+        let wanted = self.pending_selection.as_ref().and_then(|(ns, name)| {
+            self.order
+                .iter()
+                .position(|k| k.namespace == *ns && k.name == *name)
+        });
+        if let Some(i) = wanted {
+            self.state.select(i, self.order.len());
+            self.pending_selection = None;
+        }
         self.mark_anchor = None;
         if relayout {
             self.relayout();
@@ -431,6 +497,10 @@ impl TableView {
                 self.mark_anchor = None;
             }
             ids::TOGGLE_WIDE => self.wide = !self.wide,
+            ids::HIDE_COMPLETED if self.gvr.resource == "pods" => {
+                self.hide_completed = !self.hide_completed;
+                self.rebuild(false);
+            }
             ids::SORT_NAME => return self.set_sort_column("NAME"),
             ids::SORT_AGE => return self.set_sort_column("AGE"),
             ids::SORT_STATUS => return self.set_sort_column("STATUS"),
@@ -446,7 +516,11 @@ impl TableView {
 
     fn on_key(&mut self, key: Key) -> Vec<Action> {
         match self.matcher.feed(&self.keymap, key) {
-            Lookup::Action(id) => self.do_action(&id),
+            Lookup::Action(id) => {
+                // The user is driving now: do not move the cursor later.
+                self.pending_selection = None;
+                self.do_action(&id)
+            }
             Lookup::Pending => Vec::new(),
             // Not ours: pass it up so the application can look it up in the
             // action table (delete, scale, plugins, ...).
@@ -618,11 +692,17 @@ impl Component for TableView {
     }
 
     fn title(&self) -> String {
-        if self.filter_text.is_empty() {
-            self.title.clone()
-        } else {
-            format!("{} /{}", self.title, self.filter_text)
+        let mut title = self.title.clone();
+        if !self.filter_text.is_empty() {
+            title = format!("{title} /{}", self.filter_text);
+            if self.default_filter.as_deref() == Some(&self.filter_text) {
+                title.push_str(" (default)");
+            }
         }
+        if self.hide_completed {
+            title.push_str(" [completed hidden]");
+        }
+        title
     }
 
     fn hints(&self) -> Vec<KeyHint> {

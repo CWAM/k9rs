@@ -47,6 +47,8 @@ pub mod ids {
     pub const SORT_AGE: &str = "table.sort_age";
     /// Sort by the STATUS column.
     pub const SORT_STATUS: &str = "table.sort_status";
+    /// Hide or show completed pods.
+    pub const HIDE_COMPLETED: &str = "table.hide_completed";
     /// Drill down into the selected row.
     pub const ENTER: &str = "table.enter";
     /// Open the `:` command prompt.
@@ -223,6 +225,7 @@ const TABLE_ONLY: &[&str] = &[
     ids::SORT_NAME,
     ids::SORT_AGE,
     ids::SORT_STATUS,
+    ids::HIDE_COMPLETED,
     ids::ENTER,
 ];
 const DETAIL_ONLY: &[&str] = &[ids::SEARCH_NEXT, ids::SEARCH_PREV];
@@ -283,13 +286,14 @@ pub struct Keymap {
 
 fn preset_bindings(preset: Preset, ctx: Context) -> Vec<(&'static str, Vec<&'static str>)> {
     use ids::{
-        BACK, BOTTOM, COMMAND, DOWN, ENTER, FILTER, HALF_DOWN, HALF_UP, LEFT, MARK, MARK_CLEAR,
-        MARK_RANGE, PAGE_DOWN, PAGE_UP, RIGHT, SEARCH_NEXT, SEARCH_PREV, SORT_AGE, SORT_NAME,
-        SORT_STATUS, TOGGLE_WIDE, TOP, UP,
+        BACK, BOTTOM, COMMAND, DOWN, ENTER, FILTER, HALF_DOWN, HALF_UP, HIDE_COMPLETED, LEFT, MARK,
+        MARK_CLEAR, MARK_RANGE, PAGE_DOWN, PAGE_UP, RIGHT, SEARCH_NEXT, SEARCH_PREV, SORT_AGE,
+        SORT_NAME, SORT_STATUS, TOGGLE_WIDE, TOP, UP,
     };
     let mut v = vec![
         (UP, vec!["up", "k"]),
         (DOWN, vec!["down", "j"]),
+        (HIDE_COMPLETED, vec!["shift-h"]),
         (LEFT, vec!["left", "h"]),
         (RIGHT, vec!["right", "l"]),
         (TOP, vec!["g", "home"]),
