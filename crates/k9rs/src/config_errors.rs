@@ -14,6 +14,8 @@ pub struct Problem {
     pub column: Option<u32>,
     /// What is wrong.
     pub message: String,
+    /// Already announced on its own: listed, but not counted by [`flash`].
+    pub announced: bool,
 }
 
 impl Problem {
@@ -24,6 +26,7 @@ impl Problem {
             line: None,
             column: None,
             message: message.into(),
+            announced: false,
         }
     }
 
@@ -36,6 +39,7 @@ impl Problem {
             line: w.line,
             column: w.column,
             message: w.message.clone(),
+            announced: false,
         };
         if p.line.is_none()
             && let Some((line, column, message)) = position_in_summary(&w.file, &w.message)
@@ -97,7 +101,7 @@ pub fn locate(src: &str, path: &str) -> Option<(u32, u32)> {
 
 /// The startup message, `None` when there is nothing to say.
 pub fn flash(problems: &[Problem]) -> Option<String> {
-    let n = problems.len();
+    let n = problems.iter().filter(|p| !p.announced).count();
     (n > 0).then(|| {
         let s = if n == 1 { "" } else { "s" };
         format!("{n} config warning{s} — :warnings to view")
