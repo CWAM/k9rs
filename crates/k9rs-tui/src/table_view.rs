@@ -120,6 +120,8 @@ pub struct TableView {
     matcher: KeyMatcher,
     body: Rect,
     mouse_enabled: bool,
+    /// Set once rows have been drawn (logged for `K9RS_PROFILE`).
+    drawn: bool,
 }
 
 impl TableView {
@@ -152,6 +154,7 @@ impl TableView {
             matcher: KeyMatcher::new(),
             body: Rect::default(),
             mouse_enabled: false,
+            drawn: false,
         }
     }
 
@@ -584,6 +587,16 @@ impl Component for TableView {
             .sorted_by(self.sort)
             .dim(self.dim);
         frame.render_stateful_widget(widget, area, &mut self.state);
+        if !self.drawn && !self.order.is_empty() {
+            self.drawn = true;
+            tracing::debug!(
+                target: "profile",
+                gvr = %self.gvr,
+                rows = self.order.len(),
+                at_us = Timestamp::now().as_microsecond(),
+                "first rows drawn"
+            );
+        }
     }
 
     fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {

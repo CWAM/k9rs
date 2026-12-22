@@ -14,13 +14,15 @@ fn init_logging(path: Option<PathBuf>) -> Option<WorkerGuard> {
     let file_name = path.file_name()?;
     let (writer, guard) =
         tracing_appender::non_blocking(tracing_appender::rolling::never(dir, file_name));
+    let mut filter = std::env::var("K9RS_LOG").unwrap_or_else(|_| "info".into());
+    // `K9RS_PROFILE=1` logs timings of the data pipeline (docs/performance.md).
+    if std::env::var_os("K9RS_PROFILE").is_some_and(|v| !v.is_empty()) {
+        filter.push_str(",profile=debug");
+    }
     tracing_subscriber::fmt()
         .with_writer(writer)
         .with_ansi(false)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("K9RS_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
         .init();
     Some(guard)
 }

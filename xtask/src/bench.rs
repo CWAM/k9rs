@@ -26,7 +26,13 @@ const USAGE: &str = "usage: cargo xtask bench [OPTIONS] [-- <extra cargo test ar
   --name <NAME>    kwok cluster name (default k9rs-bench)
   --runtime <RT>   kwokctl runtime: docker | podman | nerdctl | binary (default: kwokctl's)
   --keep           keep the cluster afterwards
-  -h, --help       show this help";
+  -h, --help       show this help
+
+usage: cargo xtask bench --fake [--pods <N>[,<N>...]]
+
+  Measures the release binary against the bundled fake API server (no cluster
+  or container runtime needed). Default pod counts: 50000,100000.
+  Results: target/bench/fake.jsonl and target/bench/fake.md.";
 
 /// Number of namespaces the fake pods are spread over.
 pub const NAMESPACES: usize = 10;
@@ -273,6 +279,46 @@ fn execute(o: &Opts, t: &mut Timings) -> Result<(), String> {
     result
 }
 
+/// The pod counts of `--fake` arguments (`--fake [--pods N[,N...]]`).
+pub fn parse_fake_args(args: &[String]) -> Result<String, String> {
+    let mut pods = "50000,100000".to_owned();
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline) = match args[i].split_once('=') {
+            Some((f, v)) => (f, Some(v)),
+            None => (args[i].as_str(), None),
+        };
+        match flag {
+            "--fake" => {}
+            "--pods" => pods = flag_value(args, &mut i, flag, inline)?,
+            other => return Err(format!("unknown option `{other}` with --fake")),
+        }
+        i += 1;
+    }
+    // The harness needs more rows than fit on screen and above the async threshold.
+    let ok = |v: &str| v.parse::<usize>().is_ok_and(|n| n >= 5000);
+    if pods.split(',').all(ok) {
+        Ok(pods)
+    } else {
+        Err(format!("--pods: `{pods}` must be numbers of at least 5000"))
+    }
+}
+
+/// `cargo xtask bench --fake`: the scale test of `k9rs-e2e`, in release mode.
+fn execute_fake(pods: &str) -> Result<(), String> {
+    let root = workspace_root();
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    run_step(
+        Command::new(cargo)
+            .current_dir(&root)
+            .args(["test", "--release", "-p", "k9rs-e2e", "--test", "scale"])
+            .args(["--", "--ignored", "--nocapture", "scale_report"])
+            .env("K9RS_SCALE_PODS", pods)
+            .env("K9RS_BENCH_OUT", root.join("target").join("bench")),
+        "scale benchmark",
+    )
+}
+
 /// Entry point for `cargo xtask bench <args>`.
 pub fn run(args: &[String]) -> ExitCode {
     if args
@@ -282,6 +328,21 @@ pub fn run(args: &[String]) -> ExitCode {
     {
         println!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--fake") {
+        return match parse_fake_args(args) {
+            Ok(pods) => match execute_fake(&pods) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("xtask bench: FAILED: {e}");
+                    ExitCode::FAILURE
+                }
+            },
+            Err(e) => {
+                eprintln!("xtask bench: {e}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        };
     }
     let o = match parse_args(args) {
         Ok(o) => o,
@@ -332,6 +393,17 @@ mod tests {
         assert_eq!(o.extra, ["-v"]);
         assert!(parse_args(&args(&["--pods", "0"])).is_err());
         assert!(parse_args(&args(&["--runtime", "x"])).is_err());
+    }
+
+    #[test]
+    fn parses_fake_options() {
+        assert_eq!(parse_fake_args(&args(&["--fake"])).unwrap(), "50000,100000");
+        assert_eq!(
+            parse_fake_args(&args(&["--fake", "--pods", "20000"])).unwrap(),
+            "20000"
+        );
+        assert!(parse_fake_args(&args(&["--fake", "--pods=10"])).is_err());
+        assert!(parse_fake_args(&args(&["--fake", "--nodes=1"])).is_err());
     }
 
     #[test]

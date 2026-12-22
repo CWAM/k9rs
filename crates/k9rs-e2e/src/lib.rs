@@ -6,6 +6,8 @@
 
 #[cfg(unix)]
 pub mod pty;
+#[cfg(unix)]
+pub mod scale;
 
 use std::path::PathBuf;
 use std::time::Duration;

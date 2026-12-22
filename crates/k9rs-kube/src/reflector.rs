@@ -494,6 +494,13 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
                 w.broadcast(&WatchEvent::InitApply(Value::clone(&o)), Some(&o));
             }
             w.broadcast(&WatchEvent::InitDone, None);
+            tracing::debug!(
+                target: "profile",
+                gvr = %key.gvr,
+                rows = w.store.len(),
+                at_us = jiff::Timestamp::now().as_microsecond(),
+                "watch synced"
+            );
         }
         Ev::Apply(obj) => {
             w.failures = 0;
