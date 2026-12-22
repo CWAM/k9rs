@@ -35,6 +35,7 @@ typing `X`. Keys cannot be remapped yet, except that plugins with
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
+| `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
 | `shift-h` | hide or show completed pods (pod tables) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
@@ -112,7 +113,14 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
+| `:warnings` | problems in the configuration files, with line and column |
 | `:q` | quit |
+
+Read-only mode starts on with `--readonly`, else as the context's `readOnly`
+says, else as the global `readOnly`. `:readonly` changes it until the next
+context switch. A context with `readOnly: true` cannot be switched to writable
+from the UI unless `K9RS_ALLOW_READONLY_OVERRIDE=1` is set.
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects
 labels, `-f text` (or `~text`) is fuzzy. `k9rs.default_filters` in

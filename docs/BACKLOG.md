@@ -8,7 +8,7 @@ may have been fixed in passing; check before working on it.
 
 - **Set image is unreachable.** `i` does nothing: no descriptor in `crates/k9rs-resources/descriptors/builtin.yaml` has the `set_image` capability.
 - **Rollback on ReplicaSets is unreachable.** The action lists ReplicaSets, but their descriptor lacks the `rollback` capability.
-- **Config read but not applied:** `hotkeys.yaml`, `jumps.yaml`, per-context `readOnly`, `k9rs.keymap`, `k9rs.fps`, `k9rs.sync_kubectl_context`.
+- **Config read but not applied:** `hotkeys.yaml`, `jumps.yaml`, `k9rs.keymap`, `k9rs.fps`, `k9rs.sync_kubectl_context`.
 - **Flags accepted but no effect:** `--refresh` (the app is watch-driven; remove or repurpose), `k9rs config import --update` (should show a diff via `diff_since_lock`).
 - **Namespace persistence:** the controller's `persisted_namespace`/`persist_namespace` should use `StateFile::context` and `StateFile::update` (names with `:` or `/`, and write safety).
 - **Logs:**
@@ -60,11 +60,12 @@ may have been fixed in passing; check before working on it.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Plugins:** warn about `bash -c` plugins that substitute `$INPUT_*` unescaped.
 - **Theme:** DetailView, chrome and prompt don't use all theme styles (`border*`, `title*`, `dialog*`).
-- **Phase 1 leftovers** *(unverified)*:
-  - config validation errors shown in the UI;
-  - exec-credential MFA prompt passthrough;
-  - limited-RBAC degraded mode beyond the badge;
-  - live kubeconfig reload.
+- **Phase 1 leftovers:**
+  - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
+  - a per-row event marker column;
+  - a `k9rs.allowReadOnlyOverride` setting (today only `K9RS_ALLOW_READONLY_OVERRIDE=1`);
+  - Ctrl-C at a credential prompt ends k9rs instead of cancelling the plugin;
+  - a kubeconfig file created in a directory that did not exist at startup is not noticed.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;

@@ -154,12 +154,12 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
 
 Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 
-- [ ] **Connectivity:**
+- [x] **Connectivity:**
   - kubeconfig with multiple `KUBECONFIG` files (#829), contexts and namespaces
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
-  - *Partial:* multiple kubeconfig files, contexts and namespaces work. No live reload of kubeconfigs, no MFA prompt pass-through; limited-RBAC behaviour is not systematically handled.
+  - *Note:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends k9rs. Limited RBAC: single-kind tables fall back to the namespaces you may list (context default and favourites, or the ones you chose); mixed views, xray, Helm, pulses and metrics do not fall back yet. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
   - *Note:* `config import --update` is accepted but shows no diff, and `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are not used yet.
 - [x] **Discovery:**
@@ -187,11 +187,11 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - [x] **Detail views:**
   - YAML and describe with syntect highlighting, search with `n`/`N`, and copy that keeps brackets intact (#4379)
   - secret decode toggle (#1017, #4080)
-- [ ] **Events view** and an events tab per resource (#784, #1678).
-  - *Partial:* `:events` lists events and `d` describe includes the object's events; there is no events tab.
+- [x] **Events view** and an events tab per resource (#784, #1678).
+  - *Note:* `:events` lists events, `d` describe includes the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
 - [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
-  - *Partial:* runtime errors reach the status line; `config.yaml` warnings only reach the log file.
+  - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. There is no miette source snippet in the UI, skin errors are only flashed, and files are not re-checked while running.
 
 **Exit (measured on KWOK):**
 - With 50k pods across all namespaces, the first rows render ≤ 1 s after watch sync.
@@ -228,7 +228,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - a list of active forwards with auto-reconnect
   - *Partial:* native forwards for pods and services (workloads in the library only), `:pf`, auto-reconnect and opt-in restore. Service forwards and restore are untested in the app.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-  - *Partial:* enforced by the action table, with an RBAC cache. Not switchable in the UI, and the per-context `readOnly` setting is not applied.
+  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. Actions you lack RBAC for are refused with a reason when pressed, not greyed out.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
