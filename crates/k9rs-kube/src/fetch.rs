@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 
+use jiff::Timestamp;
 use k9rs_core::Gvr;
 use kube::Client;
 use serde_json::Value;
@@ -41,7 +42,8 @@ pub fn encode_query(s: &str) -> String {
     out
 }
 
-async fn get_json(client: &Client, uri: &str, accept: Option<&str>) -> Result<Value> {
+/// GET `uri` (path and query) and return the body as is.
+pub(crate) async fn get_text(client: &Client, uri: &str, accept: Option<&str>) -> Result<String> {
     let mut b = http::Request::get(uri);
     if let Some(a) = accept {
         b = b.header(http::header::ACCEPT, a);
@@ -49,8 +51,72 @@ async fn get_json(client: &Client, uri: &str, accept: Option<&str>) -> Result<Va
     let req = b
         .body(Vec::new())
         .map_err(|e| Error::Connect(kube::Error::HttpError(e)))?;
-    let text = client.request_text(req).await?;
+    Ok(client.request_text(req).await?)
+}
+
+/// GET a JSON document from the API server. `path` has no query string;
+/// `query` values are percent-encoded here.
+///
+/// # Errors
+/// API errors and unparsable responses.
+pub async fn get_json(
+    client: &Client,
+    path: &str,
+    query: &[(&str, &str)],
+    accept: Option<&str>,
+) -> Result<Value> {
+    let mut uri = path.to_owned();
+    for (i, (k, v)) in query.iter().enumerate() {
+        uri.push(if i == 0 { '?' } else { '&' });
+        uri.push_str(k);
+        uri.push('=');
+        uri.push_str(&encode_query(v));
+    }
+    let text = get_text(client, &uri, accept).await?;
     serde_json::from_str(&text).map_err(|e| Error::Connect(kube::Error::SerdeError(e)))
+}
+
+/// Events whose `involvedObject` matches `kind` and `name` (each optional, so
+/// `None, None` lists all), in `namespace` when given, oldest first.
+///
+/// # Errors
+/// API errors and unparsable responses.
+pub async fn list_events(
+    client: &Client,
+    namespace: Option<&str>,
+    kind: Option<&str>,
+    name: Option<&str>,
+) -> Result<Vec<Value>> {
+    let selector: Vec<String> = [("name", name), ("kind", kind)]
+        .into_iter()
+        .filter_map(|(field, v)| Some(format!("involvedObject.{field}={}", v?)))
+        .collect();
+    let selector = selector.join(",");
+    let query: &[(&str, &str)] = if selector.is_empty() {
+        &[]
+    } else {
+        &[("fieldSelector", &selector)]
+    };
+    let path = collection_path(&Gvr::events(), namespace);
+    let mut list = get_json(client, &path, query, None).await?;
+    let mut items = match list.get_mut("items").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    };
+    items.sort_by_cached_key(event_time);
+    Ok(items)
+}
+
+/// When an event last happened, whichever API wrote it.
+fn event_time(e: &Value) -> Option<Timestamp> {
+    [
+        "/series/lastObservedTime",
+        "/lastTimestamp",
+        "/eventTime",
+        "/metadata/creationTimestamp",
+    ]
+    .iter()
+    .find_map(|p| e.pointer(p)?.as_str()?.parse().ok())
 }
 
 /// GET one object. `namespace` is `None` for cluster-scoped resources.
@@ -64,7 +130,7 @@ pub async fn get_object(
     name: &str,
 ) -> Result<Value> {
     let uri = format!("{}/{}", collection_path(gvr, namespace), encode_query(name));
-    get_json(client, &uri, None).await
+    get_json(client, &uri, &[], None).await
 }
 
 /// List `gvr` as a server-side `meta.k8s.io/v1 Table` (`includeObject=Metadata`),
@@ -79,12 +145,12 @@ pub async fn fetch_table(
     namespace: Option<&str>,
     selector: Option<&str>,
 ) -> Result<Value> {
-    let mut uri = format!("{}?includeObject=Metadata", collection_path(gvr, namespace));
+    let mut query = vec![("includeObject", "Metadata")];
     if let Some(sel) = selector.filter(|s| !s.is_empty()) {
-        uri.push_str("&labelSelector=");
-        uri.push_str(&encode_query(sel));
+        query.push(("labelSelector", sel));
     }
-    get_json(client, &uri, Some(TABLE_ACCEPT)).await
+    let path = collection_path(gvr, namespace);
+    get_json(client, &path, &query, Some(TABLE_ACCEPT)).await
 }
 
 #[cfg(test)]
@@ -108,6 +174,32 @@ mod tests {
     fn query_encoding() {
         assert_eq!(encode_query("a=b,c in (d)"), "a%3Db%2Cc%20in%20%28d%29");
         assert_eq!(encode_query("web-1.x_y~"), "web-1.x_y~");
+    }
+
+    #[tokio::test]
+    async fn events_are_selected_and_sorted() {
+        use k9rs_testkit::fake_api::{self, FakeServer, Reply};
+        use serde_json::json;
+        let (client, handle) = fake_api::mock_client();
+        let server = FakeServer::spawn(handle, |_| {
+            Reply::ok(json!({"items": [
+                {"reason": "new", "lastTimestamp": null, "eventTime": "2026-01-02T00:00:00Z"},
+                {"reason": "old", "lastTimestamp": "2026-01-01T00:00:00Z"}]}))
+        });
+        let items = list_events(&client, Some("ns"), Some("Pod"), Some("web"))
+            .await
+            .unwrap();
+        assert_eq!(items[0]["reason"], "old");
+        assert_eq!(items[1]["reason"], "new");
+        list_events(&client, None, None, None).await.unwrap();
+        let reqs = server.requests();
+        assert_eq!(reqs[0].path, "/api/v1/namespaces/ns/events");
+        assert_eq!(
+            reqs[0].query_param("fieldSelector"),
+            Some("involvedObject.name%3Dweb%2CinvolvedObject.kind%3DPod")
+        );
+        assert_eq!(reqs[1].path, "/api/v1/events");
+        assert_eq!(reqs[1].query, "");
     }
 
     #[tokio::test]

@@ -22,6 +22,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
+use crate::fetch::get_text;
 use crate::reflector::{ReflectorManager, SharedSubscription};
 
 /// What discovery knows about one served resource version.
@@ -464,17 +465,6 @@ struct AggResource {
 #[derive(Deserialize)]
 struct AggKind {
     kind: String,
-}
-
-async fn get_text(client: &Client, path: &str, accept: Option<&str>) -> Result<String> {
-    let mut b = http::Request::get(path);
-    if let Some(a) = accept {
-        b = b.header(http::header::ACCEPT, a);
-    }
-    let req = b
-        .body(Vec::new())
-        .map_err(|e| Error::Discovery(e.to_string()))?;
-    Ok(client.request_text(req).await?)
 }
 
 async fn fetch_aggregated(client: &Client) -> Result<Option<Vec<(Gvr, ApiResourceInfo)>>> {
