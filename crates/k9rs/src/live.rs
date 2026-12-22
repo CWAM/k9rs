@@ -627,4 +627,68 @@ mod tests {
         let i = cols.iter().position(|c| c.name == "PODS").expect("PODS");
         assert_eq!(row.cells[i], k9rs_core::CellValue::Int(7));
     }
+
+    fn shared_pod(name: &str, ns: &str) -> Arc<Value> {
+        Arc::new(json!({
+            "metadata": {"name": name, "namespace": ns},
+            "spec": {"containers": [{"name": "c"}]},
+        }))
+    }
+
+    #[test]
+    fn first_screen_is_the_start_of_the_default_order() {
+        let objs: Vec<_> = (0..FIRST_PAINT * 3)
+            .rev()
+            .map(|i| shared_pod(&format!("p{i:05}"), "ns"))
+            .collect();
+        let mut names: Vec<_> = first_screen(&objs)
+            .iter()
+            .filter_map(|o| store_key(o).map(|k| k.1))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), FIRST_PAINT);
+        assert_eq!(names[0], "p00000");
+        assert_eq!(names[FIRST_PAINT - 1], format!("p{:05}", FIRST_PAINT - 1));
+        assert_eq!(first_screen(&objs[..3]).len(), 3);
+    }
+
+    #[test]
+    fn a_metrics_poll_patches_only_rows_whose_usage_changed() {
+        let registry = Registry::builtin();
+        let desc = registry.get(&Gvr::pods()).expect("pods descriptor");
+        let mut cols = desc.column_specs(true);
+        // A PF column shifts the cells behind it, as in a real pods view.
+        let column = pf::PfColumn::find_or_add(&mut cols);
+        let renderer = Renderer {
+            desc: Arc::new(desc.clone()),
+            view_gvr: Gvr::pods(),
+            all_ns: true,
+            containers: false,
+            marks: Some((column, Arc::default())),
+            resource: "pods".into(),
+        };
+        let usage = |a: &str, b: &str| {
+            let mut set = MetricsSet::new();
+            for (name, cpu) in [("a", a), ("b", b)] {
+                let (key, c) = pod_usage(Some("ns".into()), name, [("c", cpu, "1Mi")]);
+                set.insert_pod_containers(key, c);
+            }
+            set
+        };
+        let objs = [shared_pod("a", "ns"), shared_pod("b", "ns")];
+        let (before, after) = (usage("1m", "1m"), usage("1m", "7m"));
+        let mut cache = Some(RowCache::new());
+        remember(&mut cache, &renderer.rows(&objs, Some(&before)));
+        let mut cache = cache.expect("cache");
+        assert!(
+            renderer
+                .metric_updates(&objs, Some(&before), &mut cache)
+                .is_empty()
+        );
+        let patched = renderer.metric_updates(&objs, Some(&after), &mut cache);
+        assert_eq!(patched, renderer.rows(&objs[1..], Some(&after)));
+        // Metrics going away blanks the cells again.
+        let blank = renderer.metric_updates(&objs, None, &mut cache);
+        assert_eq!(blank, renderer.rows(&objs, None));
+    }
 }
