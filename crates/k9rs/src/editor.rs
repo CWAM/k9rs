@@ -1,7 +1,7 @@
 //! `e`: edit an object in `$EDITOR` and apply the result with server-side
 //! apply (ADR-0004).
 //!
-//! Flow: [`edit_prepare`](k9rs_kube::ops::edit_prepare) → temp `.yaml` file →
+//! Flow: [`k9rs_kube::ops::edit_prepare`] → temp `.yaml` file →
 //! suspend the TUI → editor → resume → compare → [`edit_apply`]. Failures are
 //! handled like `kubectl edit`, plus conflict handling kubectl lacks:
 //!

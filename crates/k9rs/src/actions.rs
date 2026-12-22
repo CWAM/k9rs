@@ -13,7 +13,7 @@
 //! 3. ask the user through modal dialogs ([`Io::ask`] sends a
 //!    [`UiCmd::Dialog`] and awaits the answer the root sends back as
 //!    [`CtlMsg::Dialog`](crate::msg::CtlMsg::Dialog));
-//! 4. call the matching `ops` function and report [`OpOutcome`]/[`OpError`] in the
+//! 4. call the matching `ops` function and report [`OpOutcome`]/[`OpError`](k9rs_kube::OpError) in the
 //!    flash line.
 //!
 //! Flows are plain `async fn`s over [`Io`], so tests drive them with a fake API

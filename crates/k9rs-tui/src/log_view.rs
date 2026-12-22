@@ -15,7 +15,7 @@
 //! * Search (`SetFilter` is the query, smart-case via `k9rs-filter`) highlights
 //!   matches; `n` / `N` jump between them.
 //!
-//! * JSON records (see [`log_json`](crate::log_json)) render as
+//! * JSON records (see [`crate::log_json`]) render as
 //!   `<time> <LEVEL> <msg> key=value…` in pretty mode (`J` toggles raw/pretty).
 //!   `L` cycles a level filter (all → warn+ → error+). In JSON mode a `/` query
 //!   with `field=value` / `field~regex` clauses filters the view to matching
