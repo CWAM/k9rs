@@ -26,6 +26,9 @@ pub struct Report {
     pub launch_to_rows_ms: f64,
     /// Watch sync (initial list complete) until the first pod rows are drawn.
     pub sync_to_rows_ms: f64,
+    /// Watch sync until every row is rendered and handed to the view (the first
+    /// screens are drawn before that).
+    pub sync_to_full_ms: f64,
     /// Launch until the watch synced.
     pub launch_to_sync_ms: f64,
     /// Resident set after loading, MiB.
@@ -77,6 +80,7 @@ impl Report {
             "launch_to_sync_ms": r(self.launch_to_sync_ms),
             "launch_to_rows_ms": r(self.launch_to_rows_ms),
             "sync_to_rows_ms": r(self.sync_to_rows_ms),
+            "sync_to_full_ms": r(self.sync_to_full_ms),
             "rss_loaded_mib": r(self.rss_loaded_mib),
             "rss_end_mib": r(self.rss_end_mib),
             "filter_mean_ms": r(self.filter_mean_ms),
@@ -291,6 +295,9 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     if let (Some(s), Some(d)) = (synced, drawn) {
         report.launch_to_sync_ms = s.saturating_sub(wall) as f64 / 1000.0;
         report.sync_to_rows_ms = d.saturating_sub(s) as f64 / 1000.0;
+    }
+    if let (Some(s), Some(f)) = (synced, log_stamp(&log, "flush", rows)) {
+        report.sync_to_full_ms = f.saturating_sub(s) as f64 / 1000.0;
     }
     std::thread::sleep(Duration::from_secs(5));
     report.rss_loaded_mib = rss_mib(pid);

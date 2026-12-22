@@ -540,9 +540,11 @@ pub async fn run(mut a: LiveArgs) {
                     reset,
                     all = dirty_all,
                     metrics = metrics_dirty,
+                    rows = all.len(),
                     upserts = pending.len(),
                     deletes = deleted.len(),
                     ms = started.elapsed().as_secs_f64() * 1000.0,
+                    at_us = jiff::Timestamp::now().as_microsecond(),
                     "flush"
                 );
                 reset = false;
