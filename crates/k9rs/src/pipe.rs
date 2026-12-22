@@ -10,6 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use k9rs_core::{Key, KeyCode};
+use k9rs_plugin::split_words;
 use k9rs_tui::{Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog, Theme};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -56,8 +57,8 @@ impl PipeRequest {
         if self.shell {
             return Ok(vec!["sh".into(), "-c".into(), self.command.clone()]);
         }
-        let argv = shell_words::split(&self.command)
-            .map_err(|e| format!("cannot parse {:?}: {e}", self.command))?;
+        let argv = split_words(&self.command)
+            .ok_or_else(|| format!("cannot parse {:?}: unbalanced quotes", self.command))?;
         if argv.is_empty() {
             return Err("nothing to run".into());
         }
