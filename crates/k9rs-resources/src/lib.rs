@@ -31,6 +31,7 @@ pub mod funcs;
 pub mod jsonpath;
 pub mod metrics;
 pub mod registry;
+pub mod strip;
 pub mod table;
 pub mod tree;
 
@@ -40,7 +41,8 @@ pub use descriptor::{
     RenderCtx, When, cell_matches_kind,
 };
 pub use funcs::{HealthReport, cell_fn_names};
-pub use metrics::{MetricsSample, MetricsSet};
+pub use metrics::{MetricsSample, MetricsSet, node_usage, pod_usage};
 pub use registry::{Registry, UserColumns};
+pub use strip::strip_managed_fields;
 pub use table::{ServerColumn, ServerRow, ServerTable};
 pub use tree::{EdgeKind, OwnerGraph, TreeNode};

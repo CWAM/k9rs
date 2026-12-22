@@ -26,3 +26,13 @@ impl Write for Sink {
         Ok(())
     }
 }
+
+/// An environment lookup over fixed `(name, value)` pairs.
+pub fn env_of(pairs: &'static [(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    move |k| {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, v)| (*v).to_owned())
+    }
+}

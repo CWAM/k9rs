@@ -3,7 +3,7 @@
 use k9rs_core::CellValue;
 use serde_json::Value;
 
-use super::util::{NONE, arr_at, field_str, i64_at, selector_str, str_at, text};
+use super::util::{NONE, arr_at, field_str, i64_at, port_label, selector_str, str_at, text};
 use super::{CellFn, Ctx};
 
 fn strings(v: &[Value], key: &str) -> Vec<String> {
@@ -64,23 +64,10 @@ fn svc_ports(c: &Ctx<'_>) -> CellValue {
     let ports: Vec<String> = arr_at(c.obj, "/spec/ports")
         .iter()
         .map(|p| {
-            let mut s = String::new();
-            let name = field_str(p, "name");
-            if !name.is_empty() {
-                s.push_str(name);
-                s.push(':');
-            }
-            s.push_str(&format!(
-                "{}►{}",
-                i64_at(p, "/port"),
-                i64_at(p, "/nodePort")
-            ));
-            let proto = field_str(p, "protocol");
-            if !proto.is_empty() && proto != "TCP" {
-                s.push('╱');
-                s.push_str(proto);
-            }
-            s
+            port_label(
+                p,
+                &format!("{}►{}", i64_at(p, "/port"), i64_at(p, "/nodePort")),
+            )
         })
         .collect();
     text(ports.join(" "))

@@ -215,6 +215,26 @@ async fn metadata_mode_requests_partial_objects() {
 }
 
 #[tokio::test]
+async fn selected_metadata_watch_filters_on_the_server_and_is_not_shared() {
+    let (mgr, handle) = manager(30_000);
+    let server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Hang
+        } else {
+            Reply::list(vec![], "2")
+        }
+    });
+    let mut sub =
+        mgr.subscribe_metadata_selected(&Gvr::secrets(), &Scope::AllNamespaces, "owner=helm");
+    recv_until(&mut sub.rx, is_init_done).await;
+    let list = &server.requests()[0];
+    assert_eq!(list.query_param("labelSelector"), Some("owner%3Dhelm"));
+    // A narrower watch must never serve subscribers that want everything.
+    let _all = mgr.subscribe_metadata(&Gvr::secrets(), &Scope::AllNamespaces);
+    assert_eq!(mgr.watch_count(), 2);
+}
+
+#[tokio::test]
 async fn api_errors_report_reconnecting() {
     let (mgr, handle) = manager(30_000);
     let _server = FakeServer::spawn(handle, |_| Reply::status(500, "InternalError", "boom"));

@@ -4,7 +4,7 @@ use k9rs_core::{CellValue, Health, Quantity, Timestamp};
 use serde_json::{Value, json};
 
 use super::util::{
-    NONE, arr_at, bool_at, field_str, i64_at, is_deleting, na, qty_at, str_at, text,
+    NONE, arr_at, bool_at, field_str, i64_at, is_deleting, na, port_label, qty_at, str_at, text,
 };
 use super::{CellFn, Ctx, HealthFn, HealthReport, ts};
 
@@ -507,21 +507,7 @@ fn container_probes(c: &Ctx<'_>) -> CellValue {
 fn container_ports(c: &Ctx<'_>) -> CellValue {
     let ports: Vec<String> = arr_at(c.obj, "/container/ports")
         .iter()
-        .map(|p| {
-            let mut s = String::new();
-            let name = field_str(p, "name");
-            if !name.is_empty() {
-                s.push_str(name);
-                s.push(':');
-            }
-            s.push_str(&i64_at(p, "/containerPort").to_string());
-            let proto = field_str(p, "protocol");
-            if !proto.is_empty() && proto != "TCP" {
-                s.push('╱');
-                s.push_str(proto);
-            }
-            s
-        })
+        .map(|p| port_label(p, &i64_at(p, "/containerPort").to_string()))
         .collect();
     text(ports.join(","))
 }

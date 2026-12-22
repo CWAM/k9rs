@@ -2,6 +2,7 @@
 
 use k9rs_core::Gvr;
 use k9rs_resources::diff::LAST_APPLIED_ANNOTATION;
+use k9rs_resources::strip_managed_fields;
 use serde_json::Value;
 
 /// Strip `managedFields` and, unless `reveal`, redact Secret payloads.
@@ -12,14 +13,14 @@ use serde_json::Value;
 pub(crate) fn sanitize(obj: &mut Value, gvr: &Gvr, reveal: bool) {
     let secret = (gvr.group.is_empty() && gvr.resource == "secrets")
         || (obj["apiVersion"] == "v1" && obj["kind"] == "Secret");
-    if let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
-        meta.remove("managedFields");
-        if secret
-            && !reveal
-            && let Some(a) = meta.get_mut("annotations").and_then(Value::as_object_mut)
-        {
-            a.remove(LAST_APPLIED_ANNOTATION);
-        }
+    strip_managed_fields(obj);
+    if secret
+        && !reveal
+        && let Some(a) = obj
+            .pointer_mut("/metadata/annotations")
+            .and_then(Value::as_object_mut)
+    {
+        a.remove(LAST_APPLIED_ANNOTATION);
     }
     if !secret || reveal {
         return;

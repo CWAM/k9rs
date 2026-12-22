@@ -8,7 +8,7 @@
 //!
 //! | Module | Operations |
 //! |---|---|
-//! | [`delete`] | `delete`, `kill` |
+//! | [`delete()`] | `delete`, `kill` |
 //! | [`workload`] | `scale`, `restart`, `set_image`, `undo_deployment`, `rollback_replicaset` |
 //! | [`cronjob`] | `cronjob_trigger`, `cronjob_suspend` |
 //! | [`node`] | `cordon`, `uncordon`, `drain` |

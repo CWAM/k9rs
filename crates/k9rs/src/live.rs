@@ -5,9 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, ObjectKey, Quantity, Row, Scope, WatchEvent};
+use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope, WatchEvent};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription};
-use k9rs_resources::{Descriptor, MetricsSample, MetricsSet, Registry, RenderCtx};
+use k9rs_resources::{Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage};
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -94,27 +94,25 @@ pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
 
 /// Add a poll result to `set`; `false` when it holds no data.
 pub fn fill_metrics(set: &mut MetricsSet, state: &MetricsState) -> bool {
-    let sample = |u: &k9rs_kube::metrics::Usage| MetricsSample {
-        cpu: Quantity::parse(&u.cpu).unwrap_or_default(),
-        memory: Quantity::parse(&u.memory).unwrap_or_default(),
-    };
     match state {
         MetricsState::Pods(pods) => {
             for p in pods.iter() {
-                let key =
-                    ObjectKey::new(Gvr::pods(), p.metadata.namespace.clone(), &p.metadata.name);
-                set.insert_pod_containers(
-                    key,
-                    p.containers
-                        .iter()
-                        .map(|c| (c.name.clone(), sample(&c.usage))),
-                );
+                let containers = p.containers.iter().map(|c| {
+                    (
+                        c.name.as_str(),
+                        c.usage.cpu.as_str(),
+                        c.usage.memory.as_str(),
+                    )
+                });
+                let namespace = p.metadata.namespace.clone();
+                let (key, containers) = pod_usage(namespace, &p.metadata.name, containers);
+                set.insert_pod_containers(key, containers);
             }
         }
         MetricsState::Nodes(nodes) => {
             for n in nodes.iter() {
-                let key = ObjectKey::new(Gvr::nodes(), None, &n.metadata.name);
-                set.insert_object(key, sample(&n.usage));
+                let (key, sample) = node_usage(&n.metadata.name, &n.usage.cpu, &n.usage.memory);
+                set.insert_object(key, sample);
             }
         }
         MetricsState::Pending | MetricsState::Unavailable => return false,

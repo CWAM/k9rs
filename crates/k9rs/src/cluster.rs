@@ -58,29 +58,15 @@ pub async fn fetch_object(
         .map_err(|e| e.to_string())
 }
 
-/// Events whose `involvedObject` is `name` (of `kind`, when known).
+/// Events whose `involvedObject` is `name` (of `kind`, when known), oldest first.
 pub async fn fetch_events(
     client: &Client,
     kind: Option<&str>,
     namespace: Option<&str>,
     name: &str,
 ) -> Result<Vec<Value>, String> {
-    let mut sel = format!("involvedObject.name={name}");
-    if let Some(k) = kind.filter(|k| !k.is_empty()) {
-        sel.push_str(&format!(",involvedObject.kind={k}"));
-    }
-    let uri = format!(
-        "{}?fieldSelector={}",
-        fetch::collection_path(&Gvr::events(), namespace),
-        fetch::encode_query(&sel)
-    );
-    let req = http::Request::get(uri)
-        .body(Vec::new())
-        .map_err(|e| e.to_string())?;
-    let text = client.request_text(req).await.map_err(|e| e.to_string())?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(v.get("items")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default())
+    let kind = kind.filter(|k| !k.is_empty());
+    fetch::list_events(client, namespace, kind, Some(name))
+        .await
+        .map_err(|e| e.to_string())
 }

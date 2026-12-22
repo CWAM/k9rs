@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use k8s_openapi::api::core::v1::{Pod, Service};
 use k9rs_core::Gvr;
+use k9rs_filter::{equality_selector, selector_string};
 use kube::Client;
 use kube::api::{Api, DynamicObject, ListParams, Portforwarder};
 use serde::{Deserialize, Serialize};
@@ -385,7 +386,7 @@ impl KubeConnector {
                     .spec
                     .as_ref()
                     .and_then(|s| s.selector.as_ref())
-                    .map(selector_string);
+                    .map(|m| equality_selector(m.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
                 match sel {
                     Some(s) if !s.is_empty() => (ns, s, Some(svc)),
                     _ => {
@@ -403,7 +404,8 @@ impl KubeConnector {
                     .await
                     .map_err(|e| ForwardError::from_kube(&e, &what))?;
                 let value = serde_json::to_value(&obj).unwrap_or(Value::Null);
-                let sel = workload_selector(&value).ok_or_else(|| {
+                let spec = value.pointer("/spec/selector");
+                let sel = spec.and_then(selector_string).ok_or_else(|| {
                     ForwardError::Unsupported(format!("{what} has no pod selector"))
                 })?;
                 (ns, sel, None)
@@ -530,56 +532,6 @@ pub fn pick_pod(pods: Vec<Pod>) -> Option<Pod> {
         };
         key(a).cmp(&key(b))
     })
-}
-
-/// `k=v,k2=v2` label selector string (sorted by key).
-pub fn selector_string(labels: &BTreeMap<String, String>) -> String {
-    labels
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// The pod label selector of a workload JSON object (`spec.selector` with `matchLabels` and
-/// `matchExpressions`), or `None` if it has none.
-pub fn workload_selector(obj: &Value) -> Option<String> {
-    let sel = obj.pointer("/spec/selector")?;
-    let mut parts = Vec::new();
-    if let Some(ml) = sel.get("matchLabels").and_then(Value::as_object) {
-        let mut kv: Vec<_> = ml
-            .iter()
-            .filter_map(|(k, v)| Some((k, v.as_str()?)))
-            .collect();
-        kv.sort();
-        parts.extend(kv.into_iter().map(|(k, v)| format!("{k}={v}")));
-    }
-    for e in sel
-        .get("matchExpressions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let key = e.get("key").and_then(Value::as_str)?;
-        let values = e
-            .get("values")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-            .unwrap_or_default();
-        match e.get("operator").and_then(Value::as_str)? {
-            "In" => parts.push(format!("{key} in ({values})")),
-            "NotIn" => parts.push(format!("{key} notin ({values})")),
-            "Exists" => parts.push(key.to_owned()),
-            "DoesNotExist" => parts.push(format!("!{key}")),
-            _ => return None,
-        }
-    }
-    (!parts.is_empty()).then(|| parts.join(","))
 }
 
 /// Map a service port to the pod port through `targetPort` (numeric, or a named container
@@ -1315,21 +1267,6 @@ mod tests {
             Ok(ls) => assert!(ls[0].local_addr().unwrap().is_ipv6()),
             Err(e) => eprintln!("no IPv6 here: {e}"),
         }
-    }
-
-    #[test]
-    fn selectors() {
-        let d = json!({"spec":{"selector":{"matchLabels":{"b":"2","a":"1"},
-            "matchExpressions":[{"key":"t","operator":"In","values":["x","y"]},
-                                {"key":"k","operator":"Exists"},
-                                {"key":"z","operator":"DoesNotExist"}]}}});
-        assert_eq!(workload_selector(&d).unwrap(), "a=1,b=2,t in (x,y),k,!z");
-        assert!(workload_selector(&json!({"spec":{}})).is_none());
-        let labels = BTreeMap::from([
-            ("b".to_owned(), "2".to_owned()),
-            ("a".to_owned(), "1".to_owned()),
-        ]);
-        assert_eq!(selector_string(&labels), "a=1,b=2");
     }
 
     #[test]

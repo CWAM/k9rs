@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use k9rs_core::Gvr;
 use k9rs_core::{ObjectKey, Quantity};
 
 /// One usage reading: CPU in cores, memory in bytes, both as [`Quantity`].
@@ -81,10 +82,57 @@ impl MetricsSet {
     }
 }
 
+impl MetricsSample {
+    /// From the quantity strings of `metrics.k8s.io`; unparsable values count as zero.
+    pub fn parse(cpu: &str, memory: &str) -> Self {
+        Self {
+            cpu: cpu.parse().unwrap_or_default(),
+            memory: memory.parse().unwrap_or_default(),
+        }
+    }
+}
+
+/// One `PodMetrics` as the entry of [`MetricsSet::insert_pod_containers`].
+/// `containers` yields `(name, cpu, memory)`.
+pub fn pod_usage<'a>(
+    namespace: Option<String>,
+    name: &str,
+    containers: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> (ObjectKey, Vec<(String, MetricsSample)>) {
+    let containers = containers
+        .into_iter()
+        .map(|(n, cpu, memory)| (n.to_owned(), MetricsSample::parse(cpu, memory)))
+        .collect();
+    (ObjectKey::new(Gvr::pods(), namespace, name), containers)
+}
+
+/// One `NodeMetrics` as the entry of [`MetricsSet::insert_object`].
+pub fn node_usage(name: &str, cpu: &str, memory: &str) -> (ObjectKey, MetricsSample) {
+    (
+        ObjectKey::new(Gvr::nodes(), None, name),
+        MetricsSample::parse(cpu, memory),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k9rs_core::Gvr;
+
+    #[test]
+    fn usage_entries() {
+        let (key, cs) = pod_usage(
+            Some("ns".into()),
+            "p",
+            [("a", "10m", "1Ki"), ("b", "?", "")],
+        );
+        assert_eq!(key, ObjectKey::new(Gvr::pods(), Some("ns".into()), "p"));
+        assert_eq!(cs[0].1.cpu, Quantity::from_milli(10));
+        assert_eq!(cs[0].1.memory, Quantity::from_units(1024));
+        assert_eq!(cs[1].1, MetricsSample::default());
+        let (key, s) = node_usage("n1", "1", "2");
+        assert_eq!(key, ObjectKey::new(Gvr::nodes(), None, "n1"));
+        assert_eq!(s.cpu, Quantity::from_milli(1000));
+    }
 
     #[test]
     fn pod_sum() {

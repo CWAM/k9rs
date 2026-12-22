@@ -581,11 +581,6 @@ fn port_number(s: Option<&str>) -> Option<u16> {
     s.and_then(|s| s.trim().parse().ok())
 }
 
-/// `shift-f` on a pod (or one of its containers).
-pub async fn forward_dialog(ctx: &ViewCtx, io: &Io, ns: &str, pod: &str, container: Option<&str>) {
-    forward_object(ctx, io, &Gvr::pods(), ns, pod, container).await;
-}
-
 /// `shift-f` on a pod, service or workload of `gvr`.
 pub async fn forward_object(
     ctx: &ViewCtx,

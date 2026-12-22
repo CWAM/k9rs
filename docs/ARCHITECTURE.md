@@ -12,19 +12,19 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
   k9rs-mcp   ─► kube, resources, core            (second binary)
 
   k9rs-tui       ─► resources, filter, config, core
-  k9rs-kube      ─► core                         (+ kube, k8s-openapi, tokio)
-  k9rs-resources ─► core
+  k9rs-kube      ─► filter, core                 (+ kube, k8s-openapi, tokio)
+  k9rs-resources ─► filter, core
   k9rs-helm      ─► core
   k9rs-plugin    ─► config
   k9rs-core, k9rs-config, k9rs-filter ─► nothing in the workspace
 
-  test and tooling: k9rs-testkit, k9rs-fakeapi, k9rs-e2e (k9rs, kube, core, fakeapi), xtask (config)
+  test and tooling: k9rs-testkit, k9rs-fakeapi, k9rs-fakeapi (filter, core), k9rs-e2e (k9rs, kube, core, fakeapi), xtask (config)
 ```
 
 | Crate | What it owns | Rule |
 |---|---|---|
 | `k9rs-core` | Cross-crate contracts | No I/O, no UI. |
-| `k9rs-filter` | Text matching | Pure. |
+| `k9rs-filter` | Text, label and label-selector matching | Pure. |
 | `k9rs-config` | Config and state formats, paths, k9s import, migrations | No kube. |
 | `k9rs-resources` | Descriptors, rendering, action table, tree, diff | **No kube.** Objects arrive as `serde_json::Value`. |
 | `k9rs-helm` | Helm release index and decoding, `helm` argv | **No kube.** |
@@ -181,6 +181,11 @@ actions, which are queued rather than handled recursively.
 | `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value` |
 | File locations, per-context config path | `k9rs_config::paths` |
 | `state.yaml` reading and writing | `k9rs_config::state::StateFile` |
+| Label selectors: parsing, matching, JSON object ↔ string | `k9rs_filter::{LabelSelector, selector_string, equality_selector, labels_of}` |
+| GET of JSON documents; event lists by involved object | `k9rs_kube::fetch::{get_json, list_events}` |
+| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors) |
+| `metrics.k8s.io` quantities → usage samples | `k9rs_resources::{pod_usage, node_usage}` |
+| Hiding `managedFields` from a reader | `k9rs_resources::strip_managed_fields` |
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |
 | Crossterm → `Action` mapping | `k9rs_tui::input` |
 
