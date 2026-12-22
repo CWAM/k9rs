@@ -143,7 +143,7 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
   - MSRV check and the duplication gate (§6)
 - [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`; `wiremock` variant still to do) plus a `TestBackend` → `insta` snapshot helper.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
-  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job) and `cargo xtask bench` (KWOK) exist; the benchmark is not in CI and no results are recorded.
+  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. Fake-API results at 50k pods are in [performance.md](performance.md); the benchmark is not in CI and KWOK has not been run yet.
 - [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
   - *Partial:* `ci`, `schema`, `e2e`, `bench` and `demo` done; no shell completions, man pages or syntect dump.
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
@@ -198,6 +198,8 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - Scrolling stays ≥ 30 FPS, and filter results update ≤ 100 ms after a keystroke.
 - RSS is under half of k9s on the same cluster (the benchmark records both).
 - Zero API-server list calls in steady state, only watches. Verified with apiserver audit logs.
+
+*Status 2026-12-22 (fake API, 2-core sandbox, see [performance.md](performance.md)):* first rows 1.67 s (fail), scrolling 29.3 FPS (marginal), filter 69 ms (pass), RSS 1.16 GiB with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
 
 ### Phase 2 — Daily-driver parity (`v0.5`, public beta)
 
