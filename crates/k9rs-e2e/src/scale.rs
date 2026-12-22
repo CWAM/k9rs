@@ -408,6 +408,9 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     report.list_requests_steady = lists(&end, false) - lists(&initial, false);
     report.metrics_polls = lists(&end, true) - lists(&initial, true);
     report.pod_watch_requests = end.get("pods").map_or(0, |c| c.watch);
+    if let Some(to) = std::env::var_os("K9RS_SCALE_LOG") {
+        let _ = std::fs::copy(&log, to);
+    }
     term.send("\x03");
     term.wait_exit(Duration::from_secs(10));
     report

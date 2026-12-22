@@ -227,3 +227,36 @@ async fn api_errors_report_reconnecting() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn shared_receiver_hands_out_the_stored_objects() {
+    use k9rs_kube::SharedEvent;
+
+    let (mgr, handle) = manager(30_000);
+    let _server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Watch(vec![watch_event("ADDED", pod("a", "p2", "11"))])
+        } else {
+            Reply::list(vec![pod("a", "p1", "5")], "10")
+        }
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let mut objects = Vec::new();
+    while objects.len() < 2 {
+        let ev = tokio::time::timeout(Duration::from_secs(10), sub.recv_shared())
+            .await
+            .expect("event")
+            .expect("open");
+        if let SharedEvent::InitApply(o) | SharedEvent::Apply(o) = ev {
+            objects.push(o);
+        }
+    }
+    let stored = mgr
+        .snapshot(&Gvr::pods(), &Scope::AllNamespaces)
+        .expect("synced");
+    assert_eq!(stored.len(), 2);
+    for o in &objects {
+        assert!(o["metadata"]["name"].is_string(), "not a stub: {o}");
+        assert!(stored.iter().any(|s| Arc::ptr_eq(s, o)), "a copy of {o}");
+    }
+}

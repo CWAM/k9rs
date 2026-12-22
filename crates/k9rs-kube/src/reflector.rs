@@ -77,6 +77,45 @@ struct Subscriber {
     tx: mpsc::UnboundedSender<WatchEvent>,
     /// Namespace filter when served from a cluster-wide watch.
     ns: Option<String>,
+    /// Reads through [`SharedSubscription::recv_shared`]: added and modified
+    /// objects are announced by identity only, not copied into the channel.
+    shared: bool,
+}
+
+/// What [`SharedSubscription::recv_shared`] yields: [`WatchEvent`] with the
+/// objects of the reflector store itself instead of copies of them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SharedEvent {
+    /// A (re)list started.
+    Init,
+    /// An object from the (re)list.
+    InitApply(Arc<Value>),
+    /// The (re)list is complete.
+    InitDone,
+    /// An object was added or modified.
+    Apply(Arc<Value>),
+    /// An object was deleted (last known state).
+    Delete(Value),
+    /// Connection state changed.
+    Status(ConnState),
+}
+
+/// The identity of `obj` as a value: what shared subscribers are sent instead
+/// of the object. Objects are maps, so an array cannot be mistaken for one.
+fn stub(obj: &Value) -> Value {
+    identity(obj).map_or(Value::Null, |(ns, name)| {
+        Value::Array(vec![
+            ns.map_or(Value::Null, Value::String),
+            Value::String(name),
+        ])
+    })
+}
+
+fn stub_identity(v: &Value) -> Option<ObjId> {
+    match v.as_array()?.as_slice() {
+        [ns, name] => Some((ns.as_str().map(str::to_owned), name.as_str()?.to_owned())),
+        _ => None,
+    }
 }
 
 impl Subscriber {
@@ -88,6 +127,11 @@ impl Subscriber {
 
     fn send(&self, ev: WatchEvent) -> bool {
         self.tx.send(ev).is_ok()
+    }
+
+    /// Send an added or modified object as `event(..)`.
+    fn send_object(&self, event: fn(Value) -> WatchEvent, obj: &Value) -> bool {
+        self.send(event(if self.shared { stub(obj) } else { obj.clone() }))
     }
 }
 
@@ -113,6 +157,12 @@ impl Watch {
             s.send(ev.clone())
         });
         self.subscribers.len() != before
+    }
+
+    /// Fan an added or modified object out to the subscribers that want it.
+    fn broadcast_object(&mut self, event: fn(Value) -> WatchEvent, obj: &Value) {
+        self.subscribers
+            .retain(|_, s| !s.wants(obj) || s.send_object(event, obj));
     }
 
     fn set_conn(&mut self, conn: ConnState) {
@@ -238,11 +288,17 @@ impl ReflectorManager {
         let id = st.next_id;
         st.next_id += 1;
         let (key, ns) = choose_key(&st, &self.inner.cfg, gvr, scope, metadata);
-        attach(&self.inner, &mut st, key, id, Subscriber { tx, ns });
+        let sub = Subscriber {
+            tx,
+            ns,
+            shared: false,
+        };
+        attach(&self.inner, &mut st, key, id, sub);
         drop(st);
         SharedSubscription {
             rx,
             id,
+            shared: false,
             manager: Arc::downgrade(&self.inner),
         }
     }
@@ -306,7 +362,7 @@ fn attach(inner: &Arc<Inner>, st: &mut State, key: WatchKey, id: SubId, sub: Sub
     if watch.synced {
         sub.send(WatchEvent::Init);
         for obj in watch.store.values().filter(|o| sub.wants(o)) {
-            sub.send(WatchEvent::InitApply(Value::clone(obj)));
+            sub.send_object(WatchEvent::InitApply, obj);
         }
         sub.send(WatchEvent::InitDone);
     }
@@ -320,7 +376,66 @@ pub struct SharedSubscription {
     /// then live events.
     pub rx: mpsc::UnboundedReceiver<WatchEvent>,
     id: SubId,
+    shared: bool,
     manager: Weak<Inner>,
+}
+
+impl SharedSubscription {
+    /// [`Self::rx`]`.recv()` without copying objects: added and modified
+    /// objects are the very allocations of the reflector store, so a view does
+    /// not hold (and a sync does not queue) a second copy of every object.
+    /// An object may be newer than the event that announced it, and an object
+    /// that is already gone again is skipped (its `Delete` follows).
+    ///
+    /// Do not mix with reading [`Self::rx`] after the first call. Cancel safe.
+    pub async fn recv_shared(&mut self) -> Option<SharedEvent> {
+        self.share();
+        loop {
+            let ev = self.rx.recv().await?;
+            if let Some(ev) = self.resolve(ev) {
+                return Some(ev);
+            }
+        }
+    }
+
+    fn share(&mut self) {
+        if std::mem::replace(&mut self.shared, true) {
+            return;
+        }
+        let Some(inner) = self.manager.upgrade() else {
+            return;
+        };
+        let mut st = inner.lock();
+        let State { watches, index, .. } = &mut *st;
+        if let Some(s) = index
+            .get(&self.id)
+            .and_then(|key| watches.get_mut(key))
+            .and_then(|w| w.subscribers.get_mut(&self.id))
+        {
+            s.shared = true;
+        }
+    }
+
+    fn resolve(&self, ev: WatchEvent) -> Option<SharedEvent> {
+        let object = |v: Value| -> Option<Arc<Value>> {
+            let id = stub_identity(&v).or_else(|| identity(&v));
+            let stored = id.and_then(|id| {
+                let inner = self.manager.upgrade()?;
+                let st = inner.lock();
+                let watch = st.watches.get(st.index.get(&self.id)?)?;
+                watch.store.get(&id).cloned()
+            });
+            stored.or_else(|| v.is_object().then(|| Arc::new(v)))
+        };
+        Some(match ev {
+            WatchEvent::Init => SharedEvent::Init,
+            WatchEvent::InitApply(o) => SharedEvent::InitApply(object(o)?),
+            WatchEvent::InitDone => SharedEvent::InitDone,
+            WatchEvent::Apply(o) => SharedEvent::Apply(object(o)?),
+            WatchEvent::Delete(o) => SharedEvent::Delete(o),
+            WatchEvent::Status(c) => SharedEvent::Status(c),
+        })
+    }
 }
 
 impl Drop for SharedSubscription {
@@ -397,7 +512,7 @@ fn event_stream(client: &Client, key: &WatchKey, streaming: bool) -> EvStream {
         v
     };
     macro_rules! build {
-        ($ty:ty) => {{
+        ($ty:ty, $value:expr) => {{
             let api: Api<$ty> = match &key.scope {
                 ScopeKey::All => Api::all_with(client.clone(), &ar),
                 ScopeKey::Namespace(ns) => Api::namespaced_with(client.clone(), ns, &ar),
@@ -407,20 +522,34 @@ fn event_stream(client: &Client, key: &WatchKey, streaming: bool) -> EvStream {
                 .map(move |r| {
                     r.map(|ev| match ev {
                         watcher::Event::Init => Ev::Init,
-                        watcher::Event::InitApply(o) => Ev::InitApply(fix(to_value(&o))),
+                        watcher::Event::InitApply(o) => Ev::InitApply(fix($value(o))),
                         watcher::Event::InitDone => Ev::InitDone,
-                        watcher::Event::Apply(o) => Ev::Apply(fix(to_value(&o))),
-                        watcher::Event::Delete(o) => Ev::Delete(fix(to_value(&o))),
+                        watcher::Event::Apply(o) => Ev::Apply(fix($value(o))),
+                        watcher::Event::Delete(o) => Ev::Delete(fix($value(o))),
                     })
                 })
                 .boxed()
         }};
     }
     if key.metadata {
-        build!(PartialObjectMeta<DynamicObject>)
+        build!(PartialObjectMeta<DynamicObject>, |o| to_value(&o))
     } else {
-        build!(DynamicObject)
+        build!(DynamicObject, into_value)
     }
+}
+
+/// What serialising `obj` yields, but moving its (large) body instead of
+/// building a second copy of it.
+fn into_value(obj: DynamicObject) -> Value {
+    let Value::Object(mut map) = obj.data else {
+        return to_value(&obj);
+    };
+    if let Some(types) = obj.types {
+        map.insert("apiVersion".into(), Value::String(types.api_version));
+        map.insert("kind".into(), Value::String(types.kind));
+    }
+    map.insert("metadata".into(), to_value(&obj.metadata));
+    Value::Object(map)
 }
 
 #[allow(clippy::match_same_arms)]
@@ -491,7 +620,7 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
             w.broadcast(&WatchEvent::Init, None);
             let objs: Vec<Arc<Value>> = w.store.values().cloned().collect();
             for o in objs {
-                w.broadcast(&WatchEvent::InitApply(Value::clone(&o)), Some(&o));
+                w.broadcast_object(WatchEvent::InitApply, &o);
             }
             w.broadcast(&WatchEvent::InitDone, None);
             tracing::debug!(
@@ -505,10 +634,11 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
         Ev::Apply(obj) => {
             w.failures = 0;
             w.set_conn(ConnState::Live);
+            let obj = Arc::new(obj);
             if let Some(id) = identity(&obj) {
-                w.store.insert(id, Arc::new(obj.clone()));
+                w.store.insert(id, Arc::clone(&obj));
             }
-            w.broadcast(&WatchEvent::Apply(obj.clone()), Some(&obj));
+            w.broadcast_object(WatchEvent::Apply, &obj);
         }
         Ev::Delete(obj) => {
             if let Some(id) = identity(&obj) {
@@ -551,6 +681,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
                 let moved = Subscriber {
                     tx: sub.tx,
                     ns: None,
+                    shared: sub.shared,
                 };
                 attach(inner, &mut st, nk, id, moved);
             }
@@ -571,5 +702,33 @@ impl ReflectorManager {
     /// Forget which kinds were forbidden (call after RBAC changes or a context switch).
     pub fn reset_forbidden(&self) {
         self.inner.lock().forbidden.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn into_value_matches_serialisation() {
+        for doc in [
+            json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "a", "namespace": "n"},
+                   "spec": {"containers": []}, "status": {"phase": "Running"}}),
+            json!({"metadata": {"name": "b"}}),
+        ] {
+            let obj: DynamicObject = serde_json::from_value(doc).unwrap();
+            assert_eq!(into_value(obj.clone()), to_value(&obj));
+        }
+    }
+
+    #[test]
+    fn stubs_carry_only_the_identity() {
+        let obj = json!({"metadata": {"name": "a", "namespace": "n"}, "spec": {}});
+        assert_eq!(
+            stub_identity(&stub(&obj)),
+            Some((Some("n".into()), "a".into()))
+        );
+        assert_eq!(stub_identity(&obj), None);
     }
 }
