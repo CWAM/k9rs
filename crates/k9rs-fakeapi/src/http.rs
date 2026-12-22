@@ -36,6 +36,7 @@ pub struct RequestCount {
 
 /// State shared by all handlers.
 pub struct Shared {
+    pub files: crate::files::SharedFs,
     /// Where opened streams are recorded.
     pub streams: StreamLog,
     /// The object store.
@@ -185,7 +186,25 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(parts.uri.to_string());
     match sub.as_str() {
-        "exec" | "attach" => stream::exec(upgrade),
+        "exec" => {
+            let query: Vec<(String, String)> = parts
+                .uri
+                .query()
+                .into_iter()
+                .flat_map(|q| form_urlencoded::parse(q.as_bytes()).into_owned())
+                .collect();
+            let values = |key: &'static str| {
+                query
+                    .iter()
+                    .filter(move |(k, _)| k == key)
+                    .map(|(_, v)| v.clone())
+            };
+            let command: Vec<String> = values("command").collect();
+            let container = values("container").next().unwrap_or_default();
+            let target = format!("{ns}/{name}/{container}");
+            stream::command(upgrade, sh.files.clone(), target, command)
+        }
+        "attach" => stream::exec(upgrade),
         "portforward" => {
             let requested = parts
                 .uri
@@ -553,6 +572,9 @@ impl Ctx<'_> {
                 self.replace(res_ref, ns, n, sub.is_some())
             }
             ("PATCH", Some(n), None | Some("status")) => self.patch(res_ref, ns, n),
+            ("PATCH", Some(n), Some("ephemeralcontainers")) if res.plural == "pods" => {
+                self.ephemeral(res_ref, ns, n)
+            }
             ("DELETE", Some(n), None) => self.delete(res_ref, ns, n),
             ("DELETE", None, None) => self.delete_collection(res_ref, ns),
             _ => err(&ApiError {
@@ -817,6 +839,36 @@ impl Ctx<'_> {
                 patch::merge(o, &body);
                 Ok(())
             }
+        });
+        r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
+    }
+
+    /// Add ephemeral containers; they are running at once.
+    fn ephemeral(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
+        let body = match self.body_json() {
+            Ok(b) => b,
+            Err(e) => return err(&e),
+        };
+        let added = body
+            .pointer("/spec/ephemeralContainers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let r = self.sh.store.update(res, ns, name, |pod| {
+            for c in added {
+                let status = json!({"name": c["name"], "image": c["image"], "ready": false,
+                    "restartCount": 0, "state": {"running": {"startedAt": crate::store::now_rfc3339()}}});
+                for (path, key, item) in [
+                    ("spec", "ephemeralContainers", c),
+                    ("status", "ephemeralContainerStatuses", status),
+                ] {
+                    match pod[path][key].as_array_mut() {
+                        Some(list) => list.push(item),
+                        None => pod[path][key] = json!([item]),
+                    }
+                }
+            }
+            Ok(())
         });
         r.map_or_else(|e| err(&e), |o| json_resp(200, &o))
     }
