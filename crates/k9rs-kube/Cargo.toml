@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 k9rs-core.workspace = true
+k9rs-filter.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net"] }

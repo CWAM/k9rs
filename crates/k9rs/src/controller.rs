@@ -15,6 +15,7 @@ use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
     MetricsClient, MetricsConfig, MetricsTarget,
 };
+use k9rs_resources::strip_managed_fields;
 use k9rs_resources::{Descriptor, Registry};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use k9rs_tui::{DialogValue, PickerDialog, Theme};
@@ -1656,19 +1657,9 @@ impl AppController {
             .pointer("/metadata/name")
             .and_then(Value::as_str)
             .unwrap_or("");
-        match cluster::fetch_events(l.session.client(), kind.as_deref(), ns, name).await {
-            Ok(mut e) => {
-                e.sort_by_key(|ev| {
-                    ev.pointer("/lastTimestamp")
-                        .or_else(|| ev.pointer("/eventTime"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned()
-                });
-                e
-            }
-            Err(_) => Vec::new(),
-        }
+        cluster::fetch_events(l.session.client(), kind.as_deref(), ns, name)
+            .await
+            .unwrap_or_default()
     }
 
     fn detail_text(&self, gvr: &Gvr, detail: &Detail, decoded: bool) -> String {
@@ -1691,10 +1682,8 @@ impl AppController {
         if let (Some(kind), Some(o)) = (kind, obj.as_object_mut()) {
             o.entry("kind").or_insert(Value::String(kind));
         }
-        if !self.show_managed
-            && let Some(m) = obj.pointer_mut("/metadata").and_then(Value::as_object_mut)
-        {
-            m.remove("managedFields");
+        if !self.show_managed {
+            strip_managed_fields(&mut obj);
         }
         let mut text = serde_saphyr::to_string(&obj).unwrap_or_else(|e| format!("# {e}"));
         if decoded {

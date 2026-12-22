@@ -96,6 +96,7 @@ impl Clipboard for SystemClipboard {
 mod tests {
     use super::*;
     use crate::testutil::Sink;
+    use crate::testutil::env_of;
 
     #[test]
     fn osc52_is_base64_in_an_escape() {
@@ -104,21 +105,13 @@ mod tests {
 
     #[test]
     fn ssh_detection() {
-        let env = |pairs: &'static [(&str, &str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        assert!(is_remote(env(&[("SSH_TTY", "/dev/pts/3")])));
-        assert!(is_remote(env(&[(
+        assert!(is_remote(env_of(&[("SSH_TTY", "/dev/pts/3")])));
+        assert!(is_remote(env_of(&[(
             "SSH_CONNECTION",
             "1.2.3.4 1 5.6.7.8 22"
         )])));
-        assert!(!is_remote(env(&[("SSH_TTY", "")])));
-        assert!(!is_remote(env(&[])));
+        assert!(!is_remote(env_of(&[("SSH_TTY", "")])));
+        assert!(!is_remote(env_of(&[])));
     }
 
     #[test]

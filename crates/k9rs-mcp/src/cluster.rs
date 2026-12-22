@@ -88,30 +88,14 @@ impl Cluster {
             .ok_or_else(|| ToolError::NotFound(format!("unknown resource type {input:?}")))
     }
 
-    /// GET a JSON document.
-    // TODO(phase-4): use a public k9rs_kube::fetch::get_json once it exists.
+    /// GET a JSON document ([`fetch::get_json`]).
     pub async fn get_json(
         &self,
         path: &str,
         query: &[(&str, &str)],
         accept: Option<&str>,
     ) -> Result<Value, ToolError> {
-        let mut uri = path.to_owned();
-        for (i, (k, v)) in query.iter().enumerate() {
-            uri.push(if i == 0 { '?' } else { '&' });
-            uri.push_str(k);
-            uri.push('=');
-            uri.push_str(&fetch::encode_query(v));
-        }
-        let mut req = http::Request::get(uri);
-        if let Some(a) = accept {
-            req = req.header(http::header::ACCEPT, a);
-        }
-        let req = req
-            .body(Vec::new())
-            .map_err(|e| ToolError::Invalid(e.to_string()))?;
-        let text = self.client().request_text(req).await?;
-        serde_json::from_str(&text).map_err(|e| ToolError::Api(format!("bad response: {e}")))
+        Ok(fetch::get_json(self.client(), path, query, accept).await?)
     }
 
     /// GET one object, with `apiVersion` and `kind` guaranteed.

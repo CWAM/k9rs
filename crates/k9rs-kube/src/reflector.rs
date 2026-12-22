@@ -68,6 +68,8 @@ struct WatchKey {
     gvr: Gvr,
     scope: ScopeKey,
     metadata: bool,
+    /// Server-side label selector; watches with different ones are distinct.
+    selector: Option<String>,
 }
 
 type ObjId = (Option<String>, String);
@@ -240,13 +242,24 @@ impl ReflectorManager {
 
     /// Subscribe to full objects of `gvr` in `scope`.
     pub fn subscribe(&self, gvr: &Gvr, scope: &Scope) -> SharedSubscription {
-        self.subscribe_inner(gvr, scope, false)
+        self.subscribe_inner(gvr, scope, false, None)
     }
 
     /// Subscribe to **metadata only** (objects carry just `apiVersion`, `kind`
     /// and `metadata`). Much cheaper for secrets, configmaps and "all kinds" views.
     pub fn subscribe_metadata(&self, gvr: &Gvr, scope: &Scope) -> SharedSubscription {
-        self.subscribe_inner(gvr, scope, true)
+        self.subscribe_inner(gvr, scope, true, None)
+    }
+
+    /// [`subscribe_metadata`](Self::subscribe_metadata) restricted by the API
+    /// server to objects matching the label `selector` (`owner=helm`).
+    pub fn subscribe_metadata_selected(
+        &self,
+        gvr: &Gvr,
+        scope: &Scope,
+        selector: &str,
+    ) -> SharedSubscription {
+        self.subscribe_inner(gvr, scope, true, Some(selector))
     }
 
     /// Number of live shared watches (including warm ones in their grace period).
@@ -268,7 +281,7 @@ impl ReflectorManager {
     /// watch, without subscribing. `None` if no synced watch covers it.
     pub fn snapshot(&self, gvr: &Gvr, scope: &Scope) -> Option<Vec<Arc<Value>>> {
         let st = self.inner.lock();
-        let (key, filter) = choose_key(&st, &self.inner.cfg, gvr, scope, false);
+        let (key, filter) = choose_key(&st, &self.inner.cfg, gvr, scope, false, None);
         let w = st.watches.get(&key)?;
         if !w.synced {
             return None;
@@ -282,12 +295,18 @@ impl ReflectorManager {
         )
     }
 
-    fn subscribe_inner(&self, gvr: &Gvr, scope: &Scope, metadata: bool) -> SharedSubscription {
+    fn subscribe_inner(
+        &self,
+        gvr: &Gvr,
+        scope: &Scope,
+        metadata: bool,
+        selector: Option<&str>,
+    ) -> SharedSubscription {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut st = self.inner.lock();
         let id = st.next_id;
         st.next_id += 1;
-        let (key, ns) = choose_key(&st, &self.inner.cfg, gvr, scope, metadata);
+        let (key, ns) = choose_key(&st, &self.inner.cfg, gvr, scope, metadata, selector);
         let sub = Subscriber {
             tx,
             ns,
@@ -311,11 +330,13 @@ fn choose_key(
     gvr: &Gvr,
     scope: &Scope,
     metadata: bool,
+    selector: Option<&str>,
 ) -> (WatchKey, Option<String>) {
     let key = |scope| WatchKey {
         gvr: gvr.clone(),
         scope,
         metadata,
+        selector: selector.map(str::to_owned),
     };
     match scope {
         Scope::Cluster | Scope::AllNamespaces => (key(ScopeKey::All), None),
@@ -502,6 +523,9 @@ fn event_stream(client: &Client, key: &WatchKey, streaming: bool) -> EvStream {
     if streaming {
         wc = wc.streaming_lists();
     }
+    if let Some(selector) = &key.selector {
+        wc = wc.labels(selector);
+    }
     let api_version = key.gvr.api_version();
     let fix = move |mut v: Value| {
         // List items come without `apiVersion`; add it so consumers can rely on it.
@@ -677,6 +701,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
                     gvr: key.gvr.clone(),
                     scope: ScopeKey::Namespace(ns),
                     metadata: key.metadata,
+                    selector: key.selector.clone(),
                 };
                 let moved = Subscriber {
                     tx: sub.tx,
@@ -697,11 +722,6 @@ impl ReflectorManager {
     /// `true` if cluster-wide listing of `gvr` was found to be forbidden.
     pub fn is_cluster_wide_forbidden(&self, gvr: &Gvr) -> bool {
         self.inner.lock().forbidden.contains(gvr)
-    }
-
-    /// Forget which kinds were forbidden (call after RBAC changes or a context switch).
-    pub fn reset_forbidden(&self) {
-        self.inner.lock().forbidden.clear();
     }
 }
 

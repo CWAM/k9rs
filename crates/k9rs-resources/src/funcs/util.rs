@@ -45,54 +45,30 @@ pub(crate) fn na(s: &str) -> String {
 
 /// `k=v,k=v` sorted by key (k9s `mapToStr`).
 pub(crate) fn map_to_str(m: Option<&Value>) -> String {
-    let Some(obj) = m.and_then(Value::as_object) else {
-        return String::new();
-    };
-    let mut kv: Vec<(&str, &str)> = obj
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or("")))
-        .collect();
-    kv.sort_unstable();
-    let mut out = String::new();
-    for (i, (k, v)) in kv.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(k);
-        out.push('=');
-        out.push_str(v);
-    }
-    out
+    let pairs = m.and_then(Value::as_object).into_iter().flatten();
+    k9rs_filter::equality_selector(pairs.map(|(k, v)| (k.as_str(), v.as_str().unwrap_or(""))))
 }
 
-/// A Kubernetes label selector (`matchLabels`/`matchExpressions`) or a flat
-/// `map[string]string` selector, rendered like `kubectl`.
+/// A label selector object (structured or flat), rendered like `kubectl`.
 pub(crate) fn selector_str(sel: &Value) -> String {
-    let has_structured = sel.get("matchLabels").is_some() || sel.get("matchExpressions").is_some();
-    if !has_structured {
-        return map_to_str(Some(sel));
+    k9rs_filter::selector_string(sel).unwrap_or_default()
+}
+
+/// `name:<ports>╱PROTO`: a port entry, omitting an empty name and TCP.
+pub(crate) fn port_label(port: &Value, numbers: &str) -> String {
+    let mut s = String::new();
+    let name = field_str(port, "name");
+    if !name.is_empty() {
+        s.push_str(name);
+        s.push(':');
     }
-    let mut parts: Vec<String> = Vec::new();
-    let ml = map_to_str(sel.get("matchLabels"));
-    if !ml.is_empty() {
-        parts.extend(ml.split(',').map(str::to_owned));
+    s.push_str(numbers);
+    let proto = field_str(port, "protocol");
+    if !proto.is_empty() && proto != "TCP" {
+        s.push('╱');
+        s.push_str(proto);
     }
-    for e in arr_at(sel, "/matchExpressions") {
-        let key = field_str(e, "key");
-        let vals: Vec<&str> = e
-            .get("values")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        parts.push(match field_str(e, "operator") {
-            "In" => format!("{key} in ({})", vals.join(",")),
-            "NotIn" => format!("{key} notin ({})", vals.join(",")),
-            "Exists" => key.to_owned(),
-            "DoesNotExist" => format!("!{key}"),
-            op => format!("{key} {op}"),
-        });
-    }
-    parts.join(",")
+    s
 }
 
 /// The pod spec embedded in a controller (`template`), a CronJob, or a Pod itself.
@@ -136,6 +112,13 @@ pub(crate) fn is_deleting(obj: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn port_labels() {
+        let udp = json!({"name": "dns", "protocol": "UDP"});
+        assert_eq!(port_label(&udp, "53"), "dns:53╱UDP");
+        assert_eq!(port_label(&json!({"protocol": "TCP"}), "80►0"), "80►0");
+    }
 
     #[test]
     fn selectors() {

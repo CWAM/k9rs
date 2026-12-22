@@ -1,6 +1,5 @@
 //! Table rows for the Helm views (columns mirror k9s' `render/helm`).
 
-use jiff::Timestamp;
 use k9rs_core::{CellValue, ColumnKind, ColumnSpec, Gvr, Health, ObjectKey, Row};
 
 use crate::index::{ReleaseMeta, Status};
@@ -134,13 +133,5 @@ pub fn history_row(m: &ReleaseMeta, rel: Option<&Release>) -> Row {
         ],
         health: health(m.status),
         labels: std::collections::BTreeMap::default(),
-    }
-}
-
-/// Convenience: timestamp used for AGE, exposed for sorting/tests.
-pub fn row_time(m: &ReleaseMeta, rel: Option<&Release>) -> Option<Timestamp> {
-    match when(rel, m) {
-        CellValue::Timestamp(t) => Some(t),
-        _ => None,
     }
 }

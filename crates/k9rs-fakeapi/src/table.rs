@@ -4,21 +4,16 @@ use serde_json::{Value, json};
 
 use crate::registry::Res;
 
-/// Human-readable age like kubectl (`45s`, `3m12s`, `5h`, `12d`).
+/// Age of an RFC 3339 timestamp, rendered like the client does.
 pub fn age(ts: &str) -> String {
     let Ok(t) = ts.parse::<jiff::Timestamp>() else {
         return "<unknown>".into();
     };
-    let secs = (jiff::Timestamp::now().as_second() - t.as_second()).max(0);
-    match secs {
-        0..120 => format!("{secs}s"),
-        120..600 => format!("{}m{}s", secs / 60, secs % 60),
-        600..10_800 => format!("{}m", secs / 60),
-        10_800..28_800 => format!("{}h{}m", secs / 3600, secs % 3600 / 60),
-        28_800..172_800 => format!("{}h", secs / 3600),
-        172_800..691_200 => format!("{}d{}h", secs / 86_400, secs % 86_400 / 3600),
-        _ => format!("{}d", secs / 86_400),
-    }
+    k9rs_core::value::format_age(
+        jiff::Timestamp::now()
+            .duration_since(t)
+            .max(k9rs_core::SignedDuration::ZERO),
+    )
 }
 
 type Col = (&'static str, &'static str, i32);

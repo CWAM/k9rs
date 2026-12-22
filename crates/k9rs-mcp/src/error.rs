@@ -29,6 +29,7 @@ impl From<kube::Error> for ToolError {
                 400 | 422 => Self::Invalid(s.message.clone()),
                 _ => Self::Api(format!("{} (HTTP {})", s.message, s.code)),
             },
+            kube::Error::SerdeError(e) => Self::Api(format!("bad response: {e}")),
             other => Self::Unavailable(other.to_string()),
         }
     }

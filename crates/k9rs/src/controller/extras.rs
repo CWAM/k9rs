@@ -80,10 +80,11 @@ impl AppController {
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &k9rs_helm::rows::gvr());
-        let sub = live
-            .session
-            .reflectors()
-            .subscribe_metadata(&helm_view::secrets_gvr(), &scope);
+        let sub = live.session.reflectors().subscribe_metadata_selected(
+            &helm_view::secrets_gvr(),
+            &scope,
+            "owner=helm",
+        );
         let ns = match &scope {
             Scope::Namespace(n) => Some(n.clone()),
             _ => None,

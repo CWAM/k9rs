@@ -1,6 +1,6 @@
 //! The descriptor model (ADR-0002): serde types, validation, and row rendering.
 
-use std::collections::BTreeMap;
+use k9rs_filter::labels_of;
 
 use k9rs_core::{
     Align, CellValue, ColumnKind, ColumnSpec, Gvr, ObjectKey, Quantity, Row, Timestamp,
@@ -655,17 +655,6 @@ fn coerce(v: Option<&Value>, def: &ColumnDef) -> CellValue {
             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
             .map_or(CellValue::Missing, CellValue::Bool),
     }
-}
-
-fn labels_of(obj: &Value) -> BTreeMap<String, String> {
-    obj.pointer("/metadata/labels")
-        .and_then(Value::as_object)
-        .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 /// Does `cell` match the declared column kind (or is it `Missing`)?

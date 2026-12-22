@@ -5,10 +5,8 @@
 
 use std::fmt::Write as _;
 
-use k8s_openapi::api::authorization::v1::{
-    ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
-};
 use k9rs_core::{CellValue, Gvr, ObjectKey, Quantity, Timestamp};
+use k9rs_kube::rbac::review_access;
 use k9rs_kube::{
     LogEnd, LogEvent, LogOptions, LogStreamer, LogTarget, MetricsClient, MetricsConfig,
     NodeMetrics, PodMetrics, fetch,
@@ -16,7 +14,7 @@ use k9rs_kube::{
 use k9rs_resources::{
     Descriptor, MetricsSample, MetricsSet, OwnerGraph, RenderCtx, ServerTable, TreeNode, diff,
 };
-use kube::api::{Api, PostParams};
+use k9rs_resources::{node_usage, pod_usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -374,36 +372,13 @@ async fn events(
     kind: Option<&str>,
     name: Option<&str>,
 ) -> Result<Vec<Value>, ToolError> {
-    let mut selector = Vec::new();
     if let Some(name) = name {
         check_name("object name", name)?;
-        selector.push(format!("involvedObject.name={name}"));
     }
     if let Some(kind) = kind {
         check_name("object kind", kind)?;
-        selector.push(format!("involvedObject.kind={kind}"));
     }
-    let selector = selector.join(",");
-    let query: &[(&str, &str)] = if selector.is_empty() {
-        &[]
-    } else {
-        &[("fieldSelector", &selector)]
-    };
-    let path = fetch::collection_path(&Gvr::events(), namespace);
-    let mut items = take_items(&mut c.get_json(&path, query, None).await?);
-    items.sort_by_cached_key(event_time);
-    Ok(items)
-}
-
-fn event_time(e: &Value) -> Option<Timestamp> {
-    [
-        "/series/lastObservedTime",
-        "/lastTimestamp",
-        "/eventTime",
-        "/metadata/creationTimestamp",
-    ]
-    .iter()
-    .find_map(|p| e.pointer(p)?.as_str()?.parse().ok())
+    Ok(fetch::list_events(c.client(), namespace, kind, name).await?)
 }
 
 fn event_table(
@@ -535,32 +510,19 @@ pub(crate) async fn get_logs(s: &McpServer, a: LogArgs) -> Result<String, ToolEr
     Ok(out)
 }
 
-fn sample(cpu: &str, memory: &str) -> MetricsSample {
-    MetricsSample {
-        cpu: cpu.parse().unwrap_or_default(),
-        memory: memory.parse().unwrap_or_default(),
-    }
+fn pod_entry(p: &PodMetrics) -> (ObjectKey, Vec<(String, MetricsSample)>) {
+    let containers = p.containers.iter().map(|c| {
+        (
+            c.name.as_str(),
+            c.usage.cpu.as_str(),
+            c.usage.memory.as_str(),
+        )
+    });
+    pod_usage(p.metadata.namespace.clone(), &p.metadata.name, containers)
 }
 
-fn pod_usage(p: &PodMetrics) -> (ObjectKey, Vec<(String, MetricsSample)>) {
-    let key = ObjectKey::new(
-        Gvr::pods(),
-        p.metadata.namespace.clone(),
-        p.metadata.name.clone(),
-    );
-    let containers = p
-        .containers
-        .iter()
-        .map(|c| (c.name.clone(), sample(&c.usage.cpu, &c.usage.memory)))
-        .collect();
-    (key, containers)
-}
-
-fn node_usage(n: &NodeMetrics) -> (ObjectKey, MetricsSample) {
-    (
-        ObjectKey::new(Gvr::nodes(), None, n.metadata.name.clone()),
-        sample(&n.usage.cpu, &n.usage.memory),
-    )
+fn node_entry(n: &NodeMetrics) -> (ObjectKey, MetricsSample) {
+    node_usage(&n.metadata.name, &n.usage.cpu, &n.usage.memory)
 }
 
 /// Usage columns for a pod or node listing; `None` if metrics are unavailable.
@@ -570,13 +532,13 @@ async fn metrics_for(c: &Cluster, kind: &Kind, ns: Option<&str>) -> Option<Metri
     match kind.gvr.resource.as_str() {
         "pods" => {
             for p in client.fetch_pods(ns).await.ok()?? {
-                let (key, containers) = pod_usage(&p);
+                let (key, containers) = pod_entry(&p);
                 set.insert_pod_containers(key, containers);
             }
         }
         "nodes" => {
             for n in client.fetch_nodes().await.ok()?? {
-                let (key, usage) = node_usage(&n);
+                let (key, usage) = node_entry(&n);
                 set.insert_object(key, usage);
             }
         }
@@ -639,7 +601,7 @@ pub(crate) async fn top_pods(s: &McpServer, a: TopPodArgs) -> Result<String, Too
     let rows = pods
         .iter()
         .map(|p| {
-            let (key, containers) = pod_usage(p);
+            let (key, containers) = pod_entry(p);
             let total = containers
                 .into_iter()
                 .fold(MetricsSample::default(), |sum, (_, m)| sum.plus(m));
@@ -653,7 +615,7 @@ pub(crate) async fn top_nodes(s: &McpServer, a: TopNodeArgs) -> Result<String, T
     let c = s.cluster().await?;
     let client = MetricsClient::new(c.client().clone(), MetricsConfig::default());
     let nodes = client.fetch_nodes().await?.ok_or_else(no_metrics)?;
-    let rows = nodes.iter().map(node_usage).collect();
+    let rows = nodes.iter().map(node_entry).collect();
     Ok(usage_table(s, rows, a.sort_by, a.limit))
 }
 
@@ -794,29 +756,15 @@ pub(crate) async fn can_i(s: &McpServer, a: CanIArgs) -> Result<String, ToolErro
         Err(e) => return Err(e),
     };
     let ns = namespace_filter(a.namespace.as_deref())?.filter(|_| kind.info.namespaced);
-    // Not `AccessCache`: it reports a failed review as "allowed", which would be
-    // a wrong answer to this question.
-    // TODO(phase-4): use a fallible k9rs_kube::AccessCache method once it exists.
-    let review = SelfSubjectAccessReview {
-        spec: SelfSubjectAccessReviewSpec {
-            resource_attributes: Some(ResourceAttributes {
-                verb: Some(a.verb.clone()),
-                group: Some(kind.gvr.group.clone()),
-                resource: Some(kind.gvr.resource.clone()),
-                subresource: subresource.map(str::to_owned),
-                namespace: ns.map(str::to_owned),
-                ..ResourceAttributes::default()
-            }),
-            non_resource_attributes: None,
-        },
-        ..SelfSubjectAccessReview::default()
+    // Not `AccessCache::can_i`: it reports a failed review as "allowed", which
+    // would be a wrong answer to this question.
+    let gvr = match subresource {
+        Some(sub) => kind
+            .gvr
+            .with_resource(format!("{}/{sub}", kind.gvr.resource)),
+        None => kind.gvr.clone(),
     };
-    let api: Api<SelfSubjectAccessReview> = Api::all(c.client().clone());
-    let status = api
-        .create(&PostParams::default(), &review)
-        .await?
-        .status
-        .ok_or_else(|| ToolError::Api("the access review returned no status".into()))?;
+    let status = review_access(c.client(), &a.verb, &gvr, ns).await?;
     Ok(json!({
         "allowed": status.allowed,
         "reason": status.reason,

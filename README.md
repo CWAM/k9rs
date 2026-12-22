@@ -98,6 +98,7 @@ k9rs-only settings go under `k9rs:` in `config.yaml`, for example
 | [docs/KEYBINDINGS.md](docs/KEYBINDINGS.md) | All keys and commands |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Crate graph, data flow, where features live |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, testing, PR checklist |
+| [docs/BACKLOG.md](docs/BACKLOG.md) | Open bugs and gaps from the build so far |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Status and plan |
 | [docs/adr/](docs/adr/) | Architecture decisions |
 

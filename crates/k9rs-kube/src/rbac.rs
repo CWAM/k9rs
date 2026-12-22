@@ -6,10 +6,14 @@ use std::time::{Duration, Instant};
 
 use k8s_openapi::api::authorization::v1::{
     ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
+    SubjectAccessReviewStatus,
 };
+
 use k9rs_core::Gvr;
 use kube::Client;
 use kube::api::{Api, PostParams};
+
+use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AccessKey {
@@ -46,6 +50,30 @@ fn review_for(verb: &str, gvr: &Gvr, namespace: Option<&str>) -> SelfSubjectAcce
         },
         ..SelfSubjectAccessReview::default()
     }
+}
+
+/// Ask the API server whether the current user may `verb` `gvr` (in
+/// `namespace`, `None` = cluster-wide). Uncached and fallible; `gvr.resource`
+/// may name a subresource (`pods/exec`).
+///
+/// # Errors
+/// The review request failed or came back without a status.
+pub async fn review_access(
+    client: &Client,
+    verb: &str,
+    gvr: &Gvr,
+    namespace: Option<&str>,
+) -> Result<SubjectAccessReviewStatus> {
+    let api: Api<SelfSubjectAccessReview> = Api::all(client.clone());
+    let review = review_for(verb, gvr, namespace);
+    api.create(&PostParams::default(), &review)
+        .await?
+        .status
+        .ok_or_else(|| {
+            Error::Connect(kube::Error::Service(
+                "the access review returned no status".into(),
+            ))
+        })
 }
 
 /// Answers "can I `verb` `gvr` in `namespace`?" and caches the answers.
@@ -91,13 +119,10 @@ impl AccessCache {
         {
             return allowed;
         }
-        let review = review_for(verb, gvr, namespace);
-        let api: Api<SelfSubjectAccessReview> = Api::all(self.client.clone());
-        match api.create(&PostParams::default(), &review).await {
-            Ok(resp) => {
-                let allowed = resp.status.is_some_and(|s| s.allowed);
-                self.lock().insert(key, (allowed, Instant::now()));
-                allowed
+        match review_access(&self.client, verb, gvr, namespace).await {
+            Ok(status) => {
+                self.lock().insert(key, (status.allowed, Instant::now()));
+                status.allowed
             }
             Err(e) => {
                 tracing::warn!(error = %e, verb, %gvr, "access review failed; assuming allowed");

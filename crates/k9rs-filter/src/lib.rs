@@ -39,6 +39,7 @@
 //! assert_eq!(hit.ranges, vec![0..5]);
 //! ```
 
+mod json;
 mod label;
 
 use std::cell::RefCell;
@@ -51,6 +52,7 @@ use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use regex::{Regex, RegexBuilder};
 
+pub use json::{equality_selector, labels_of, selector_string};
 pub use label::LabelSelector;
 
 /// A compiled filter.

@@ -19,7 +19,7 @@
 
 use k9rs_core::Gvr;
 use kube::Client;
-use kube::api::{DynamicObject, Patch, PatchParams};
+use kube::api::{Patch, PatchParams};
 use serde_json::{Map, Value};
 
 use super::{OpError, OpOutcome, OpResult, api_for, display_target};
@@ -227,10 +227,6 @@ fn removal_patch(old: &Value, new: &Value) -> Option<Value> {
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
-
-/// Compile-time check that `DynamicObject` is what apply returns.
-#[allow(dead_code)]
-type _Applied = DynamicObject;
 
 #[cfg(test)]
 mod tests {
