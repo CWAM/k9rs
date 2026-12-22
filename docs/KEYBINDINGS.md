@@ -89,7 +89,7 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
 | `/`, `n`, `N` | search |
 | `c` / `s` | clear / save |
-| `\|` | pipe to a command (**not wired up yet**) |
+| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`) |
 
 ## Other views
 
