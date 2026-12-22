@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
-use k9rs_core::{Action, KeyCode, Quantity, WatchEvent};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription};
+use k9rs_core::{Action, KeyCode, WatchEvent};
+use k9rs_kube::{MetricsState, MetricsSubscription, SharedSubscription, fetch};
+use k9rs_resources::MetricsSample;
 use k9rs_tui::charts::{PulseSample, PulseView};
 use k9rs_tui::{Component, KeyHint, Theme};
 use ratatui::Frame;
@@ -123,18 +124,8 @@ fn deployment_ready(d: &Value) -> bool {
 
 /// When a `Warning` event last happened; `None` for other events.
 fn warning_time(e: &Value) -> Option<Timestamp> {
-    if e.pointer("/type").and_then(Value::as_str) != Some("Warning") {
-        return None;
-    }
-    [
-        "/series/lastObservedTime",
-        "/lastTimestamp",
-        "/eventTime",
-        "/firstTimestamp",
-        "/metadata/creationTimestamp",
-    ]
-    .iter()
-    .find_map(|p| e.pointer(p).and_then(Value::as_str)?.parse().ok())
+    let warning = e.pointer("/type").and_then(Value::as_str) == Some("Warning");
+    warning.then(|| fetch::event_time(e)).flatten()
 }
 
 /// What the watches have seen; pure, so it is easy to test.
@@ -172,9 +163,9 @@ impl PulseData {
             self.usage = None;
             return;
         };
-        let amount = |s: &str| Quantity::parse(s).unwrap_or_default().as_f64();
         self.usage = Some(nodes.iter().fold((0.0, 0.0), |(c, m), n| {
-            (c + amount(&n.usage.cpu), m + amount(&n.usage.memory))
+            let used = MetricsSample::parse(&n.usage.cpu, &n.usage.memory);
+            (c + used.cpu.as_f64(), m + used.memory.as_f64())
         }));
     }
 

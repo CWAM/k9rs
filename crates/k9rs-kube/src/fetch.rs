@@ -108,11 +108,12 @@ pub async fn list_events(
 }
 
 /// When an event last happened, whichever API wrote it.
-fn event_time(e: &Value) -> Option<Timestamp> {
+pub fn event_time(e: &Value) -> Option<Timestamp> {
     [
         "/series/lastObservedTime",
         "/lastTimestamp",
         "/eventTime",
+        "/firstTimestamp",
         "/metadata/creationTimestamp",
     ]
     .iter()
