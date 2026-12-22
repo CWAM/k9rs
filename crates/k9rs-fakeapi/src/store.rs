@@ -229,6 +229,44 @@ impl Store {
         )
     }
 
+    /// One page of at most `limit` objects, starting after the object
+    /// `(namespace, name)` named by `after`. Returns the current resource
+    /// version, the page and, if more objects follow, the cursor of the next page.
+    /// Only the objects of the page are cloned.
+    pub fn list_page(
+        &self,
+        group: &str,
+        plural: &str,
+        ns: Option<&str>,
+        after: Option<(&str, &str)>,
+        limit: usize,
+    ) -> (u64, Vec<Value>, Option<(String, String)>) {
+        let g = self.lock();
+        let start = match after {
+            Some((after_ns, name)) => Bound::Excluded(Key {
+                group: group.into(),
+                plural: plural.into(),
+                ns: after_ns.into(),
+                name: name.into(),
+            }),
+            None => Bound::Included(lo(group, plural, ns.unwrap_or(""))),
+        };
+        let mut rest = g
+            .objects
+            .range((start, Bound::Unbounded))
+            .take_while(|(k, _)| {
+                k.group == group && k.plural == plural && ns.is_none_or(|n| k.ns == n)
+            });
+        let mut items = Vec::new();
+        let mut last = None;
+        for (k, v) in rest.by_ref().take(limit) {
+            last = Some((k.ns.clone(), k.name.clone()));
+            items.push(v.clone());
+        }
+        let next = if rest.next().is_some() { last } else { None };
+        (g.rv, items, next)
+    }
+
     /// One object.
     pub fn get(&self, key: &Key) -> Option<Value> {
         self.lock().objects.get(key).cloned()
