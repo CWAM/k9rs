@@ -52,6 +52,13 @@ pub struct Cli {
     pub cmd: Option<Cmd>,
 }
 
+/// The clap command tree of `k9rs`, for generating shell completions and man pages
+/// (see `cargo xtask completions` and `cargo xtask man`).
+#[must_use]
+pub fn command() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
+}
+
 /// Subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
@@ -108,6 +115,11 @@ mod tests {
         assert_eq!(c.command.as_deref(), Some("deploy"));
         assert!(c.readonly && c.no_import);
         assert_eq!(c.kubeconfig, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn command_tree_is_valid() {
+        command().debug_assert();
     }
 
     #[test]

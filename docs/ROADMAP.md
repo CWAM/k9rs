@@ -34,7 +34,7 @@ note says what exists and what is missing.
 
 - **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
 - **Phase 1:** import, discovery, commands and filtering done; the rest partial.
-- **Phase 2:** most items partial; see the notes. No packaging.
+- **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
 - **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
 - **Phase 4:** the `k9rs-mcp` server.
 
@@ -145,7 +145,7 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
   - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. Fake-API results at 50k pods are in [performance.md](performance.md); the benchmark is not in CI and KWOK has not been run yet.
 - [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
-  - *Partial:* `ci`, `schema`, `e2e`, `bench` and `demo` done; no shell completions, man pages or syntect dump.
+  - *Partial:* `ci`, `schema`, `e2e`, `bench`, `demo`, `completions` (bash, zsh, fish, PowerShell, elvish) and `man` done; `completions` and `man` write to `target/dist-assets/` and are release assets. No syntect dump.
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
 **Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
@@ -242,6 +242,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
   - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
+  - *Partial:* the cargo-dist 0.34 config and generated `release.yml` (`dist plan` passes, the global build with completions and man pages runs locally, and a host-target archive builds with the `k9rs-<target>/` folder layout), shell and PowerShell installers, the Homebrew formula (tap `k9rs/homebrew-tap` is a placeholder), `cargo binstall` metadata, and recipes for Docker, Nix, AUR and winget in `packaging/`. Not verified: no release has been tagged; the musl targets, the Docker image, the Nix build, the AUR package and the winget manifest have not been built, and the musl target could not be added here (`static.rust-lang.org` is blocked). The steps and crates.io blockers are in [RELEASING.md](RELEASING.md).
 
 **Exit:**
 - Parity checklist complete against the k9s feature inventory in [k9s-architecture.md §4](research/k9s-architecture.md#4-complete-feature-inventory), except the items deferred by [ADR-0007](adr/0007-optional-heavy-features.md).
