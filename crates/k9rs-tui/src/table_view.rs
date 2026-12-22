@@ -69,6 +69,8 @@ pub struct TableView {
     interactive_threshold: usize,
     pending_relayout: bool,
     sort: Option<SortIndicator>,
+    /// Sort to apply when the columns arrive (column name, direction).
+    initial_sort: Option<(String, SortDir)>,
     wide: bool,
     marks: HashSet<ObjectKey>,
     mark_anchor: Option<usize>,
@@ -108,6 +110,7 @@ impl TableView {
             interactive_threshold: INTERACTIVE_THRESHOLD,
             pending_relayout: false,
             sort: None,
+            initial_sort: None,
             wide: false,
             marks: HashSet::new(),
             mark_anchor: None,
@@ -138,6 +141,19 @@ impl TableView {
     /// Change the title after construction.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Sort by the column named `column` once the columns are known;
+    /// `newest_first` puts the latest timestamps (youngest ages) on top.
+    #[must_use]
+    pub fn with_sort(mut self, column: impl Into<String>, newest_first: bool) -> Self {
+        let dir = if newest_first {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        };
+        self.initial_sort = Some((column.into(), dir));
+        self
     }
 
     /// Open with this filter already set (an unparsable one is ignored).
@@ -581,6 +597,12 @@ impl Component for TableView {
                 if self.sort.is_some_and(|s| s.column >= cols.len()) {
                     self.sort = None;
                 }
+                if self.sort.is_none()
+                    && let Some((name, dir)) = &self.initial_sort
+                    && let Some(column) = cols.iter().position(|c| c.name == *name)
+                {
+                    self.sort = Some(SortIndicator { column, dir: *dir });
+                }
                 if self.sort.is_none() {
                     self.sort = Some(SortIndicator {
                         column: self.name_column(),
@@ -793,6 +815,15 @@ mod tests {
 
     fn snapshot(v: &mut TableView, w: u16, h: u16) -> String {
         render_to_string(w, h, |f| v.draw(f, f.area()))
+    }
+
+    #[test]
+    fn an_initial_sort_applies_when_the_columns_arrive() {
+        let gvr = Gvr::pods();
+        let mut v = TableView::new(gvr.clone(), Arc::new(Keymap::k9s())).with_sort("AGE", true);
+        let cols = ["NAME", "AGE"].map(k9rs_core::ColumnSpec::text).to_vec();
+        v.handle_action(&Action::SetColumns(gvr, cols));
+        assert_eq!(v.sort(), Some((1, SortDir::Desc)));
     }
 
     #[test]
