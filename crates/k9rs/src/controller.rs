@@ -26,9 +26,11 @@ use tokio::sync::watch;
 use crate::actions::{ActionService, Runtime, ViewCtx};
 use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
+use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
+use crate::kubeconfig_watch::KubeconfigWatcher;
 use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
@@ -40,6 +42,7 @@ use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::{self, ThemeSource};
 
 mod extras;
+mod gaps;
 mod panels;
 use extras::Extra;
 mod nav;
@@ -62,8 +65,14 @@ pub struct ControllerConfig {
     pub namespace: Option<NsArg>,
     /// View to open first (`-c`, `default_view`), default `pods`.
     pub initial_command: String,
-    /// Mutation guard.
+    /// Mutation guard (`--readonly` or the global `readOnly`).
     pub state: AppState,
+    /// `--readonly`: applies whatever the context says.
+    pub cli_read_only: bool,
+    /// Let `:readonly off` override a context's `readOnly: true`.
+    pub allow_read_only_override: bool,
+    /// Problems in the configuration files (`:warnings`).
+    pub problems: Vec<Problem>,
     /// `state.yaml` location (namespace persistence); `None` disables.
     pub state_path: Option<PathBuf>,
     /// Discovery cache directory; `None` disables the on-disk cache.
@@ -103,6 +112,9 @@ impl ControllerConfig {
             namespace: None,
             initial_command: "pods".into(),
             state: AppState::default(),
+            cli_read_only: false,
+            allow_read_only_override: false,
+            problems: Vec::new(),
             state_path: None,
             cache_dir: None,
             aliases: BTreeMap::new(),
@@ -130,6 +142,8 @@ struct Live {
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
     forwards: PfSession,
+    /// Requests that got no credentials.
+    auth: Option<watch::Receiver<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +156,8 @@ enum Special {
     Help,
     History,
     Mixed,
+    /// The events of one object.
+    Events,
 }
 
 enum ViewKind {
@@ -246,6 +262,18 @@ pub struct AppController {
     pub state: AppState,
     /// Runs actions and plugins.
     svc: ActionService,
+    /// Configuration problems, including ones found after startup.
+    problems: Vec<Problem>,
+    /// `readOnly` of the connected context.
+    context_read_only: Option<bool>,
+    /// Token of the open "turn read-only off?" dialog.
+    read_only_confirm: Option<u64>,
+    /// The next table shows less than asked for, because of RBAC.
+    limited: bool,
+    /// Watches the kubeconfig files.
+    kubeconfig_watcher: Option<KubeconfigWatcher>,
+    /// When credentials were last re-requested.
+    last_reauth: Option<std::time::Instant>,
     /// Which objects have a port-forward; outlives sessions.
     marks: watch::Sender<Arc<pf::Marks>>,
 }
@@ -270,7 +298,10 @@ impl AppController {
             Some(NsArg::Many(v)) => v.clone(),
             _ => Vec::new(),
         };
-        let state = cfg.state;
+        let state = AppState {
+            read_only: cfg.state.read_only || cfg.cli_read_only,
+        };
+        let problems = cfg.problems.clone();
         let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
         Self {
             cfg,
@@ -292,6 +323,12 @@ impl AppController {
             pipe: panels::PipeState::default(),
             state,
             svc,
+            problems,
+            context_read_only: None,
+            read_only_confirm: None,
+            limited: false,
+            kubeconfig_watcher: None,
+            last_reauth: None,
             marks: watch::Sender::new(Arc::default()),
         }
     }
@@ -317,13 +354,26 @@ impl AppController {
     /// Process messages until the channel closes.
     pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
         loop {
+            let (watcher, auth) = match self.live.as_mut() {
+                Some(l) => (l.watcher.as_mut(), l.auth.as_mut()),
+                None => (None, None),
+            };
             let changed = async {
-                match self.live.as_mut().and_then(|l| l.watcher.as_mut()) {
+                match watcher {
                     Some(w) => w.rx.recv().await,
                     None => std::future::pending().await,
                 }
             };
+            let auth_failed = async {
+                if let Some(rx) = auth
+                    && rx.changed().await.is_ok()
+                {
+                    return;
+                }
+                std::future::pending::<()>().await;
+            };
             tokio::select! {
+                () = auth_failed => self.reauthenticate().await,
                 m = rx.recv() => match m {
                     Some(m) => self.handle(m).await,
                     None => break,
@@ -346,7 +396,11 @@ impl AppController {
     /// Handle one message.
     pub async fn handle(&mut self, msg: CtlMsg) {
         match msg {
-            CtlMsg::Start => self.start().await,
+            CtlMsg::Start => {
+                self.start().await;
+                self.flash_problems();
+            }
+            CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
             CtlMsg::Command(c) => {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
                 self.command(&c).await;
@@ -389,6 +443,10 @@ impl AppController {
                     self.palette_answer(p, value).await;
                 } else if let Some(pick) = self.pick.take_if(|p| p.token == token) {
                     self.picked(pick, value).await;
+                } else if self.read_only_confirm.take_if(|t| *t == token).is_some() {
+                    if value == Some(DialogValue::Confirmed) {
+                        self.set_read_only(false);
+                    }
                 } else if self.pipe.owns(token) {
                     self.pipe_answered(value);
                 } else {
@@ -438,7 +496,7 @@ impl AppController {
     async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
         self.act(Action::ConnState(ConnState::Connecting));
         let session =
-            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.cfg.connect)
+            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.connect_options())
                 .await
                 .map_err(|e| e.to_string())?;
         self.attach(session, true).await
@@ -497,13 +555,13 @@ impl AppController {
         if self.cfg.exec.restore_port_forwards {
             self.restore_forwards(forwards.forwards());
         }
-        let configured = self
+        let context_config = self
             .cfg
             .config_dir
             .as_deref()
-            .and_then(|d| theme_setup::context_config(d, &key, &context))
-            .map(|c| c.namespace)
-            .unwrap_or_default();
+            .and_then(|d| theme_setup::context_config(d, &key, &context));
+        let context_read_only = context_config.as_ref().and_then(|c| c.read_only);
+        let configured = context_config.map(|c| c.namespace).unwrap_or_default();
         self.favorites = Favorites::open(
             self.cfg.state_path.as_deref(),
             self.state_key(&key, &context),
@@ -513,7 +571,9 @@ impl AppController {
         if let Scope::Namespace(n) = &self.namespace {
             self.favorites.visit(n);
         }
+        let auth = session.auth_failures();
         self.live = Some(Live {
+            auth,
             forwards,
             session,
             discovery: Arc::new(discovery),
@@ -523,9 +583,11 @@ impl AppController {
             cluster: key,
             watcher,
         });
+        self.apply_context_read_only(context_read_only);
         self.send_completions();
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
+        self.report_partial_discovery();
         Ok(())
     }
 
@@ -614,6 +676,7 @@ impl AppController {
                 namespace: self.ns_label(),
                 rbac: Rbac::Unknown,
                 favorites: self.favorites.keys(),
+                read_only: self.state.read_only,
             },
             None => HeaderInfo::default(),
         }
@@ -656,7 +719,7 @@ impl AppController {
             .chain(
                 [
                     "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "history", "pulses", "capacity",
+                    "history", "pulses", "capacity", "warnings", "readonly",
                 ]
                 .map(str::to_owned),
             )
@@ -682,6 +745,8 @@ impl AppController {
         let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),
+            Command::Warnings => self.push_warnings(),
+            Command::ReadOnly(arg) => self.read_only_command(arg),
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
@@ -764,6 +829,7 @@ impl AppController {
             return;
         };
         let scope = self.scope_for(&gvr, ns);
+        let scope = self.restrict(&gvr, scope).await;
         self.open_table(
             gvr,
             scope,
@@ -847,6 +913,11 @@ impl AppController {
             }
             (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
             _ => kind_label(&gvr),
+        };
+        let title = if std::mem::take(&mut self.limited) {
+            format!("{title} {}", crate::degraded::TITLE_MARK)
+        } else {
+            title
         };
         let fallback = desc.is_none();
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
@@ -1092,6 +1163,9 @@ impl AppController {
             ("shift-h", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
             (":aliases / :crd / :q", "aliases, CRDs, quit"),
+            ("shift-e", "events of the selected object"),
+            (":readonly [on|off]", "switch read-only mode"),
+            (":warnings", "problems in the config files"),
             ("s / a", "shell (node shell on nodes) / attach"),
             ("shift-f", "port-forward"),
             (":pf", "list port-forwards (ctrl-d stops one)"),
@@ -1280,6 +1354,7 @@ impl AppController {
         let filter = self.row_filter(&top.view_gvr);
         self.replace_top();
         let scope = self.active();
+        let scope = self.restrict(&gvr, scope).await;
         self.open_table(gvr, scope, filter, None, None);
     }
 
@@ -1337,7 +1412,7 @@ impl AppController {
                 }
                 return;
             }
-            Special::Mixed | Special::None => {}
+            Special::Events | Special::Mixed | Special::None => {}
         }
         let (ns, name) = match key.split_once('/') {
             Some((ns, n)) => (Some(ns.to_owned()), n.to_owned()),
@@ -1435,6 +1510,7 @@ impl AppController {
                 }
             }
             Intent::Drill => self.do_drill(&gvr, &obj, ns).await,
+            Intent::Events => self.open_events(&gvr, &obj),
             // Copying needs only the clipboard; the root does it.
             Intent::Copy => {}
         }

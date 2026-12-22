@@ -74,11 +74,26 @@ impl ResourceCmd {
     }
 }
 
+/// The argument of `:readonly`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnlyArg {
+    /// No argument: the other mode.
+    Toggle,
+    /// `on`.
+    On,
+    /// `off`.
+    Off,
+}
+
 /// A parsed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     /// `:q`, `:quit`, `:q!`.
     Quit,
+    /// `:warnings`: problems in the configuration files.
+    Warnings,
+    /// `:readonly [on|off]`, `:ro`.
+    ReadOnly(ReadOnlyArg),
     /// `:help`.
     Help,
     /// `:aliases`.
@@ -198,6 +213,15 @@ pub fn parse(input: &str) -> Option<Command> {
     let ns_arg = NsArg::parse;
     match first {
         "diff" => return Some(parse_diff(&rest)),
+        "warnings" => return Some(Command::Warnings),
+        "readonly" | "ro" => {
+            return Some(match rest.first().copied() {
+                None => Command::ReadOnly(ReadOnlyArg::Toggle),
+                Some("on") => Command::ReadOnly(ReadOnlyArg::On),
+                Some("off") => Command::ReadOnly(ReadOnlyArg::Off),
+                Some(_) => Command::Invalid("usage: :readonly [on|off]".to_owned()),
+            });
+        }
         "xray" => {
             return Some(match rest.first() {
                 Some(kind) => Command::Xray {

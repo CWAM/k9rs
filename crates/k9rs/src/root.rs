@@ -113,6 +113,8 @@ pub struct Root {
     busy: bool,
     read_only: bool,
     prepared: Prepared,
+    /// Initial sort of the next table (column, newest first).
+    sort: Option<(String, bool)>,
     /// A key the command palette asked for.
     replay: Option<Key>,
 }
@@ -151,6 +153,7 @@ impl Root {
             busy: false,
             read_only: false,
             prepared: Prepared::default(),
+            sort: None,
             replay: None,
         }
     }
@@ -263,6 +266,9 @@ impl Root {
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse)
                         .with_filter(&prepared.filter, prepared.is_default);
+                    if let Some((column, newest_first)) = self.sort.take() {
+                        v = v.with_sort(column, newest_first);
+                    }
                     if let Some((ns, name)) = prepared.selected {
                         v = v.with_selection(ns, name);
                     }
@@ -334,6 +340,11 @@ impl Root {
                     }
                     self.sync_hints();
                 }
+                UiCmd::ReadOnly(on) => self.read_only = on,
+                UiCmd::PrepareSort {
+                    column,
+                    newest_first,
+                } => self.sort = Some((column, newest_first)),
                 UiCmd::Replay(k) => self.replay = Some(k),
                 UiCmd::Theme(theme) => self.set_theme(*theme),
                 UiCmd::Busy(busy) => self.busy = busy,
@@ -465,6 +476,7 @@ impl Root {
             KeyCode::Char('l') if plain => Some(Intent::Logs),
             KeyCode::Char('p') if plain => Some(Intent::PreviousLogs),
             KeyCode::Char('x') if plain => Some(Intent::Decode),
+            KeyCode::Char('E') if plain => Some(Intent::Events),
             KeyCode::Char('c') if plain && !self.cordons() => return self.copy_name(&selection),
             _ => None,
         };
@@ -683,6 +695,7 @@ fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
     let mut keys = vec![
         ("y", "YAML"),
         ("d", "Describe"),
+        ("shift-e", "Events"),
         ("c", "Copy name"),
         ("ctrl-w", "Wide columns"),
         ("[", "Back"),

@@ -72,6 +72,7 @@ pub fn builtin_keys() -> Vec<String> {
     }
     // Keys the root and controller handle themselves: copy and the namespaces.
     keys.extend(std::iter::once('c').chain('0'..='9').map(String::from));
+    keys.push("shift-e".to_owned()); // the events tab
     keys.sort();
     keys.dedup();
     keys
@@ -567,6 +568,11 @@ impl ActionService {
             io: Io::new(ui, actions),
             rt,
         }
+    }
+
+    /// What suspends the UI.
+    pub fn suspender(&self) -> Arc<dyn Suspend> {
+        self.rt.suspend.clone()
     }
 
     /// Replace the runtime (terminal suspender, plugins, editor).

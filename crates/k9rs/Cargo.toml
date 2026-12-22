@@ -24,6 +24,7 @@ k9rs-config.workspace = true
 k9rs-filter.workspace = true
 k9rs-helm.workspace = true
 k9rs-kube.workspace = true
+notify.workspace = true
 k9rs-plugin.workspace = true
 k9rs-resources.workspace = true
 k9rs-tui.workspace = true
