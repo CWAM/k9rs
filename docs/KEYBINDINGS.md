@@ -56,6 +56,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `s` | scale ✎ | deployments, statefulsets, replicasets |
 | `s` | suspend or resume ✎ | cronjobs |
 | `a` | attach ✎ | pods, containers |
+| `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
+| `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
+| `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm) | nodes |
@@ -112,6 +115,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |
+| `:apply <file>` | server-side apply a (multi-document) manifest ✎ |
+| `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; needs `tar` in the container ✎ |
 | `:q` | quit |
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects

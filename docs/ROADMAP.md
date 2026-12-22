@@ -282,9 +282,9 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
-  - *Partial:* node shell (behind the k9s `nodeShell` feature gate). No ephemeral debug containers.
-- [ ] File copy between a pod and your machine with progress, over a native tar stream (#658).
-- [ ] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969).
+  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell is behind the k9s `nodeShell` feature gate. No `kubectl debug node` equivalent, and the node shell's RBAC needs are not shown in the UI.
+- [x] File copy between a pod and your machine with progress, over a native tar stream (#658): `t` or `:cp`. Links are skipped.
+- [x] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969): `:create [kind]`, `ctrl-n`, `:apply <file>`.
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
   - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret storage driver only.
 

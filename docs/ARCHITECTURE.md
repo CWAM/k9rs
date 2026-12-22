@@ -51,6 +51,9 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Edit | `kube::ops` | `bin::editor` |
 | Logs | `kube::logs` | `bin::logs`, `tui::log_view`, `tui::log_json` |
 | Shell, attach, node shell | `kube::exec` | `bin::shell` |
+| File copy (`t`, `:cp`) | `kube::ops::copy` | `bin::cp` |
+| Create and apply manifests | `kube::ops::create` | `bin::create` |
+| Debug containers | `kube::ops::debug` | `bin::debug` |
 | Port-forward | `kube::portforward`, `config::state` | `bin::pf` |
 | Plugins | `plugin` | `bin::plugin_exec` |
 | Skins | `config::k9s` | `tui::theme`, `bin::theme_setup` |
