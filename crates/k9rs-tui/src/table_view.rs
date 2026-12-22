@@ -1335,8 +1335,8 @@ mod tests {
                 r.cells = vec![CellValue::Text(n.into()), val];
                 r
             })
-            .collect();
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Reset(rows)));
+            .collect::<Vec<_>>();
+        v.handle_action(&Action::TableDelta(gvr(), Delta::reset(rows)));
         // Column 1 is the typed one: move the cursor there and sort by it.
         v.handle_action(&Action::Key(shift_key(KeyCode::Right)));
         press(&mut v, 'O');
@@ -1452,7 +1452,7 @@ mod tests {
         let mut v = view();
         v.handle_action(&Action::TableDelta(
             gvr(),
-            Delta::Upsert(vec![{
+            Delta::upsert([{
                 let mut r = row("gap", "", 0, Health::Ok);
                 r.cells[3] = CellValue::Missing;
                 r
