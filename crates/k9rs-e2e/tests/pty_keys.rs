@@ -113,8 +113,7 @@ fn the_k9s_keys() {
     let dir = root.join("k9rs-fake").join("k9rs-fake");
     let file = std::fs::read_dir(&dir)
         .expect("dump dir")
-        .filter_map(Result::ok)
-        .next()
+        .find_map(Result::ok)
         .expect("a dump")
         .path();
     let name = file
@@ -122,8 +121,10 @@ fn the_k9s_keys() {
         .expect("name")
         .to_string_lossy()
         .into_owned();
-    assert!(
-        name.starts_with("deployments-default-") && name.ends_with(".csv"),
+    assert!(name.starts_with("deployments-default-"), "{name}");
+    assert_eq!(
+        file.extension(),
+        Some(std::ffi::OsStr::new("csv")),
         "{name}"
     );
     let csv = std::fs::read_to_string(&file).expect("csv");
