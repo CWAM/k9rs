@@ -78,9 +78,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `up`/`k`, `down`/`j`, `left`/`h`, `right`/`l` | scroll |
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
-| `x` | decode or encode a secret |
+| `x` | decode or encode a secret (YAML) |
 | `shift-d` | diff against last-applied, and back |
-| `m` | show managed fields |
+| `m` | show managed fields (YAML) |
 | `a` | all values (Helm values) |
 
 ## Logs

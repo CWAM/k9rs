@@ -1,6 +1,21 @@
-//! Raw watch events, emitted by `k9rs-kube` per subscription.
+//! Raw watch events, emitted by `k9rs-kube` per subscription, and the reading
+//! of Kubernetes `Event` objects.
 
 use jiff::Timestamp;
+use serde_json::Value;
+
+/// When a Kubernetes event last happened, whichever API wrote it.
+pub fn event_time(e: &Value) -> Option<Timestamp> {
+    [
+        "/series/lastObservedTime",
+        "/lastTimestamp",
+        "/eventTime",
+        "/firstTimestamp",
+        "/metadata/creationTimestamp",
+    ]
+    .iter()
+    .find_map(|p| e.pointer(p)?.as_str()?.parse().ok())
+}
 
 /// Health of the connection behind a subscription or session.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -1,0 +1,17 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:          web-data
+Namespace:     shop
+StorageClass:  fast
+Status:        Bound
+Volume:        pv-1
+Labels:        <none>
+Annotations:   <none>
+Finalizers:    [kubernetes.io/pvc-protection]
+Capacity:      10Gi
+Access Modes:  ReadWriteOnce
+VolumeMode:    Filesystem
+Used By:       web-1
+Events:  <none>

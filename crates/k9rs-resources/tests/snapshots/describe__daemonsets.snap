@@ -1,0 +1,34 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:                                            agent
+Namespace:                                       kube-system
+Selector:                                        app=agent
+Node-Selector:                                   kubernetes.io/os=linux
+Labels:                                          <none>
+Annotations:                                     <none>
+Desired Number of Nodes Scheduled:               3
+Current Number of Nodes Scheduled:               3
+Number of Nodes Ready:                           2
+Number of Nodes Scheduled with Up-to-date Pods:  3
+Number of Nodes Scheduled with Available Pods:   2
+Number of Nodes Misscheduled:                    0
+Pod Template:
+  Labels:           app=agent
+  Annotations:      scrape: true
+  Service Account:  agent
+  Containers:
+    agent:
+      Image:        agent:1
+      Port:         <none>
+      Host Port:    <none>
+      Environment:  <none>
+      Mounts:       <none>
+  Volumes:
+    logs:
+      Type:        HostPath (bare host directory volume)
+      Path:        /var/log
+  Node-Selectors:  kubernetes.io/os=linux
+  Tolerations:     <none>
+Events:  <none>

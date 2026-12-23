@@ -185,10 +185,10 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `:` grammar (`:pod kube-system /re -l app=x @ctx`) with a single tested parser
   - `/` filter: regex with smart case (ripgrep), `!` inverse, `-l`, `-f` fuzzy (nucleo)
 - [x] **Detail views:**
-  - YAML and describe with syntect highlighting, search with `n`/`N`, and copy that keeps brackets intact (#4379)
+  - YAML with syntect highlighting and `kubectl describe` style descriptions, search with `n`/`N`, and copy that keeps brackets intact (#4379)
   - secret decode toggle (#1017, #4080)
 - [x] **Events view** and an events tab per resource (#784, #1678).
-  - *Note:* `:events` lists events, `d` describe includes the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
+  - *Note:* `:events` lists events, `d` describe ends with the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
 - [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
   - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. There is no miette source snippet in the UI, and files are not re-checked while running.

@@ -1,0 +1,35 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:             backup
+Namespace:        shop
+Selector:         job-name=backup
+Labels:           <none>
+Annotations:      <none>
+Controlled By:    CronJob/nightly
+Parallelism:      1
+Completions:      1
+Completion Mode:  NonIndexed
+Backoff Limit:    6
+Start Time:       Fri, 02 Jan 2026 03:00:00 +0000
+Completed At:     Fri, 02 Jan 2026 03:02:30 +0000
+Duration:         2m30s
+Pods Statuses:    0 Active (0 Ready) / 1 Succeeded / 0 Failed
+Pod Template:
+  Labels:  <none>
+  Containers:
+    backup:
+      Image:        backup:1
+      Port:         <none>
+      Host Port:    <none>
+      Environment:  <none>
+      Mounts:       <none>
+  Volumes:          <none>
+  Node-Selectors:   <none>
+  Tolerations:      <none>
+Conditions:
+  Type      Status  Reason
+  ----      ------  ------
+  Complete  True
+Events:  <none>

@@ -8,15 +8,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use k9rs_config::k9s::Jump;
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::{
-    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Row,
-    Scope,
+    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Related,
+    Row, Scope, Timestamp,
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget,
+    MetricsClient, MetricsConfig, MetricsTarget, fetch,
 };
-use k9rs_resources::strip_managed_fields;
 use k9rs_resources::{Descriptor, Registry};
+use k9rs_resources::{describe, strip_managed_fields};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use k9rs_tui::{DialogValue, PickerDialog, Theme};
 use serde_json::Value;
@@ -218,8 +218,8 @@ struct ViewState {
 struct Detail {
     obj: Value,
     intent: Intent,
-    /// Describe: the object's events.
-    events: Vec<Value>,
+    /// Describe: the events and other objects shown along with it.
+    related: Related,
 }
 
 /// An open "which container?" dialog for `l` / `p`.
@@ -482,7 +482,12 @@ impl AppController {
                 let Some(top) = self.views.last_mut() else {
                     return;
                 };
-                if top.detail.is_some() && secret::is_secret(&top.gvr) {
+                // A description never shows values: there is nothing to decode.
+                let yaml = top
+                    .detail
+                    .as_ref()
+                    .is_some_and(|d| d.intent == Intent::Yaml);
+                if yaml && secret::is_secret(&top.gvr) {
                     top.decoded = !top.decoded;
                     self.clear_diff();
                     self.refresh_detail();
@@ -1524,41 +1529,35 @@ impl AppController {
         if row_kind.is_some() {
             fallback = self.descriptor(&gvr).is_none();
         }
-        let Some(obj) = found else {
-            self.err(format!("{key} is gone"));
-            return;
-        };
-        let obj = if fallback {
-            match self.live.as_ref() {
-                Some(l) => {
-                    match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name)
-                        .await
-                    {
-                        Ok(o) => Arc::new(o),
-                        Err(e) => {
-                            self.err(e);
-                            return;
-                        }
-                    }
+        // Rows of a server-side Table have no object in the store: GET it.
+        let obj = if let Some(l) = self.live.as_ref().filter(|_| fallback) {
+            match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name).await {
+                Ok(o) => Arc::new(o),
+                Err(e) => {
+                    self.err(e);
+                    return;
                 }
-                None => obj,
             }
         } else {
+            let Some(obj) = found else {
+                self.err(format!("{key} is gone"));
+                return;
+            };
             obj
         };
         match intent {
             Intent::Yaml | Intent::Describe => {
-                let events = if intent == Intent::Describe {
-                    self.events_for(&gvr, &obj).await
+                let related = if intent == Intent::Describe {
+                    self.related_for(&gvr, &obj).await
                 } else {
-                    Vec::new()
+                    Related::default()
                 };
                 let label = if intent == Intent::Yaml {
                     "yaml"
                 } else {
                     "describe"
                 };
-                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, events);
+                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, related);
             }
             Intent::Decode => {
                 if secret::is_secret(&gvr) {
@@ -1568,7 +1567,7 @@ impl AppController {
                         &obj,
                         Intent::Yaml,
                         true,
-                        Vec::new(),
+                        Related::default(),
                     );
                 } else {
                     self.act(Action::Status("x decodes secrets only".into()));
@@ -1603,12 +1602,12 @@ impl AppController {
         obj: &Value,
         intent: Intent,
         decoded: bool,
-        events: Vec<Value>,
+        related: Related,
     ) {
         let detail = Detail {
             obj: obj.clone(),
             intent,
-            events,
+            related,
         };
         let text = self.detail_text(&gvr, &detail, decoded);
         self.views.push(ViewState {
@@ -1803,26 +1802,19 @@ impl AppController {
         }
     }
 
-    async fn events_for(&self, gvr: &Gvr, obj: &Value) -> Vec<Value> {
+    async fn related_for(&self, gvr: &Gvr, obj: &Value) -> Related {
         let Some(l) = &self.live else {
-            return Vec::new();
+            return Related::default();
         };
-        let kind = l.discovery.get(gvr).map(|i| i.kind.clone());
-        let ns = obj.pointer("/metadata/namespace").and_then(Value::as_str);
-        let name = obj
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        cluster::fetch_events(l.session.client(), kind.as_deref(), ns, name)
-            .await
-            .unwrap_or_default()
+        let kind = l.discovery.get(gvr).map(|i| i.kind.as_str());
+        fetch::describe_related(l.session.client(), gvr, kind, obj).await
     }
 
     fn detail_text(&self, gvr: &Gvr, detail: &Detail, decoded: bool) -> String {
         let Detail {
             obj,
             intent,
-            events,
+            related,
         } = detail;
         let mut obj = if decoded {
             secret::decode(obj)
@@ -1838,28 +1830,23 @@ impl AppController {
         if let (Some(kind), Some(o)) = (kind, obj.as_object_mut()) {
             o.entry("kind").or_insert(Value::String(kind));
         }
+        if *intent == Intent::Describe {
+            if let Some(o) = obj.as_object_mut() {
+                let version = if gvr.group.is_empty() {
+                    gvr.version.clone()
+                } else {
+                    format!("{}/{}", gvr.group, gvr.version)
+                };
+                o.entry("apiVersion").or_insert(Value::String(version));
+            }
+            return describe::describe(gvr, &obj, related, Timestamp::now());
+        }
         if !self.show_managed {
             strip_managed_fields(&mut obj);
         }
         let mut text = serde_saphyr::to_string(&obj).unwrap_or_else(|e| format!("# {e}"));
         if decoded {
             text.insert_str(0, "# values decoded; x toggles back\n");
-        }
-        if *intent == Intent::Describe {
-            text.push_str("\nEvents:\n");
-            if events.is_empty() {
-                text.push_str("  <none>\n");
-            }
-            for e in events {
-                let g = |p: &str| e.pointer(p).and_then(Value::as_str).unwrap_or("");
-                text.push_str(&format!(
-                    "  {:<8} {:<20} {:<24} {}\n",
-                    g("/type"),
-                    g("/reason"),
-                    g("/source/component"),
-                    g("/message")
-                ));
-            }
         }
         text
     }

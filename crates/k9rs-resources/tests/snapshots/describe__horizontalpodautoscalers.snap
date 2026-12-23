@@ -1,0 +1,21 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:                    web
+Namespace:               shop
+Labels:                  <none>
+Annotations:             <none>
+CreationTimestamp:       Thu, 01 Jan 2026 10:00:00 +0000
+Reference:               Deployment/web
+Metrics:                 ( current / target )
+  Resource cpu on pods:  42% (42m) / 80%
+  Pods rps on pods:      <unknown> / 100
+Min replicas:            2
+Max replicas:            10
+Pods:                    3 current / 3 desired
+Conditions:
+  Type         Status  Reason            Message
+  ----         ------  ------            -------
+  AbleToScale  True    ReadyForNewScale  recommended size matches current size
+Events:  <none>

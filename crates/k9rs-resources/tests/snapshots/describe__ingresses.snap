@@ -1,0 +1,20 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:             web
+Namespace:        shop
+Labels:           <none>
+Address:          203.0.113.5
+Ingress Class:    nginx
+Default backend:  <default>
+TLS:
+  shop-tls terminates shop.example
+Rules:
+  Host          Path  Backends
+  ----          ----  --------
+  shop.example
+                /     web:80
+                /api  api:http
+Annotations:    kubernetes.io/ingress.class: nginx
+Events:  <none>

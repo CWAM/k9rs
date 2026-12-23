@@ -378,7 +378,14 @@ impl AppController {
         match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
             Ok(obj) => {
                 let title = format!("yaml {key}");
-                self.push_detail(title, key.gvr, &obj, Intent::Yaml, false, Vec::new());
+                self.push_detail(
+                    title,
+                    key.gvr,
+                    &obj,
+                    Intent::Yaml,
+                    false,
+                    k9rs_core::Related::default(),
+                );
             }
             Err(e) => self.err(e.to_string()),
         }

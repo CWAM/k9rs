@@ -10,6 +10,7 @@
 //! * [`MetricsSet`] — optional usage metrics joined into CPU/MEM columns.
 //! * [`ServerTable`] — generic fallback for kinds without a descriptor.
 //! * [`jsonpath`] — the small path language for custom columns.
+//! * [`describe`] — `kubectl describe` style text for any object.
 //!
 //! Adding a kind = one descriptor entry.
 
@@ -25,6 +26,7 @@
 
 pub mod actions;
 pub mod capacity;
+pub mod describe;
 pub mod descriptor;
 pub mod diff;
 pub mod funcs;

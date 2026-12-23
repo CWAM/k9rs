@@ -1,0 +1,291 @@
+# One object per describer; the key `_gvr` (group/resource) picks it.
+_gvr: /pods
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web-1
+  namespace: shop
+  creationTimestamp: "2026-01-01T10:00:00Z"
+  labels: {app: web, tier: front}
+  annotations:
+    team: blue
+    kubectl.kubernetes.io/last-applied-configuration: '{"kind":"Pod"}'
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: web, controller: true}]
+spec:
+  nodeName: worker-1
+  serviceAccountName: web
+  priority: 0
+  nodeSelector: {disk: ssd}
+  tolerations:
+    - {key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 300}
+    - {key: dedicated, value: web, effect: NoSchedule}
+  initContainers:
+    - {name: migrate, image: "migrate:2", command: [sh, -c, "migrate up"]}
+  containers:
+    - name: nginx
+      image: "nginx:1.27"
+      args: ["-g", "daemon off;"]
+      ports: [{containerPort: 80, name: http}, {containerPort: 443}]
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {memory: 256Mi}
+      livenessProbe: {httpGet: {path: /healthz, port: 80}, periodSeconds: 5}
+      readinessProbe: {exec: {command: [cat, /ready]}}
+      envFrom: [{configMapRef: {name: web-env}}, {secretRef: {name: web-secrets}, prefix: S_}]
+      env:
+        - {name: MODE, value: production}
+        - {name: PASSWORD, valueFrom: {secretKeyRef: {name: db, key: password}}}
+        - {name: POD_IP, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+      volumeMounts:
+        - {name: conf, mountPath: /etc/nginx, readOnly: true}
+        - {name: data, mountPath: /data, subPath: web}
+  volumes:
+    - {name: conf, configMap: {name: web-conf, items: [{key: nginx.conf, path: nginx.conf}]}}
+    - {name: data, persistentVolumeClaim: {claimName: web-data}}
+status:
+  phase: Running
+  qosClass: Burstable
+  podIP: 10.0.0.7
+  hostIP: 192.168.0.2
+  podIPs: [{ip: 10.0.0.7}]
+  startTime: "2026-01-01T10:00:05Z"
+  conditions:
+    - {type: Ready, status: "False"}
+    - {type: PodScheduled, status: "True"}
+  initContainerStatuses:
+    - name: migrate
+      image: "migrate:2"
+      imageID: "sha256:aaa"
+      containerID: "containerd://111"
+      ready: true
+      restartCount: 0
+      state: {terminated: {exitCode: 0, reason: Completed, startedAt: "2026-01-01T10:00:10Z", finishedAt: "2026-01-01T10:00:20Z"}}
+  containerStatuses:
+    - name: nginx
+      image: "nginx:1.27"
+      imageID: "sha256:bbb"
+      containerID: "containerd://222"
+      ready: false
+      restartCount: 4
+      state: {waiting: {reason: CrashLoopBackOff, message: "back-off 5m0s"}}
+      lastState: {terminated: {exitCode: 137, reason: OOMKilled, startedAt: "2026-01-02T09:00:00Z", finishedAt: "2026-01-02T09:01:00Z"}}
+---
+_gvr: apps/deployments
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: shop, creationTimestamp: "2026-01-01T10:00:00Z", labels: {app: web}}
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: web}}
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers: [{name: nginx, image: "nginx:1.27", ports: [{containerPort: 80}]}]
+status:
+  replicas: 3
+  updatedReplicas: 3
+  availableReplicas: 2
+  unavailableReplicas: 1
+  conditions: [{type: Available, status: "False", reason: MinimumReplicasUnavailable}]
+---
+_gvr: apps/replicasets
+metadata:
+  name: web-7d9
+  namespace: shop
+  ownerReferences: [{kind: Deployment, name: web, controller: true}]
+spec:
+  replicas: 3
+  selector: {matchLabels: {app: web}}
+  template: {metadata: {labels: {app: web}}, spec: {containers: [{name: nginx, image: "nginx:1.27"}]}}
+status: {replicas: 3, readyReplicas: 2}
+---
+_gvr: apps/statefulsets
+metadata: {name: db, namespace: shop, creationTimestamp: "2026-01-01T10:00:00Z"}
+spec:
+  replicas: 2
+  serviceName: db
+  selector: {matchLabels: {app: db}}
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {partition: 1}}
+  template: {metadata: {labels: {app: db}}, spec: {containers: [{name: pg, image: "postgres:17"}]}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {storageClassName: fast, accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+status: {replicas: 2, readyReplicas: 2}
+---
+_gvr: apps/daemonsets
+metadata: {name: agent, namespace: kube-system}
+spec:
+  selector: {matchLabels: {app: agent}}
+  template:
+    metadata: {labels: {app: agent}, annotations: {scrape: "true"}}
+    spec:
+      nodeSelector: {kubernetes.io/os: linux}
+      serviceAccountName: agent
+      containers: [{name: agent, image: "agent:1"}]
+      volumes: [{name: logs, hostPath: {path: /var/log}}]
+status: {desiredNumberScheduled: 3, currentNumberScheduled: 3, numberReady: 2, updatedNumberScheduled: 3, numberAvailable: 2}
+---
+_gvr: batch/jobs
+metadata: {name: backup, namespace: shop, ownerReferences: [{kind: CronJob, name: nightly, controller: true}]}
+spec:
+  completions: 1
+  selector: {matchLabels: {job-name: backup}}
+  template: {spec: {containers: [{name: backup, image: "backup:1"}]}}
+status:
+  succeeded: 1
+  startTime: "2026-01-02T03:00:00Z"
+  completionTime: "2026-01-02T03:02:30Z"
+  conditions: [{type: Complete, status: "True"}]
+---
+_gvr: batch/cronjobs
+metadata: {name: nightly, namespace: shop}
+spec:
+  schedule: "0 3 * * *"
+  suspend: false
+  jobTemplate: {spec: {template: {spec: {containers: [{name: backup, image: "backup:1"}]}}}}
+status:
+  lastScheduleTime: "2026-01-02T03:00:00Z"
+  active: [{kind: Job, name: nightly-1}]
+---
+_gvr: /services
+metadata: {name: web, namespace: shop, labels: {app: web}}
+spec:
+  type: NodePort
+  selector: {app: web}
+  clusterIP: 10.96.0.10
+  clusterIPs: [10.96.0.10]
+  ipFamilies: [IPv4]
+  ipFamilyPolicy: SingleStack
+  ports: [{name: http, port: 80, targetPort: 8080, nodePort: 30080}]
+  externalTrafficPolicy: Cluster
+---
+_gvr: networking.k8s.io/ingresses
+metadata: {name: web, namespace: shop, annotations: {kubernetes.io/ingress.class: nginx}}
+spec:
+  ingressClassName: nginx
+  tls: [{hosts: [shop.example], secretName: shop-tls}]
+  rules:
+    - host: shop.example
+      http:
+        paths:
+          - {path: /, pathType: Prefix, backend: {service: {name: web, port: {number: 80}}}}
+          - {path: /api, pathType: Prefix, backend: {service: {name: api, port: {name: http}}}}
+status: {loadBalancer: {ingress: [{ip: 203.0.113.5}]}}
+---
+_gvr: /nodes
+metadata:
+  name: worker-1
+  creationTimestamp: "2025-12-01T00:00:00Z"
+  labels: {node-role.kubernetes.io/worker: "", kubernetes.io/hostname: worker-1}
+spec:
+  podCIDR: 10.244.1.0/24
+  taints: [{key: dedicated, value: web, effect: NoSchedule}]
+status:
+  conditions:
+    - {type: Ready, status: "True", reason: KubeletReady, message: kubelet is posting ready status, lastHeartbeatTime: "2026-01-02T11:59:00Z", lastTransitionTime: "2025-12-01T00:01:00Z"}
+  addresses: [{type: InternalIP, address: 192.168.0.2}, {type: Hostname, address: worker-1}]
+  capacity: {cpu: "4", memory: 16Gi, pods: "110"}
+  allocatable: {cpu: "4", memory: 16Gi, pods: "110"}
+  nodeInfo: {kernelVersion: "6.8.0", osImage: Ubuntu 24.04, kubeletVersion: v1.34.0, architecture: arm64}
+---
+_gvr: /namespaces
+metadata: {name: shop, labels: {env: prod}}
+status: {phase: Active}
+---
+_gvr: /configmaps
+metadata: {name: web-conf, namespace: shop}
+data:
+  mode: fast
+  nginx.conf: "server {\n\tlisten 80;\n}\n"
+binaryData: {logo: aGVsbG8=}
+---
+_gvr: /secrets
+kind: Secret
+apiVersion: v1
+metadata:
+  name: db
+  namespace: shop
+  annotations:
+    kubectl.kubernetes.io/last-applied-configuration: '{"data":{"password":"aHVudGVyMg=="},"stringData":{"extra":"plain-s3cret"}}'
+type: Opaque
+data: {password: aHVudGVyMg==, user: YWRtaW4=}
+stringData: {extra: plain-s3cret}
+---
+_gvr: /serviceaccounts
+metadata: {name: web, namespace: shop}
+imagePullSecrets: [{name: registry}]
+secrets: [{name: web-token}]
+automountServiceAccountToken: false
+---
+_gvr: /persistentvolumeclaims
+metadata: {name: web-data, namespace: shop, finalizers: [kubernetes.io/pvc-protection]}
+spec: {storageClassName: fast, volumeName: pv-1, volumeMode: Filesystem}
+status: {phase: Bound, capacity: {storage: 10Gi}, accessModes: [ReadWriteOnce]}
+---
+_gvr: /persistentvolumes
+metadata: {name: pv-1}
+spec:
+  storageClassName: fast
+  persistentVolumeReclaimPolicy: Delete
+  accessModes: [ReadWriteOnce]
+  capacity: {storage: 10Gi}
+  claimRef: {namespace: shop, name: web-data}
+  csi: {driver: disk.example.com, volumeHandle: vol-123}
+status: {phase: Bound}
+---
+_gvr: rbac.authorization.k8s.io/clusterroles
+metadata: {name: viewer}
+rules:
+  - {apiGroups: [""], resources: [pods, pods/log], verbs: [get, list]}
+  - {apiGroups: [apps], resources: [deployments], verbs: [get], resourceNames: [web]}
+  - {nonResourceURLs: [/healthz], verbs: [get]}
+---
+_gvr: rbac.authorization.k8s.io/rolebindings
+metadata: {name: viewers, namespace: shop}
+roleRef: {kind: ClusterRole, name: viewer}
+subjects:
+  - {kind: ServiceAccount, name: web, namespace: shop}
+  - {kind: User, name: alex}
+---
+_gvr: autoscaling/horizontalpodautoscalers
+metadata: {name: web, namespace: shop, creationTimestamp: "2026-01-01T10:00:00Z"}
+spec:
+  scaleTargetRef: {kind: Deployment, name: web}
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - {type: Resource, resource: {name: cpu, target: {type: Utilization, averageUtilization: 80}}}
+    - {type: Pods, pods: {metric: {name: rps}, target: {type: AverageValue, averageValue: "100"}}}
+status:
+  currentReplicas: 3
+  desiredReplicas: 3
+  currentMetrics:
+    - {type: Resource, resource: {name: cpu, current: {averageUtilization: 42, averageValue: 42m}}}
+  conditions: [{type: AbleToScale, status: "True", reason: ReadyForNewScale, message: recommended size matches current size}]
+---
+_gvr: /events
+metadata: {name: web.1, namespace: shop}
+type: Warning
+reason: BackOff
+message: Back-off restarting failed container
+count: 7
+firstTimestamp: "2026-01-02T10:00:00Z"
+lastTimestamp: "2026-01-02T11:58:00Z"
+source: {component: kubelet, host: worker-1}
+involvedObject: {kind: Pod, name: web-1, namespace: shop}
+---
+_gvr: example.com/widgets
+apiVersion: example.com/v1
+kind: Widget
+metadata: {name: blue, namespace: shop, uid: u-1, generation: 2, managedFields: [{manager: x}]}
+spec:
+  size: 3
+  hostIP: 10.0.0.1
+  tags: [a, b]
+  parts: [{name: cog, teethCount: 12}, {name: axle}]
+  script: "line one\nline two\n"
+  empty: {}
+status:
+  phase: Ready
+  observedGeneration: 2
