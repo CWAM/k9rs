@@ -355,7 +355,7 @@ pub async fn run(mut a: LiveArgs) {
     let marks = a
         .forwards
         .as_mut()
-        .filter(|_| pf::has_column(&a.data_gvr) && a.containers_of.is_none())
+        .filter(|_| pf::has_column(&a.data_gvr))
         .map(|rx| {
             let column = pf::PfColumn::find_or_add(&mut cols);
             (column, rx.borrow_and_update().clone())
@@ -370,7 +370,10 @@ pub async fn run(mut a: LiveArgs) {
         all_ns,
         containers: a.containers_of.is_some(),
         marks,
-        resource: a.data_gvr.resource.clone(),
+        resource: match &a.containers_of {
+            Some((_, pod)) => pf::container_resource(pod),
+            None => a.data_gvr.resource.clone(),
+        },
     };
 
     let mut init_buf: Vec<Arc<Value>> = Vec::new();

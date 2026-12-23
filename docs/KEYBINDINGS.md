@@ -61,7 +61,7 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
 | `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
 | `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
-| `shift-f` | port-forward | pods, containers, services |
+| `shift-f` | port-forward (see [Port-forwards](#port-forwards)) | pods, containers, services, deployments, statefulsets, daemonsets, replicasets |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm) | nodes |
 | `ctrl-l` | rollback ✎ | deployments, replicasets |
@@ -82,6 +82,22 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-d` | diff against last-applied, and back |
 | `m` | show managed fields |
 | `a` | all values (Helm values) |
+
+## Port-forwards
+
+The `PF` column shows `Ⓕ` on pods, services and containers with an active
+forward. A deployment, statefulset, daemonset or replicaset forwards to one of
+its ready pods and moves to another when that pod goes away. With
+`k9rs.restore_port_forwards: true`, saved forwards start again on connect.
+
+`shift-f` reads two k9s annotations from a pod or a workload's pod template
+(not from services). Their value is a comma-separated list of
+`[container::][local:]port`, where `port` is a number or a port name.
+
+| Annotation | On `shift-f` |
+|---|---|
+| `k9scli.io/auto-port-forwards` | starts the listed forwards without a dialog |
+| `k9scli.io/port-forwards` | preselects the listed ports in the dialog |
 
 ## Logs
 

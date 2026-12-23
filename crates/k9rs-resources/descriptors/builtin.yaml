@@ -74,7 +74,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: deployment_health
-  capabilities: [scale, restart, rollback, delete, describe, edit, yaml, set_image]
+  capabilities: [port_forward, scale, restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/statefulsets
@@ -90,7 +90,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: sts_health
-  capabilities: [scale, restart, rollback, delete, describe, edit, yaml, set_image]
+  capabilities: [port_forward, scale, restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/daemonsets
@@ -106,7 +106,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: ds_health
-  capabilities: [restart, rollback, delete, describe, edit, yaml, set_image]
+  capabilities: [port_forward, restart, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: apps/v1/replicasets
@@ -122,7 +122,7 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   health: rs_health
-  capabilities: [scale, rollback, delete, describe, edit, yaml, set_image]
+  capabilities: [port_forward, scale, rollback, delete, describe, edit, yaml, set_image]
   enter: { show: pods }
 
 - gvr: batch/v1/jobs

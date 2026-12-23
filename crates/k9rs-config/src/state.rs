@@ -73,6 +73,9 @@ pub struct SavedForwardConfig {
     pub local_address: String,
     /// Local port.
     pub local_port: u16,
+    /// Container the port belongs to; empty when unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub container: String,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

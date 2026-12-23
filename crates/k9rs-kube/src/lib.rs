@@ -58,7 +58,8 @@ pub use metrics::{
 pub use ops::{OpError, OpOutcome};
 pub use portforward::{
     ForwardError, ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget,
-    PortForwardConfig, PortForwardManager, PortForwardSpec, ReconnectPolicy, SavedForward,
+    PortAnnotation, PortForwardConfig, PortForwardManager, PortForwardSpec, PortRef,
+    ReconnectPolicy, SavedForward, parse_port_annotation,
 };
 pub use rbac::AccessCache;
 pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedEvent, SharedSubscription};
