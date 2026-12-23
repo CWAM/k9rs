@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use k9rs_e2e::pty::{Session, WAIT};
+use k9rs_fakeapi::Options;
 
 /// Type a `:command`.
 fn command(s: &mut Session, line: &str) {
@@ -50,6 +51,37 @@ fn helm_releases_history_values_and_diff() {
     back(&mut s, "vs :1");
     s.term.send("m");
     s.term.expect("# Source: shop-chart");
+}
+
+/// Fixtures plus a release stored in config maps.
+fn configmap_release() -> Option<Session> {
+    let opts = Options {
+        extra_fixtures: vec![include_str!("fixtures/helm-configmap.yaml").to_owned()],
+        ..Options::default()
+    };
+    let s = Session::start(opts, &[])?;
+    s.term.expect("crashloop");
+    Some(s)
+}
+
+#[test]
+fn helm_lists_releases_stored_in_configmaps() {
+    let Some(mut s) = configmap_release() else {
+        return;
+    };
+    command(&mut s, "helm");
+    // Both storage drivers in one table.
+    s.term.expect("cm-chart-0.2.0");
+    s.term.expect("shop-chart-1.2.0");
+    // Sorted by name: broken, cmrel, shop.
+    s.term.send("j");
+    s.term.send("v");
+    s.term.expect("replicaCount: 2");
+    // All values: chart defaults (subchart and global tables) under the user's.
+    s.term.send("a");
+    s.term.expect("pullPolicy: Always");
+    let screen = s.term.expect("port: 6379");
+    assert!(screen.contains("registry: example.org"), "{screen}");
 }
 
 #[test]

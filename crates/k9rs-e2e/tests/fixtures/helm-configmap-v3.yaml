@@ -1,0 +1,9 @@
+# Revision 3, added while a view is open.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sh.helm.release.v1.cmrel.v3
+  namespace: default
+  labels: {owner: helm, name: cmrel, version: "3", status: deployed}
+data:
+  release: H4sIAAAAAAAC/3VQy07DMBD8FctcaUgbqRW5IfgAJCoOKBJa7E1q1bEtPwpRlX/H3hQqDkg+7M7OzM76zA2MyFvGxehR81tGQHAgCJXYQ9Kx4Cf0QVmT0SZ3yvQ2l2ceIsQUFq7TdkJZyBKD8MrFRcD3B+UlS27wILHMNYT4/ivIjE292a7q9apu9nXd0nujNDYiuR8Un3MvDuAjLR4xgoQI1FyvWC2MP4F5XTVVXTBw7vUKrzNYTE+gE20580HbD9BUehxUiH6i26w4oq+ULSYuaf1stRI0etCfMAXy8SjVYuMspdw2u/t5ptzW9Gq4+LqshUebTOHs8vSfrfgFo9NYWT9wchnBqB5DkfEb9mKTF9iyn6PvImY65A+7k9UEo+7MURnZsif66BFN7ExwKNrOMHaJEXKCzvD5G4GbScUKAgAA

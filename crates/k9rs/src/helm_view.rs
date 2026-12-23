@@ -1,23 +1,22 @@
 //! The `:helm` views: live release and history tables, detail content and the
 //! `helm` rollback / uninstall flows.
 //!
-//! The tables are fed by a **metadata-only** watch on secrets (helm's default
-//! storage driver). Payloads are fetched one by one, only for the revisions a
-//! view shows, and memoised in a [`DecodeCache`].
-// TODO(phase-3): the ConfigMap storage driver, and a server-side `owner=helm`
-// selector once `ReflectorManager` accepts one.
+//! The tables are fed by **metadata-only** watches on secrets (helm's default
+//! storage driver) and config maps (`HELM_DRIVER=configmap`), both restricted
+//! to `owner=helm` by the API server. Payloads are fetched one by one, only for
+//! the revisions a view shows, and memoised in a [`DecodeCache`].
 
-use crate::multi::Watch;
-use k9rs_kube::SharedEvent;
+use crate::multi::{Namespaces, Watch};
+use k9rs_kube::{ReflectorManager, SharedEvent};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use k9rs_core::{Action, Delta, Gvr, Row};
+use k9rs_core::{Action, ConnState, Delta, Gvr, Row};
 use k9rs_helm::rows;
 use k9rs_helm::{
-    DecodeCache, HelmAction, Release, ReleaseId, ReleaseIndex, ReleaseMeta, helm_cli_argv,
+    DecodeCache, Driver, HelmAction, Release, ReleaseId, ReleaseIndex, ReleaseMeta, helm_cli_argv,
 };
 use k9rs_tui::{ConfirmDialog, KeyHint, TypeNameDialog};
 use kube::Client;
@@ -61,9 +60,102 @@ impl SharedHelm {
     }
 }
 
-/// The resource helm stores releases in.
-pub fn secrets_gvr() -> Gvr {
-    Gvr::new("", "v1", "secrets")
+/// The resource `driver` stores releases in.
+pub fn storage_gvr(driver: Driver) -> Gvr {
+    let resource = match driver {
+        Driver::Secret => "secrets",
+        Driver::ConfigMap => "configmaps",
+    };
+    Gvr::new("", "v1", resource)
+}
+
+/// The metadata watches behind a helm view, one per storage driver.
+pub struct Storage {
+    secrets: Watch,
+    config_maps: Watch,
+}
+
+impl Storage {
+    /// Watch the release records in `namespaces`. `selector` must keep them to
+    /// helm's own (`owner=helm`, possibly narrowed further).
+    pub fn subscribe(mgr: &ReflectorManager, namespaces: &Namespaces, selector: &str) -> Self {
+        let watch = |driver| {
+            Watch::new(
+                namespaces
+                    .scopes()
+                    .iter()
+                    .map(|s| mgr.subscribe_metadata_selected(&storage_gvr(driver), s, selector))
+                    .collect(),
+            )
+        };
+        Self {
+            secrets: watch(Driver::Secret),
+            config_maps: watch(Driver::ConfigMap),
+        }
+    }
+
+    /// The next event of either driver. `None` once both watches have ended.
+    async fn recv(&mut self) -> Option<(Driver, SharedEvent)> {
+        tokio::select! {
+            Some(e) = self.secrets.recv() => Some((Driver::Secret, e)),
+            Some(e) = self.config_maps.recv() => Some((Driver::ConfigMap, e)),
+            else => None,
+        }
+    }
+}
+
+/// Keeps a [`ReleaseIndex`] up to date from [`Storage`] events.
+#[derive(Default)]
+struct Feed {
+    /// Drivers that may not be listed.
+    forbidden: HashSet<Driver>,
+    synced: bool,
+}
+
+impl Feed {
+    /// Apply one event. Returns whether the index changed and what to tell the UI.
+    fn apply(
+        &mut self,
+        index: &mut ReleaseIndex,
+        driver: Driver,
+        ev: SharedEvent,
+    ) -> (bool, Option<Action>) {
+        let changed = match ev {
+            SharedEvent::Status(c) => return (false, Some(self.status(driver, c))),
+            SharedEvent::Init => {
+                index.clear(driver);
+                false
+            }
+            SharedEvent::InitApply(o) => {
+                index.apply_as(&o, driver);
+                false
+            }
+            SharedEvent::InitDone => {
+                self.synced = true;
+                true
+            }
+            SharedEvent::Apply(o) => index.apply_as(&o, driver),
+            SharedEvent::Delete(o) => index.remove_as(&o, driver),
+        };
+        (changed && self.synced, None)
+    }
+
+    /// A user allowed to read only one of the two resources still sees what is
+    /// in it: the header reports `Forbidden` only when both are refused.
+    fn status(&mut self, driver: Driver, c: ConnState) -> Action {
+        if !matches!(c, ConnState::Forbidden(_)) {
+            return Action::ConnState(c);
+        }
+        self.forbidden.insert(driver);
+        if self.forbidden.len() == 2 {
+            Action::ConnState(c)
+        } else {
+            Action::Status(format!(
+                "helm: may not list {}; releases stored there are not shown",
+                storage_gvr(driver).resource
+            ))
+        }
+    }
 }
 
 /// Is `alias` one of k9s's names for the releases view?
@@ -86,7 +178,7 @@ pub async fn load(
     let fail = |e: String| format!("{}: {e}", meta.object_name);
     let obj = k9rs_kube::fetch::get_object(
         client,
-        &secrets_gvr(),
+        &storage_gvr(meta.driver),
         Some(&meta.id.namespace),
         &meta.object_name,
     )
@@ -135,8 +227,8 @@ pub struct TableArgs {
     pub view: Gvr,
     /// Which table.
     pub page: Page,
-    /// Metadata watch on secrets.
-    pub sub: Watch,
+    /// The release records.
+    pub storage: Storage,
     /// Shared index and cache.
     pub data: SharedHelm,
     /// API client.
@@ -159,23 +251,21 @@ pub async fn run_table(mut a: TableArgs) {
     };
     // Payloads that could not be read: do not retry until they change.
     let mut broken: HashSet<(String, String)> = HashSet::new();
-    let (mut synced, mut dirty) = (false, false);
+    let mut feed = Feed::default();
+    let mut dirty = false;
     let mut tick = tokio::time::interval(FLUSH);
     loop {
         tokio::select! {
-            ev = a.sub.recv() => {
-                let Some(ev) = ev else { break };
-                match ev {
-                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
-                    SharedEvent::Init => a.data.lock().index = ReleaseIndex::new(),
-                    SharedEvent::InitApply(o) => { a.data.lock().index.apply(&o); }
-                    SharedEvent::InitDone => { synced = true; dirty = true; }
-                    SharedEvent::Apply(o) => dirty |= a.data.lock().index.apply(&o),
-                    SharedEvent::Delete(o) => dirty |= a.data.lock().index.remove(&o),
+            ev = a.storage.recv() => {
+                let Some((driver, ev)) = ev else { break };
+                let (changed, action) = feed.apply(&mut a.data.lock().index, driver, ev);
+                dirty |= changed;
+                if let Some(action) = action {
+                    let _ = a.tx.send(action);
                 }
             }
             _ = tick.tick() => {
-                if !(synced && dirty) {
+                if !dirty {
                     continue;
                 }
                 dirty = false;
@@ -289,6 +379,8 @@ pub fn hints(page: &Page, mutable: bool) -> Vec<KeyHint> {
 pub struct Mutation {
     /// Rollback or uninstall.
     pub action: HelmAction,
+    /// Where the release is stored (`HELM_DRIVER` of the child).
+    pub driver: Driver,
     /// The release.
     pub id: ReleaseId,
     /// `--kube-context`.
@@ -328,11 +420,16 @@ pub async fn mutate(io: Io, rt: Runtime, m: Mutation) {
         return;
     }
     let kubeconfig = m.kubeconfig;
+    let driver = match m.driver {
+        Driver::Secret => "secret",
+        Driver::ConfigMap => "configmap",
+    };
     let result = suspended(rt.suspend.as_ref(), move || {
         let mut cmd = std::process::Command::new(&argv[0]);
         cmd.args(&argv[1..])
             .stderr(std::process::Stdio::piped())
-            .stdin(std::process::Stdio::null());
+            .stdin(std::process::Stdio::null())
+            .env("HELM_DRIVER", driver);
         if !kubeconfig.is_empty() {
             cmd.env("KUBECONFIG", kubeconfig);
         }
@@ -344,5 +441,24 @@ pub async fn mutate(io: Io, rt: Runtime, m: Mutation) {
         Some(Ok(o)) => io.error(format!("helm: {}", String::from_utf8_lossy(&o.stderr))),
         Some(Err(e)) => io.error(format!("cannot run helm: {e}")),
         None => io.error("the terminal could not be suspended"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_forbidden_storage_is_a_note_and_two_are_a_state() {
+        let mut feed = Feed::default();
+        let mut index = ReleaseIndex::new();
+        let refused = || SharedEvent::Status(ConnState::Forbidden("no".into()));
+        let (_, first) = feed.apply(&mut index, Driver::ConfigMap, refused());
+        assert!(matches!(first, Some(Action::Status(m)) if m.contains("configmaps")));
+        let (_, second) = feed.apply(&mut index, Driver::Secret, refused());
+        assert!(matches!(
+            second,
+            Some(Action::ConnState(ConnState::Forbidden(_)))
+        ));
     }
 }

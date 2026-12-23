@@ -1,10 +1,11 @@
 //! Controller glue for the helm, xray and diff views (a child module so it can
 //! reach the controller's state without widening its API).
 
-use crate::multi::{Namespaces, Watch};
+use crate::multi::Namespaces;
 use std::sync::Arc;
 
 use k9rs_core::{Gvr, Key, KeyCode, ObjectKey, Scope};
+use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::ClusterSession;
 use k9rs_tui::{Selection, TreeView};
@@ -84,16 +85,8 @@ impl AppController {
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &k9rs_helm::rows::gvr());
-        let mgr = live.session.reflectors();
-        let sub = Watch::new(
-            listed
-                .scopes()
-                .iter()
-                .map(|s| {
-                    mgr.subscribe_metadata_selected(&helm_view::secrets_gvr(), s, "owner=helm")
-                })
-                .collect(),
-        );
+        let storage =
+            helm_view::Storage::subscribe(live.session.reflectors(), &listed, "owner=helm");
         let ns = match &scope {
             Scope::Namespace(n) => Some(n.clone()),
             _ => None,
@@ -109,7 +102,7 @@ impl AppController {
         let task = tokio::spawn(helm_view::run_table(helm_view::TableArgs {
             view: vg.clone(),
             page: page.clone(),
-            sub,
+            storage,
             data: data.clone(),
             client: live.session.client().clone(),
             tx: self.actions.clone(),
@@ -121,7 +114,7 @@ impl AppController {
             special: Special::Helm,
             extra: Extra::Helm { page, data },
             task: Some(TaskGuard(task)),
-            ..blank(ViewKind::Table, helm_view::secrets_gvr())
+            ..blank(ViewKind::Table, helm_view::storage_gvr(Driver::Secret))
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -129,7 +122,7 @@ impl AppController {
         });
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
-        self.check_rbac(&helm_view::secrets_gvr(), &listed);
+        self.check_rbac(&helm_view::storage_gvr(Driver::Secret), &listed);
     }
 
     /// The revision a row key of the top helm table stands for.
@@ -220,7 +213,7 @@ impl AppController {
         let (title, text, gutter) = helm_view::render(&release, &content);
         self.views.push(ViewState {
             extra: Extra::HelmDetail { release, content },
-            ..blank(ViewKind::Detail, helm_view::secrets_gvr())
+            ..blank(ViewKind::Detail, helm_view::storage_gvr(Driver::Secret))
         });
         match gutter {
             Some(gutter) => self.ui(UiCmd::PushDiff {
@@ -277,6 +270,7 @@ impl AppController {
             } else {
                 HelmAction::Uninstall
             },
+            driver: meta.driver,
             id: meta.id,
             context: live.context.clone(),
             kubeconfig: sources.join(if cfg!(windows) { ";" } else { ":" }),

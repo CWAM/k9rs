@@ -40,8 +40,6 @@ may have been fixed in passing; check before working on it.
 - **Mixed-kind views:** mutating actions, metrics, and an incremental (not full) re-render.
 - **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
 - **Helm:**
-  - the ConfigMap storage driver;
-  - subchart and `global` values merge for "all values";
   - a live-refreshing diff view.
 - **Cross-context `:diff`:** connect without blocking the controller.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).

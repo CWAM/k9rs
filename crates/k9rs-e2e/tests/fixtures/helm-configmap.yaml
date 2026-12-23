@@ -1,0 +1,18 @@
+# A release stored by HELM_DRIVER=configmap (data.release = base64(gzip(JSON))).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sh.helm.release.v1.cmrel.v1
+  namespace: default
+  labels: {owner: helm, name: cmrel, version: "1", status: superseded}
+data:
+  release: H4sIAAAAAAAC/3VQwU7DMAz9lShcWdcOaYjeEFy4IYE4oErIJG4XzU2iJB1UU/+dxBuaOCDlYL88Pz+/o7QwomyFVGNAkteCgehBMaqxh4lSwQ8YonE2o03ujO1dLo8yJkhTLNw4+UxBjbrQNUYVjE+nEflkM5FIKDd6woSFQhDTh0ZPbs4zmbSpN9tV3eT3Wtctv3e25BLyip2RS+7VDkLi7SMm0JCAm8spqxPjj2tZV01VFwy8f7vABSyiB6CJtxzlQO4TiMuAg4kpzByGU3sMlXFFxE9Ez46M4q97+oI5sk5AbU4y3rHL7c3t3bKwb2d7M5x1fZ6FBzfZdI70n634DSWyyoVBssoI1vQYy5i8Ei9uCgpb8Xv0OmGmQw5srasZRurs3ljdikcOekSbOhs9qrazQpxtxOygs3L5AZjpp3oPAgAA
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sh.helm.release.v1.cmrel.v2
+  namespace: default
+  labels: {owner: helm, name: cmrel, version: "2", status: deployed}
+data:
+  release: H4sIAAAAAAAC/3VQy07DMBD8FctcaeoGqYjcKvgAJB4HFAkt9ia16tiW7RSiKv+OvSlUHJB82B3PzszuiVsYkDeMyyGg4deMgOhBEqqwg9Gkgh8xRO1sRuvcadu5XJ54TJDGuHC9cROqQlYYZdA+LQP8xfcBFDLpBm8wYaEYiOn9dyaTalFvV2KzEvWzEA29NwrkEpLBXvM593IPIZH3gAkUJKDmsshqYfzJzEVVV6Jg4P3rBd5ksIgewYzkcuK9cR9gqAzY65jCROs5ecBQaVdE/GjMozNa0tfOfMIUSSeg0ouMd5Rye3N7N8+U29lO92ddn2fh3o02nQ/6jyt+QTlZ5ULPSWUAqzuMZYxfsSc3BokN+1l6nTDTIR9sraoJBtPag7aqYQ906AFtam30KJvWMnaOEXOC1vL5GwKvI/INAgAA
