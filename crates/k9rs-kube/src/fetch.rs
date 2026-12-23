@@ -4,8 +4,8 @@
 
 use std::fmt::Write as _;
 
-use jiff::Timestamp;
-use k9rs_core::Gvr;
+pub use k9rs_core::event_time;
+use k9rs_core::{Gvr, Related};
 use kube::Client;
 use serde_json::Value;
 
@@ -107,19 +107,6 @@ pub async fn list_events(
     Ok(items)
 }
 
-/// When an event last happened, whichever API wrote it.
-pub fn event_time(e: &Value) -> Option<Timestamp> {
-    [
-        "/series/lastObservedTime",
-        "/lastTimestamp",
-        "/eventTime",
-        "/firstTimestamp",
-        "/metadata/creationTimestamp",
-    ]
-    .iter()
-    .find_map(|p| e.pointer(p)?.as_str()?.parse().ok())
-}
-
 /// GET one object. `namespace` is `None` for cluster-scoped resources.
 ///
 /// # Errors
@@ -152,6 +139,73 @@ pub async fn fetch_table(
     }
     let path = collection_path(gvr, namespace);
     get_json(client, &path, &query, Some(TABLE_ACCEPT)).await
+}
+
+/// Everything `describe` shows besides the object `obj` itself: its events
+/// (matched by `kind` and name) and, depending on `gvr`, the pods, endpoint
+/// slices, quotas and limit ranges around it.
+///
+/// Never fails: an event error is reported in [`Related::events_error`], and
+/// other data that cannot be read (RBAC, say) is left out.
+pub async fn describe_related(
+    client: &Client,
+    gvr: &Gvr,
+    kind: Option<&str>,
+    obj: &Value,
+) -> Related {
+    let meta = |k: &str| {
+        obj.pointer(&format!("/metadata/{k}"))
+            .and_then(Value::as_str)
+    };
+    let (ns, name) = (meta("namespace"), meta("name").unwrap_or_default());
+    let mut related = Related::default();
+    match list_events(client, ns, kind.filter(|k| !k.is_empty()), Some(name)).await {
+        Ok(events) => related.events = events,
+        Err(e) => related.events_error = Some(e.to_string()),
+    }
+    match (gvr.group.as_str(), gvr.resource.as_str()) {
+        ("", "nodes") => {
+            let on_node = format!("spec.nodeName={name}");
+            let query = [("fieldSelector", on_node.as_str())];
+            related.pods = items(client, &Gvr::pods(), None, &query).await;
+        }
+        ("", "persistentvolumeclaims") => {
+            related.pods = items(client, &Gvr::pods(), ns, &[]).await;
+        }
+        ("", "services") => {
+            let of_service = format!("kubernetes.io/service-name={name}");
+            let query = [("labelSelector", of_service.as_str())];
+            let slices = Gvr::new("discovery.k8s.io", "v1", "endpointslices");
+            related.endpoint_slices = items(client, &slices, ns, &query).await;
+        }
+        ("", "namespaces") => {
+            let quotas = Gvr::core("v1", "resourcequotas");
+            let limits = Gvr::core("v1", "limitranges");
+            related.quotas = items(client, &quotas, Some(name), &[])
+                .await
+                .unwrap_or_default();
+            related.limit_ranges = items(client, &limits, Some(name), &[])
+                .await
+                .unwrap_or_default();
+        }
+        _ => {}
+    }
+    related
+}
+
+/// The items of one list request; `None` if it failed.
+async fn items(
+    client: &Client,
+    gvr: &Gvr,
+    namespace: Option<&str>,
+    query: &[(&str, &str)],
+) -> Option<Vec<Value>> {
+    let path = collection_path(gvr, namespace);
+    let mut list = get_json(client, &path, query, None).await.ok()?;
+    match list.get_mut("items").map(Value::take) {
+        Some(Value::Array(items)) => Some(items),
+        _ => Some(Vec::new()),
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +255,40 @@ mod tests {
         );
         assert_eq!(reqs[1].path, "/api/v1/events");
         assert_eq!(reqs[1].query, "");
+    }
+
+    #[tokio::test]
+    async fn describe_asks_for_what_the_kind_shows() {
+        use k9rs_testkit::fake_api::{self, FakeServer, Reply};
+        use serde_json::json;
+        let (client, handle) = fake_api::mock_client();
+        let server = FakeServer::spawn(handle, |_| {
+            Reply::ok(json!({"items": [{"metadata": {"name": "x"}}]}))
+        });
+        let svc = json!({"metadata": {"name": "web", "namespace": "ns"}});
+        let services = Gvr::core("v1", "services");
+        let r = describe_related(&client, &services, Some("Service"), &svc).await;
+        assert_eq!((r.events.len(), r.events_error), (1, None));
+        assert_eq!(r.endpoint_slices.map(|s| s.len()), Some(1));
+        assert_eq!(r.pods, None);
+        let node = json!({"metadata": {"name": "n1"}});
+        let r = describe_related(&client, &Gvr::nodes(), Some("Node"), &node).await;
+        assert_eq!(r.pods.map(|p| p.len()), Some(1));
+
+        let reqs = server.requests();
+        assert_eq!(
+            reqs[1].path,
+            "/apis/discovery.k8s.io/v1/namespaces/ns/endpointslices"
+        );
+        assert_eq!(
+            reqs[1].query_param("labelSelector"),
+            Some("kubernetes.io%2Fservice-name%3Dweb")
+        );
+        assert_eq!(reqs[3].path, "/api/v1/pods");
+        assert_eq!(
+            reqs[3].query_param("fieldSelector"),
+            Some("spec.nodeName%3Dn1")
+        );
     }
 
     #[tokio::test]
