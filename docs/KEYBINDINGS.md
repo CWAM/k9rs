@@ -107,9 +107,12 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 
 | View | Keys |
 |---|---|
-| `:helm` | `enter` history, `v` values, `m` manifest, `n` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
+| `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
 | `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` open |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
+| `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile, `enter` opens its list |
+| `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
+| log source list (`shift-p` in logs) | `j`/`k` or `up`/`down` move, `space`/`enter` mute or unmute, `esc` or `shift-p` close |
 
 ## Hot keys and jumps
 
@@ -231,13 +234,15 @@ and k9rs says so.
 
 | Command | Does |
 |---|---|
-| `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR) |
+| `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
 | `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
 | `:history` | visited views (`enter` jumps) |
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |
+| `:pulses [ns]`, `:pu` | live cluster health tiles |
+| `:capacity`, `:cap` | requests, limits and usage per node and namespace |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
@@ -246,6 +251,32 @@ and k9rs says so.
 | `:apply <file>` | server-side apply a (multi-document) manifest ✎ |
 | `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; needs `tar` in the container ✎ |
 | `:q` | quit |
+
+`tab` completes and the palette (`ctrl-p`) offers every command; one that needs
+arguments is typed into the prompt for you.
+
+### Command arguments
+
+`:pod kube-system /re -l app=x @ctx` works in any order. A `/filter` may
+contain spaces: it ends at the next `-l`, `-n`, `-A`, `@context` or `/`, so put
+a namespace before it or use `-n`. `-f` does not end it (it is fuzzy filter
+syntax), and quotes keep anything (`/'a @b'`). As in k9s, a bare `app=x` or
+`env!=dev` is a label selector; quote a selector with spaces
+(`-l 'env in (a, b)'`).
+
+### Aliases
+
+`aliases.yaml` names a kind or a whole command line, as in k9s:
+
+```yaml
+aliases:
+  dp: apps/v1/deployments
+  pp: pods -l app=x
+  ppp: pp kube-system     # an alias of an alias
+```
+
+What you type after an alias (`:pp default /web`) overrides its arguments.
+Aliases that name each other in a circle are reported when used.
 
 Read-only mode starts on with `--readonly`, else as the context's `readOnly`
 says, else as the global `readOnly`. `:readonly` changes it until the next

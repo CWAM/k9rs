@@ -395,19 +395,6 @@ impl Keymap {
         Self::build(&bindings)
     }
 
-    /// Convenience: parse string overrides, returning parse errors as strings.
-    pub fn with_string_overrides(
-        &self,
-        overrides: &HashMap<String, Vec<String>>,
-    ) -> Result<(Self, Vec<Conflict>), ParseKeyError> {
-        let mut parsed = HashMap::new();
-        for (id, keys) in overrides {
-            let specs: Result<Vec<KeySpec>, _> = keys.iter().map(|k| k.parse()).collect();
-            parsed.insert(id.clone(), specs?);
-        }
-        Ok(self.with_overrides(&parsed))
-    }
-
     fn build(bindings: &BTreeMap<String, Vec<KeySpec>>) -> (Self, Vec<Conflict>) {
         let mut root = Node::default();
         let mut conflicts = Vec::new();
@@ -667,16 +654,5 @@ mod tests {
             Lookup::Action("a".into())
         );
         assert_eq!(map.lookup(&[key("g")]), Lookup::Pending);
-    }
-
-    #[test]
-    fn string_overrides() {
-        let mut o = HashMap::new();
-        o.insert(ids::BACK.to_owned(), vec!["ctrl-q".to_owned()]);
-        let (map, c) = Keymap::k9s().with_string_overrides(&o).unwrap();
-        assert!(c.is_empty());
-        assert_eq!(map.keys_for(ids::BACK).len(), 1);
-        o.insert("x".into(), vec!["???".into()]);
-        assert!(Keymap::k9s().with_string_overrides(&o).is_err());
     }
 }

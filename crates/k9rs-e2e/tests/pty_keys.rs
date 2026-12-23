@@ -170,3 +170,14 @@ fn the_palette_and_tab_completion_offer_every_command() {
     s.term.send(":appl\t");
     s.term.expect(":apply");
 }
+
+#[test]
+fn hot_keys_are_in_the_footer() {
+    let hotkeys = "hotKeys:\n  deployments:\n    shortCut: Shift-1\n    description: Deploys\n    command: ':deploy'\n";
+    let Some(mut s) = start(&[("hotkeys.yaml", hotkeys)], &[]) else {
+        return;
+    };
+    s.term.expect("<shift-1> Deploys");
+    s.term.send("!");
+    s.term.expect("UP-TO-DATE");
+}
