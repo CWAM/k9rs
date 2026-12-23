@@ -49,7 +49,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Secret decode | — | `bin::secret` |
 | Actions (delete, scale, drain, …) | `resources::actions`, `kube::ops` | `bin::actions`, `tui::dialog` |
 | Edit | `kube::ops` | `bin::editor` |
-| Logs | `kube::logs` | `bin::logs`, `tui::log_view`, `tui::log_json` |
+| Logs | `kube::logs` | `bin::logs`, `tui::log_view`, `tui::log_json`, `tui::log_jaq` |
 | Shell, attach, node shell | `kube::exec` | `bin::shell` |
 | File copy (`t`, `:cp`) | `kube::ops::copy` | `bin::cp` |
 | Create and apply manifests | `kube::ops::create` | `bin::create` |

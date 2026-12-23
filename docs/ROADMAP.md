@@ -222,11 +222,11 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - CronJob trigger and suspend; node cordon and drain; kill
   - quick scale (#12); bracketed paste can't trigger actions (#4292)
   - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments, replicasets), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is offered on pods and workloads.
-- [ ] **Port-forward manager:**
+- [x] **Port-forward manager:**
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
-  - *Partial:* native forwards for pods and services (workloads in the library only), `:pf`, auto-reconnect and opt-in restore. Service forwards and restore are untested in the app.
+  - Pods, containers, services and workloads, the `PF` marker, k9s's port annotations, `:pf`, auto-reconnect and opt-in restore. Tested against the fake API, not a real cluster.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
   - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are refused with a reason when pressed, not greyed out.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
@@ -254,12 +254,12 @@ Goal: a k9s user can switch and not miss anything they use every day.
 Goal: ship the features k9s closed as "not planned" that users still want, plus the best of Lens.
 
 **Logs v2 — best-in-class**
-- [ ] Combined streams from several pods and containers, coloured per source, selected by workload, label or regex (#827; stern and kubetui).
-  - *Partial:* all pods of a workload, coloured per source, with a source list. No label or regex selection.
-- [ ] JSON log mode: detect, pretty-print, filter by field and level, optional `jaq` expressions (#364, 147 👍).
-  - *Partial:* detection, pretty form and level filter; no `jaq` expressions.
-- [ ] Pipe the visible buffer to an external command (#785). Search and highlighting work like ripgrep.
-  - *Partial:* `|` / `:pipe` runs a command on the visible buffer (no shell unless chosen); search works. Interactive pipe mode is untested.
+- [x] Combined streams from several pods and containers, coloured per source, selected by workload, label or regex (#827; stern and kubetui).
+  - All pods of a workload, or `:logs -l <selector>` / `:logs /<regex>` (pod names), coloured per source, with a source list.
+- [x] JSON log mode: detect, pretty-print, filter by field and level, optional `jaq` expressions (#364, 147 👍).
+  - Detection, pretty form, level and field filters, and `jaq` expressions (`E`), with unbounded constructs refused.
+- [x] Pipe the visible buffer to an external command (#785). Search and highlighting work like ripgrep.
+  - `|` / `:pipe` runs a command on the visible buffer (no shell unless chosen), captured or interactive, with saved history; search works.
 
 **Navigation and workspace**
 - [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).

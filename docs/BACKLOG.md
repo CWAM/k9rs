@@ -9,16 +9,13 @@ may have been fixed in passing; check before working on it.
 - **Exec:**
   - On Windows the stdin reader thread swallows the first key after a session.
   - A node-shell pod is left behind if k9rs is killed mid-session.
-  - Restored forwards show an empty CONTAINER column.
 - **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
-- **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 - **`d` is not a describe:** it shows the YAML plus an events list (`controller.rs` `detail_text`). Build a kubectl-style describe (per-kind sections, generic fallback).
 - **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
 - **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
-- **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).
 - **k9s config silently ignored** (parsed, never read, no warning): per-context `proxy.address`; views `sortColumn`; `noExitOnCtrlC`; `thresholds`; `screenDumpDir` (log save path, #343); `apiServerTimeout`; `maxConnRetry`; `liveViewAutoRefresh`; `logger.columnLock`, `logger.logBufferSize`; `ui.crumbsless`, `splashless`, `noIcons`, `reactive`, `logo`, `invert`, `defaultsToFullScreen`, `useFullGVRTitle`; `gpuVendors`; `skipLatestRevCheck`; `disablePodCounting`; context `logo` and `view.active` (last view not restored). `CliOverrides.{skin,crumbsless,fps,keymap}` have no CLI flag. Wire each or warn that it is not supported.
 - **OIDC:** kube is built without `oidc`, so `auth-provider: oidc` tokens are never refreshed (exec plugins such as kubelogin are fine).
 - **Missing k9s keys:** `?` help, `ctrl-a` aliases, `-` last command, `ctrl-s` save table, `ctrl-z`/`ctrl-e`/`ctrl-g` toggles; mouse double-click (#4377). No `--keymap` flag; no emacs preset though principle 1 promises one.
@@ -45,12 +42,10 @@ may have been fixed in passing; check before working on it.
   - a live-refreshing diff view.
 - **Cross-context `:diff`:** connect without blocking the controller.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
-- **Port-forward:** annotation auto-forwards (`k9scli.io/auto-port-forwards`); service, workload, restore and resize paths are untested in the app.
-- **Logs:**
-  - pod-table CPU sparklines (`k9rs.sparklines`);
-  - persisted pipe history;
-  - a test for the interactive pipe mode;
-  - a PTY test for the `P` source list.
+- **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
+- **`:logs`:** not recorded in the view history, not offered by tab completion or the palette, and no previous-instance form.
+- **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
+- **Logs:** pod-table CPU sparklines (`k9rs.sparklines`).
 - **Pulses:** the pods tile should open a phase-filtered list.
 - **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
 - **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
@@ -61,7 +56,6 @@ may have been fixed in passing; check before working on it.
 - **Roadmap gaps not listed elsewhere:**
   - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
   - no column picker; config files not re-checked while running, no miette snippet in the UI; RBAC-denied actions are refused when pressed, not greyed out;
-  - workload port-forward not offered; no label/regex multi-pod log selection; no `jaq` expressions in JSON logs;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
   - diff: no managed-field owner gutter, not live; no `kubectl explain` browser;
   - per-context alias and plugin files not read; jump templates support only field and `index`;
@@ -92,7 +86,7 @@ See `docs/redundancy-report.md`. Open owners to decide:
 - `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
 - Unused public functions: `ViewStack::pop_to_root`, `LogView::with_keymap`, `set_picker_hint`, `is_json_pretty`, `TableView::set_title`, `ReflectorManager::is_cluster_wide_forbidden`, `Views::get_exact`/`split_view_key`, `resolve_kubeconfigs`, `parse_config`, `OwnerGraph::orphans`, `watchable`, `with_string_overrides`, `env_key`, the `light` theme. Wire or delete.
 - Smaller duplicates: smart-case search (`k9rs-tui/src/search.rs` vs `k9rs-filter`), type-meta fill-in (`k9rs-mcp/src/cluster.rs` `stamp` vs `k9rs/src/diff_view.rs`), `(namespace, name)` identity (`k9rs/src/multi.rs` `key_of` vs `k9rs-kube/src/util.rs`), temp-file-then-rename (`k9rs-config` state and kubectl, `k9rs-kube` discovery), `to_yaml` (`k9rs-helm` vs `k9rs-resources`), `str_at` (`k9rs/src/logs.rs` vs `drill.rs`), pod read-only/Running check (`k9rs/src/debug.rs` vs `shell.rs`, the one jscpd clone; `redundancy-report.md` names the wrong one).
-- Stale comments: `k9rs/src/helm_view.rs:7-8` (owner=helm selector is used), `k9rs-resources/src/funcs/common.rs:25`, `k9rs/src/controller.rs:53`.
+- Stale comments: `k9rs/src/helm_view.rs:7-8` (owner=helm selector is used), `k9rs/src/controller.rs:53`.
 
 ## Release readiness
 
