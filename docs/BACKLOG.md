@@ -18,6 +18,7 @@ may have been fixed in passing; check before working on it.
 
 ## Performance (see `docs/performance.md`)
 
+- **Partial first screen ignores the sort:** on the first load of a list over 4 000 rows sorted by something other than name (newest first, say), the 500-row partial screen holds the first 500 by name; the order jumps when the full list arrives and the cursor follows its object.
 - **Memory at 50k pods:** about 24 KiB per pod, and not reduced yet. Objects as `serde_json::Value` are about 11 KiB of it (12 times their JSON); store them compactly and parse on demand.
 - **Row size** (about 2.6 KiB): share the `Gvr` of `ObjectKey` and avoid copying labels.
 - **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.

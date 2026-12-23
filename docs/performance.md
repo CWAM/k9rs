@@ -88,6 +88,14 @@ each, glibc, RSS deltas):
   the rows replaced on every poll are the likely causes (not verified).
 * **Metrics polls** still take 0.3–0.5 s of one core per poll at 50 000 pods.
 
+### After merging with main (2026-12-23, one run)
+
+`cargo xtask bench --fake --pods 50000` after the round was merged with the
+wave 7 fixes: first rows 325 ms after watch sync, every row 832 ms after
+sync, 2.8 s from launch to first rows, RSS 1267 MiB loaded. One run only, so
+read it as "no regression", not as a new median. The partial first screen
+(500 rows) is now drawn only on a table's first sync, not on every relist.
+
 ## Method
 
 * Hardware: 2 vCPUs (Intel Xeon 2.10 GHz), 7.8 GiB RAM, no swap, Linux 6.18,
