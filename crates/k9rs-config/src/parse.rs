@@ -3,6 +3,7 @@
 //! A bad file never panics: callers get a [`ConfigError`] (renderable with
 //! miette, including file/line/column) and decide to skip it.
 
+use crate::k9s::KeymapFile;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +142,16 @@ pub fn parse_str<T: DeserializeOwned>(name: &str, src: &str) -> Result<Loaded<T>
         Err(e) => from_without_nulls::<T>(src).ok_or_else(|| yaml_error(name, src, &e))?,
     };
     let warnings = unknown_fields::<T>(name, src);
+    Ok(Loaded { value, warnings })
+}
+
+/// Parse `keymap.yaml`: like [`parse_str`], but only `true` and `false` are
+/// booleans, so that the keys `y` and `n` need no quotes.
+pub fn parse_keymap(name: &str, src: &str) -> Result<Loaded<KeymapFile>, ConfigError> {
+    let options = serde_saphyr::options! { strict_booleans: true };
+    let value =
+        serde_saphyr::from_str_with_options(src, options).map_err(|e| yaml_error(name, src, &e))?;
+    let warnings = unknown_fields::<KeymapFile>(name, src);
     Ok(Loaded { value, warnings })
 }
 

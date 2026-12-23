@@ -10,7 +10,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use k9rs_core::{CellValue, Delta, ObjectKey, Row, Timestamp};
+use k9rs_core::{CellValue, Delta, Health, ObjectKey, Row, Timestamp};
 use k9rs_filter::FilterSpec;
 
 /// Deltas naming more rows than this are recomputed instead of moved one by one.
@@ -28,6 +28,8 @@ pub(crate) struct Spec {
     pub filter: FilterSpec,
     /// The `STATUS` column, when rows of completed pods are hidden.
     pub hidden_status: Option<usize>,
+    /// Keep only rows that are not healthy (k9s `ctrl-z`).
+    pub faults_only: bool,
     /// Clock used to render time cells for the filter.
     pub now: Timestamp,
 }
@@ -39,6 +41,7 @@ impl Default for Spec {
             desc: false,
             filter: FilterSpec::compile(""),
             hidden_status: None,
+            faults_only: false,
             now: Timestamp::UNIX_EPOCH,
         }
     }
@@ -75,6 +78,9 @@ impl Spec {
             .hidden_status
             .is_some_and(|col| is_completed(row, col, self.now))
         {
+            return None;
+        }
+        if self.faults_only && !matches!(row.health, Health::Warn | Health::Error) {
             return None;
         }
         if self.filter.is_empty() {
@@ -420,6 +426,7 @@ mod tests {
             desc,
             filter: FilterSpec::compile(filter),
             hidden_status: None,
+            faults_only: false,
             now: Timestamp::UNIX_EPOCH,
         }
     }

@@ -192,6 +192,7 @@ impl AppController {
                 self.apply_context_read_only(self.context_read_only);
             }
         }
+        problems.extend(self.cfg.key_problems.iter().cloned());
         let changed = problems != self.cfg.problems;
         self.cfg.problems = problems;
         self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();

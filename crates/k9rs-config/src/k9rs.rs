@@ -9,9 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::k9s::{
-    Aliases, ContextConfig, ContextConfigFile, HotKeys, Jumps, K9sSettings, Plugins, Skin, Views,
+    Aliases, ContextConfig, ContextConfigFile, HotKeys, Jumps, K9sSettings, KeymapFile, Plugins,
+    Skin, Views,
 };
-use crate::parse::{ConfigError, Loaded, Warning, load_file};
+use crate::parse::{ConfigError, Loaded, Warning, load_file, parse_keymap, read_limited};
 use crate::paths::{Env, config_dir_in, context_config_path};
 
 /// File name of the main config inside the config dir.
@@ -289,6 +290,8 @@ pub struct UserFiles {
     pub plugins: Plugins,
     /// `jumps.yaml`.
     pub jumps: Jumps,
+    /// `keymap.yaml`.
+    pub keymap: KeymapFile,
 }
 
 impl UserFiles {
@@ -301,6 +304,7 @@ impl UserFiles {
             hotkeys: load_opt(&dir.join("hotkeys.yaml"), &mut warnings),
             views: load_opt(&dir.join("views.yaml"), &mut warnings),
             jumps: load_opt(&dir.join("jumps.yaml"), &mut warnings),
+            keymap: load_keymap(&dir.join("keymap.yaml"), &mut warnings),
             plugins: load_opt(&dir.join("plugins.yaml"), &mut warnings),
         };
         if let Ok(rd) = std::fs::read_dir(dir.join("plugins")) {
@@ -332,6 +336,23 @@ impl UserFiles {
         self.hotkeys.hot_keys.extend(hotkeys.hot_keys);
         let plugins: Plugins = load_opt(&context_dir.join("plugins.yaml"), warnings);
         self.plugins.plugins.extend(plugins.plugins);
+    }
+}
+
+fn load_keymap(path: &Path, warnings: &mut Vec<Warning>) -> KeymapFile {
+    if !path.exists() {
+        return KeymapFile::default();
+    }
+    let name = path.display().to_string();
+    match read_limited(path).and_then(|src| parse_keymap(&name, &src)) {
+        Ok(l) => {
+            warnings.extend(l.warnings);
+            l.value
+        }
+        Err(e) => {
+            warnings.push(Warning::new(name, format!("skipped: {}", e.summary())));
+            KeymapFile::default()
+        }
     }
 }
 

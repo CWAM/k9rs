@@ -101,7 +101,11 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
         key: Some(ObjectKey::new(Gvr::pods(), Some("default".into()), "web")),
         ..Selection::default()
     };
-    service.on_key(ctx, Key::new(KeyCode::Char('s')), selection);
+    service.on_key(
+        ctx,
+        k9rs::keys::Press::plain(Key::new(KeyCode::Char('s'))),
+        selection,
+    );
     let mut flashes = Vec::new();
     while !flashes.iter().any(|f: &String| f.contains(until)) {
         let next = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;

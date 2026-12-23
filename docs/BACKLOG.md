@@ -12,16 +12,10 @@ may have been fixed in passing; check before working on it.
   - Restored forwards show an empty CONTAINER column.
 - **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
-- **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
-- **Hot keys** are not listed in the footer.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 - **`ui.reactive`:** open tables keep their columns and sort until reopened; a new `noExitOnCtrlC`, mouse or frame-rate setting needs a restart.
 - **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
-- **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
-- **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
 - **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).
-- **Missing k9s keys:** `?` help, `ctrl-a` aliases, `-` last command, `ctrl-s` save table, `ctrl-z`/`ctrl-e`/`ctrl-g` toggles; mouse double-click (#4377). No `--keymap` flag; no emacs preset though principle 1 promises one.
-- **Command palette** offers only history, aliases, pf, help and quit; tab completion lacks `create`, `apply`, `cp`.
 
 ## Performance (see `docs/performance.md`)
 
@@ -87,7 +81,7 @@ See `docs/redundancy-report.md`. Open owners to decide:
 - Event time is computed twice and has drifted: `k9rs-kube/src/fetch.rs` and `k9rs-resources/src/funcs/misc.rs` (`event_last_seen` lacks `firstTimestamp`). Suggested owner: `k9rs-core`.
 - `~` / kubeconfig path expansion three times: `k9rs-kube/src/kubeconfig.rs`, `k9rs-config/src/import.rs`, `k9rs/src/cp.rs` (`expand_home`).
 - `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
-- Unused public functions: `ViewStack::pop_to_root`, `LogView::with_keymap`, `set_picker_hint`, `is_json_pretty`, `TableView::set_title`, `ReflectorManager::is_cluster_wide_forbidden`, `Views::get_exact`/`split_view_key`, `resolve_kubeconfigs`, `parse_config`, `OwnerGraph::orphans`, `watchable`, `with_string_overrides`, `env_key`, the `light` theme. Wire or delete.
+- Unused public functions: `ViewStack::pop_to_root`, `LogView::with_keymap`, `set_picker_hint`, `is_json_pretty`, `TableView::set_title`, `ReflectorManager::is_cluster_wide_forbidden`, `Views::get_exact`/`split_view_key`, `resolve_kubeconfigs`, `parse_config`, `OwnerGraph::orphans`, `watchable`, `env_key`, the `light` theme. Wire or delete.
 - Smaller duplicates: smart-case search (`k9rs-tui/src/search.rs` vs `k9rs-filter`), type-meta fill-in (`k9rs-mcp/src/cluster.rs` `stamp` vs `k9rs/src/diff_view.rs`), `(namespace, name)` identity (`k9rs/src/multi.rs` `key_of` vs `k9rs-kube/src/util.rs`), temp-file-then-rename (`k9rs-config` state and kubectl, `k9rs-kube` discovery), `to_yaml` (`k9rs-helm` vs `k9rs-resources`), `str_at` (`k9rs/src/logs.rs` vs `drill.rs`), pod read-only/Running check (`k9rs/src/debug.rs` vs `shell.rs`, the one jscpd clone; `redundancy-report.md` names the wrong one).
 - Stale comments: `k9rs/src/helm_view.rs:7-8` (owner=helm selector is used), `k9rs-resources/src/funcs/common.rs:25`, `k9rs/src/controller.rs:53`.
 
@@ -109,7 +103,7 @@ See `docs/redundancy-report.md`. Open owners to decide:
   - the CI `packaging` job's `cargo-dist@0.34.0` install.
 - **No `cliff.toml` yet:** changelog generation uses git-cliff defaults.
 - **Doc and packaging fixes:** PUBLISHING.md section 7 mentions a `cargoHash` the flake does not have (it uses `cargoLock.lockFile`); RELEASING.md tries `cargo binstall` before the crates.io publish; the AUR PKGBUILD installs no licence file; no `.dockerignore` (`COPY . .` sends `target/`); Dockerfile and flake comments about aws-lc-sys are stale (it is not in Cargo.lock).
-- **README:** says 29 built-in kinds (46), links `#status-as-of-2026-12-21`, and overstates the k9s settings used. KEYBINDINGS lacks `:pulses`, `:capacity`, the pulses panel keys, Helm `y`/`d` and the log source-list keys.
+- **README:** says 29 built-in kinds (46), links `#status-as-of-2026-12-21`, and overstates the k9s settings used.
 
 ## Test and infrastructure
 

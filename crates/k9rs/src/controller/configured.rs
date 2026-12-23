@@ -33,7 +33,11 @@ impl AppController {
         if !self.cfg.reload_user_files {
             return;
         }
-        let user = user_config::load(self.cfg.config_dir.as_deref(), Some((cluster, context)));
+        let user = user_config::load(
+            self.cfg.config_dir.as_deref(),
+            Some((cluster, context)),
+            &self.svc.keys(),
+        );
         let changed = user.problems != self.cfg.user_problems;
         self.svc.set_plugins(user.plugins.clone());
         self.ui(UiCmd::Hotkeys(user.hotkeys.clone()));

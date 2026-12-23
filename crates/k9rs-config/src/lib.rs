@@ -25,7 +25,7 @@ pub use k9rs::{
     CONFIG_FILE, CliOverrides, Config, K9rsConfig, K9rsSection, LoadOutcome, UserFiles,
     load_context_config, load_skin,
 };
-pub use parse::{ConfigError, Loaded, Warning, load_file, parse_str};
+pub use parse::{ConfigError, Loaded, Warning, load_file, parse_keymap, parse_str};
 pub use paths::{Env, Os};
 
 /// Parse a k9rs `config.yaml` document.
@@ -50,6 +50,7 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
         ),
         ("k9s-aliases.schema.json", schema_for!(k9s::Aliases)),
         ("k9s-hotkeys.schema.json", schema_for!(k9s::HotKeys)),
+        ("k9rs-keymap.schema.json", schema_for!(k9s::KeymapFile)),
         ("k9s-views.schema.json", schema_for!(k9s::Views)),
         ("k9s-plugins.schema.json", schema_for!(k9s::Plugins)),
         ("k9s-jumps.schema.json", schema_for!(k9s::Jumps)),

@@ -12,9 +12,9 @@ use k9rs_core::Gvr;
 use k9rs_plugin::{PluginSet, PluginWarning};
 use k9rs_resources::{ColumnType, Registry, UserColumns};
 
-use crate::actions;
 use crate::config_errors::Problem;
 use crate::hotkeys::Hotkeys;
+use crate::keys::Keys;
 
 /// The initial sort of a view (`views.yaml` `sortColumn`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,8 +47,9 @@ pub struct UserSettings {
 }
 
 /// Read the companion files of `config_dir`, with those of `context`
-/// (`cluster`, `context` name) laid over them.
-pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>) -> UserSettings {
+/// (`cluster`, `context` name) laid over them. Plugins and hot keys are checked
+/// against the built-in bindings of `keys`.
+pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>, keys: &Keys) -> UserSettings {
     let mut problems = Vec::new();
     let mut files = config_dir.map_or_else(UserFiles::default, |d| {
         let loaded = UserFiles::load(d);
@@ -65,7 +66,7 @@ pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>) -> UserSet
     }
 
     let mut announcements = Vec::new();
-    let mut taken = actions::builtin_keys();
+    let taken = keys.builtin_keys();
     let builtin: Vec<&str> = taken.iter().map(String::as_str).collect();
     let (plugins, plugin_warnings) = PluginSet::from_config(&files.plugins, &builtin);
     let mut conflicts = Vec::new();
@@ -85,6 +86,8 @@ pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>) -> UserSet
             conflicts.join(", ")
         ));
     }
+    // Hot keys work in every view, so no view's key is free for them.
+    let mut taken = keys.all_view_keys();
     taken.extend(files.plugins.plugins.values().map(|p| p.short_cut.clone()));
     let (hotkeys, hotkey_problems) = Hotkeys::new(&files.hotkeys, &taken);
     for p in &hotkey_problems {
@@ -253,7 +256,7 @@ mod tests {
              sortColumn: NOPE:asc\n",
         )
         .unwrap();
-        let s = load(Some(d.path()), None);
+        let s = load(Some(d.path()), None, &Keys::default());
         let pods = Gvr::pods();
         // Youngest first: the latest creation time on top.
         assert!(s.sorts[&pods].descending(&s.registry, &pods));
@@ -284,12 +287,12 @@ mod tests {
             ctx.join("plugins.yaml"),
             "plugins:\n  p: {shortCut: Ctrl-L, command: echo, scopes: [pods]}\n",
         );
-        let s = load(Some(d.path()), Some(("c", "x")));
+        let s = load(Some(d.path()), Some(("c", "x")), &Keys::default());
         assert_eq!(s.aliases["a"], "v1/pods");
         assert_eq!(s.aliases["b"], "v1/services");
         assert_eq!(s.hotkeys.iter().count(), 1);
         assert!(s.plugins.get("p").is_some(), "{:?}", s.problems);
-        let other = load(Some(d.path()), Some(("c", "y")));
+        let other = load(Some(d.path()), Some(("c", "y")), &Keys::default());
         assert_eq!(other.aliases["b"], "v1/pods");
         assert!(other.plugins.get("p").is_none());
     }

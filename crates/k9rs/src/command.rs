@@ -1,4 +1,5 @@
-//! The `:` command grammar, parsed in exactly one place.
+//! The `:` command grammar and the one registry of commands: the parser,
+//! `:help`, tab completion and the command palette all read [`COMMANDS`].
 //!
 //! ```text
 //! command  := special | resource { arg }
@@ -7,12 +8,265 @@
 //! xray     := "xray" resource [namespace]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
 //! side     := namespace | "@" context
-//! arg      := "-l" selector | "-n" nss | "-A" | "/" filter… | "@" context | nss
+//! arg      := "-l" selector | key=value | "-n" nss | "-A" | "@" context | nss
+//!           | "-f" fuzzy | "/" filter
+//! selector := word | "'" words "'"
 //! resource := kind { "," kind }        (several kinds share one table)
 //! nss      := namespace { "," namespace }
 //! ```
 //!
-//! Examples: `pods kube-system`, `deploy -l app=web /nginx @prod`, `ctx prod`.
+//! Arguments come in any order. A `/filter` may contain spaces: it runs to the
+//! next `-l`, `-n`, `-A`, `@context` or `/`, or to the end of the line (`-f`
+//! does not end it, being fuzzy filter syntax). Quote it (`/'a @b'`) to keep
+//! those words in it. A later argument of a kind replaces an earlier one, so
+//! what is typed after an alias overrides the alias.
+//!
+//! Examples: `pods kube-system`, `deploy /nginx web -l app=web @prod`.
+
+use std::collections::BTreeMap;
+
+/// What a built-in command does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    /// Leave k9rs.
+    Quit,
+    /// Problems in the configuration files.
+    Warnings,
+    /// Switch read-only mode.
+    ReadOnly,
+    /// Help.
+    Help,
+    /// The alias list.
+    Aliases,
+    /// Custom resource definitions.
+    Crd,
+    /// Visited views.
+    History,
+    /// Port-forwards.
+    PortForwards,
+    /// Cluster health tiles.
+    Pulses,
+    /// Requests and usage per node.
+    Capacity,
+    /// Pipe log lines into a command.
+    Pipe,
+    /// Contexts.
+    Ctx,
+    /// Namespaces.
+    Ns,
+    /// Relationship tree.
+    Xray,
+    /// Compare two objects.
+    Diff,
+    /// Create from a template.
+    Create,
+    /// Apply a manifest.
+    Apply,
+    /// Copy files.
+    Cp,
+    /// Helm releases (parsed like a resource).
+    Helm,
+}
+
+/// One built-in command.
+#[derive(Debug, Clone, Copy)]
+pub struct CommandSpec {
+    /// What it does.
+    pub verb: Verb,
+    /// The words that run it; the first one is offered by completion.
+    pub names: &'static [&'static str],
+    /// The arguments, for help.
+    pub args: &'static str,
+    /// One line of help.
+    pub help: &'static str,
+    /// It does nothing useful without arguments: the palette types it into the
+    /// prompt instead of running it.
+    pub needs_args: bool,
+    /// Offered everywhere (not only meaningful inside one view).
+    pub everywhere: bool,
+}
+
+const fn spec(
+    verb: Verb,
+    names: &'static [&'static str],
+    args: &'static str,
+    help: &'static str,
+) -> CommandSpec {
+    CommandSpec {
+        verb,
+        names,
+        args,
+        help,
+        needs_args: false,
+        everywhere: true,
+    }
+}
+
+impl CommandSpec {
+    const fn needs_args(mut self) -> Self {
+        self.needs_args = true;
+        self
+    }
+
+    const fn local(mut self) -> Self {
+        self.everywhere = false;
+        self
+    }
+
+    /// The name offered by completion and the palette.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        self.names[0]
+    }
+}
+
+/// Every built-in command.
+pub const COMMANDS: &[CommandSpec] = &[
+    spec(
+        Verb::Ctx,
+        &["ctx", "context", "contexts"],
+        "[name]",
+        "list or switch contexts",
+    ),
+    spec(
+        Verb::Ns,
+        &["ns", "namespace"],
+        "[name|a,b|all]",
+        "list or switch namespaces",
+    ),
+    spec(
+        Verb::Aliases,
+        &["aliases", "alias", "a"],
+        "",
+        "resource aliases",
+    ),
+    spec(
+        Verb::Crd,
+        &["crd", "crds"],
+        "",
+        "custom resource definitions",
+    ),
+    spec(Verb::Helm, &["helm"], "[ns]", "helm releases"),
+    spec(Verb::Xray, &["xray"], "<kind> [ns]", "relationship tree").needs_args(),
+    spec(
+        Verb::Diff,
+        &["diff"],
+        "kind/name ns|@ctx …",
+        "compare two objects",
+    )
+    .needs_args(),
+    spec(
+        Verb::Pulses,
+        &["pulses", "pulse", "pu"],
+        "[ns]",
+        "live cluster health tiles",
+    ),
+    spec(
+        Verb::Capacity,
+        &["capacity", "cap"],
+        "",
+        "requests, limits and usage per node",
+    ),
+    spec(
+        Verb::PortForwards,
+        &["pf", "portforward", "portforwards"],
+        "",
+        "port-forwards",
+    ),
+    spec(Verb::History, &["history", "hist"], "", "visited views"),
+    spec(
+        Verb::Create,
+        &["create"],
+        "[kind]",
+        "create from a template in $EDITOR",
+    ),
+    spec(
+        Verb::Apply,
+        &["apply"],
+        "<file>",
+        "server-side apply a manifest",
+    )
+    .needs_args(),
+    spec(
+        Verb::Cp,
+        &["cp"],
+        "[ns/]pod[:c]:/path local",
+        "copy files (or the reverse)",
+    )
+    .needs_args(),
+    spec(
+        Verb::ReadOnly,
+        &["readonly", "ro"],
+        "[on|off]",
+        "switch read-only mode",
+    ),
+    spec(
+        Verb::Warnings,
+        &["warnings"],
+        "",
+        "problems in the config files",
+    ),
+    spec(Verb::Help, &["help", "?"], "", "help"),
+    spec(Verb::Quit, &["q", "quit", "q!", "exit"], "", "quit"),
+    spec(
+        Verb::Pipe,
+        &[k9rs_tui::log_view::PIPE_COMMAND],
+        "",
+        "pipe the shown log lines",
+    )
+    .local(),
+];
+
+/// The built-in command `word` names.
+#[must_use]
+pub fn lookup(word: &str) -> Option<&'static CommandSpec> {
+    COMMANDS.iter().find(|c| c.names.contains(&word))
+}
+
+/// Replace a leading alias by what it stands for, k9s style: an alias may have
+/// arguments (`pp: pods -l app=x`) and may name another alias. Arguments typed
+/// after it win over its own.
+///
+/// # Errors
+/// When the aliases refer to each other in a circle.
+pub fn expand_aliases(input: &str, aliases: &BTreeMap<String, String>) -> Result<String, String> {
+    let mut line = input.trim().trim_start_matches(':').trim().to_owned();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let (first, rest) = line.split_once(char::is_whitespace).unwrap_or((&line, ""));
+        if lookup(first).is_some() {
+            break;
+        }
+        let Some(target) = aliases.get(first) else {
+            break;
+        };
+        let target = target.trim().trim_start_matches(':').trim();
+        let next = target.split_whitespace().next().unwrap_or_default();
+        // `pods: pods -l x` adds arguments to the resource of the same name.
+        let done = next == first;
+        if !done && seen.iter().any(|s| s == next) {
+            return Err(format!(
+                "alias {first:?} goes in a circle: {} → {next}",
+                seen.join(" → ")
+            ));
+        }
+        seen.push(first.to_owned());
+        // The alias's filter goes last, or it would swallow what was typed;
+        // a typed filter replaces it.
+        let has_filter = |s: &str| s.split_whitespace().any(|t| t.starts_with('/'));
+        let (head, filter) = match target.find(" /") {
+            Some(i) => target.split_at(i),
+            None => (target, ""),
+        };
+        let filter = if has_filter(rest) { "" } else { filter };
+        let merged = format!("{head} {}{filter}", rest.trim());
+        merged.trim().clone_into(&mut line);
+        if done {
+            break;
+        }
+    }
+    Ok(line)
+}
 
 /// A namespace argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,69 +451,127 @@ fn parse_diff(args: &[&str]) -> Command {
     }
 }
 
+/// The words of `s` with where each starts.
+fn words(s: &str) -> Vec<(usize, &str)> {
+    s.split_whitespace()
+        .map(|w| (w.as_ptr() as usize - s.as_ptr() as usize, w))
+        .collect()
+}
+
+/// Does this word end a `/filter` that is being read?
+fn ends_filter(word: &str) -> bool {
+    matches!(word, "-l" | "-n" | "-A" | "--all-namespaces")
+        || word.len() > 1 && word.starts_with(['@', '/'])
+}
+
+/// `'text'` or `"text"` at the start of `s`, closed before a space or the end:
+/// the text and how many bytes it took.
+fn quoted(s: &str) -> Option<(&str, usize)> {
+    let quote = s.chars().next().filter(|c| matches!(c, '\'' | '"'))?;
+    let end = s[1..].find(quote)? + 1;
+    s[end + 1..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+        .then(|| (&s[1..end], end + 1))
+}
+
+/// Split a line into its arguments and its filter.
+fn split_line(input: &str) -> (Vec<&str>, Option<String>) {
+    let mut args = Vec::new();
+    let mut filter = None;
+    let mut rest = input;
+    while let Some(&(at, word)) = words(rest).first() {
+        let from = &rest[at..];
+        if let Some(text) = from.strip_prefix('/') {
+            let (text, used) = if let Some((text, used)) = quoted(text) {
+                (text, used + 1)
+            } else {
+                let end = words(from)
+                    .into_iter()
+                    .skip(1)
+                    // A lone `/` always takes the word after it.
+                    .skip(usize::from(word == "/"))
+                    .find(|(_, w)| ends_filter(w))
+                    .map_or(from.len(), |(i, _)| i);
+                (from[1..end].trim(), end)
+            };
+            filter = (!text.is_empty()).then(|| text.to_owned());
+            rest = &from[used..];
+        } else if let Some((text, used)) = quoted(from) {
+            args.push(text);
+            rest = &from[used..];
+        } else {
+            args.push(word);
+            rest = &from[word.len()..];
+        }
+    }
+    (args, filter)
+}
+
 /// Parse a command line (without the leading `:`). `None` for empty input.
 pub fn parse(input: &str) -> Option<Command> {
     let input = input.trim().trim_start_matches(':').trim();
-    if input.is_empty() {
-        return None;
-    }
     let (first, args) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
-    if let Some(verb) = ["create", "apply", "cp"].into_iter().find(|v| *v == first) {
-        return Some(Command::Workflow {
+    let verb = lookup(first).map(|c| c.verb);
+    // File paths: no `/filter` is split off.
+    let workflow = |verb| {
+        Some(Command::Workflow {
             verb,
             args: args.trim().to_owned(),
-        });
-    }
-    // The filter swallows the rest of the line, so cut it off first.
-    let (head, filter) = match input
-        .find(" /")
-        .or_else(|| input.starts_with('/').then_some(0))
-    {
-        Some(i) => {
-            let f = input[i..].trim().trim_start_matches('/').trim();
-            (input[..i].trim(), (!f.is_empty()).then(|| f.to_owned()))
-        }
-        None => (input, None),
+        })
     };
-    let mut toks = head.split_whitespace();
-    let first = toks.next()?;
-    let rest: Vec<&str> = toks.collect();
+    match verb {
+        Some(Verb::Create) => return workflow("create"),
+        Some(Verb::Apply) => return workflow("apply"),
+        Some(Verb::Cp) => return workflow("cp"),
+        _ => {}
+    }
+    if first.is_empty() || first.starts_with('/') {
+        return None;
+    }
+    let (rest, filter) = split_line(args);
     let ns_arg = NsArg::parse;
-    match first {
-        "diff" => return Some(parse_diff(&rest)),
-        "warnings" => return Some(Command::Warnings),
-        "readonly" | "ro" => {
+    let usage = |verb: Verb| {
+        let (name, args) = COMMANDS
+            .iter()
+            .find(|c| c.verb == verb)
+            .map_or(("", ""), |c| (c.name(), c.args));
+        Command::Invalid(format!("usage: :{name} {args}"))
+    };
+    match verb {
+        Some(Verb::Diff) => return Some(parse_diff(&rest)),
+        Some(Verb::Warnings) => return Some(Command::Warnings),
+        Some(Verb::ReadOnly) => {
             return Some(match rest.first().copied() {
                 None => Command::ReadOnly(ReadOnlyArg::Toggle),
                 Some("on") => Command::ReadOnly(ReadOnlyArg::On),
                 Some("off") => Command::ReadOnly(ReadOnlyArg::Off),
-                Some(_) => Command::Invalid("usage: :readonly [on|off]".to_owned()),
+                Some(_) => usage(Verb::ReadOnly),
             });
         }
-        "xray" => {
+        Some(Verb::Xray) => {
             return Some(match rest.first() {
                 Some(kind) => Command::Xray {
                     kind: (*kind).to_owned(),
                     namespace: rest.get(1).map(|s| ns_arg(s)),
                 },
-                None => Command::Invalid("usage: :xray <kind> [ns]".to_owned()),
+                None => usage(Verb::Xray),
             });
         }
-        "q" | "quit" | "q!" | "exit" => return Some(Command::Quit),
-        "help" | "?" => return Some(Command::Help),
-        "aliases" | "alias" | "a" => return Some(Command::Aliases),
-        "crd" | "crds" => return Some(Command::Crd),
-        "history" | "hist" => return Some(Command::History),
-        "pf" | "portforward" | "portforwards" => return Some(Command::PortForwards),
-        "pulses" | "pulse" | "pu" => {
-            return Some(Command::Pulses(rest.first().map(|s| ns_arg(s))));
-        }
-        "capacity" | "cap" => return Some(Command::Capacity),
-        k9rs_tui::log_view::PIPE_COMMAND => return Some(Command::Pipe),
-        "ctx" | "context" | "contexts" => {
+        Some(Verb::Quit) => return Some(Command::Quit),
+        Some(Verb::Help) => return Some(Command::Help),
+        Some(Verb::Aliases) => return Some(Command::Aliases),
+        Some(Verb::Crd) => return Some(Command::Crd),
+        Some(Verb::History) => return Some(Command::History),
+        Some(Verb::PortForwards) => return Some(Command::PortForwards),
+        Some(Verb::Pulses) => return Some(Command::Pulses(rest.first().map(|s| ns_arg(s)))),
+        Some(Verb::Capacity) => return Some(Command::Capacity),
+        Some(Verb::Pipe) => return Some(Command::Pipe),
+        Some(Verb::Ctx) => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }
-        "ns" | "namespace" if !rest.is_empty() || filter.is_none() => {
+        Some(Verb::Ns) if !rest.is_empty() || filter.is_none() => {
             return Some(Command::Ns(rest.first().map(|s| ns_arg(s))));
         }
         _ => {}
@@ -275,9 +587,13 @@ pub fn parse(input: &str) -> Option<Command> {
             "-l" => cmd.selector = it.next().map(str::to_owned),
             "-n" => cmd.namespace = it.next().map(ns_arg),
             "-A" | "--all-namespaces" => cmd.namespace = Some(NsArg::All),
+            "-f" => cmd.filter = it.next().map(|f| format!("-f {f}")).or(cmd.filter),
             t if t.starts_with('@') && t.len() > 1 => cmd.context = Some(t[1..].to_owned()),
-            t if cmd.namespace.is_none() => cmd.namespace = Some(ns_arg(t)),
-            _ => {}
+            // k9s: `app=web` is a selector; namespaces cannot contain `=`.
+            t if t.contains('=') => {
+                cmd.selector = Some(t.strip_prefix("-l").unwrap_or(t).to_owned());
+            }
+            t => cmd.namespace = Some(ns_arg(t)),
         }
     }
     Some(Command::Resource(cmd))
@@ -404,6 +720,116 @@ mod tests {
         assert_eq!(r.selector.as_deref(), Some("app=web,tier=fe"));
         assert_eq!(r.context.as_deref(), Some("prod"));
         assert_eq!(r.filter.as_deref(), Some("ngi nx"));
+    }
+
+    #[test]
+    fn arguments_come_in_any_order() {
+        let parts = ["kube-system", "/re x", "-l app=x", "@ctx"];
+        let mut orders = Vec::new();
+        for a in 0..4 {
+            for b in (0..4).filter(|b| *b != a) {
+                for c in (0..4).filter(|c| *c != a && *c != b) {
+                    let d = 6 - a - b - c;
+                    orders.push([a, b, c, d]);
+                }
+            }
+        }
+        assert_eq!(orders.len(), 24);
+        for order in orders {
+            // A namespace after the filter belongs to the filter: say `-n`.
+            let ns_after = order.iter().position(|i| *i == 1) < order.iter().position(|i| *i == 0);
+            let line: Vec<String> = order
+                .iter()
+                .map(|&i| match (i, ns_after) {
+                    (0, true) => format!("-n {}", parts[0]),
+                    _ => parts[i].to_owned(),
+                })
+                .collect();
+            let line = format!("pod {}", line.join(" "));
+            let r = res(&line);
+            assert_eq!(
+                r.namespace,
+                Some(NsArg::Named("kube-system".into())),
+                "{line}"
+            );
+            assert_eq!(r.filter.as_deref(), Some("re x"), "{line}");
+            assert_eq!(r.selector.as_deref(), Some("app=x"), "{line}");
+            assert_eq!(r.context.as_deref(), Some("ctx"), "{line}");
+        }
+    }
+
+    #[test]
+    fn filters_keep_their_own_syntax() {
+        let filter = |s: &str| res(s).filter.unwrap_or_default();
+        assert_eq!(filter("po /-f ngx dep @c"), "-f ngx dep");
+        assert_eq!(filter("po /-l app=web nginx -A"), "-l app=web nginx");
+        assert_eq!(filter("po / web ns"), "web ns");
+        assert_eq!(filter("po /'a @b -l' @c"), "a @b -l");
+        assert_eq!(res("po /'a @b' @c").context.as_deref(), Some("c"));
+        assert_eq!(filter("po /a /b"), "b");
+        assert_eq!(filter("po -f ngx"), "-f ngx");
+    }
+
+    #[test]
+    fn selectors_without_a_flag_and_quoted() {
+        assert_eq!(res("po app=web").selector.as_deref(), Some("app=web"));
+        assert_eq!(res("po -lapp=web").selector.as_deref(), Some("app=web"));
+        assert_eq!(res("po a!=b ns1").selector.as_deref(), Some("a!=b"));
+        let r = res("po -l 'env in (a, b)' ns1");
+        assert_eq!(r.selector.as_deref(), Some("env in (a, b)"));
+        assert_eq!(r.namespace, Some(NsArg::Named("ns1".into())));
+    }
+
+    #[test]
+    fn aliases_expand_with_arguments() {
+        let aliases: BTreeMap<String, String> = [
+            ("pp", "pods -l app=x"),
+            ("ppp", "pp kube-system"),
+            ("web", "pods /web"),
+            ("pods", "pods -l keep=me"),
+            ("dp", "apps/v1/deployments"),
+            ("a1", "a2"),
+            ("a2", "a1 ns"),
+            ("self", "self"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        let line = |s: &str| expand_aliases(s, &aliases).unwrap();
+        let r = res(&line(":ppp @c"));
+        assert_eq!(r.resource, "pods");
+        assert_eq!(r.namespace, Some(NsArg::Named("kube-system".into())));
+        // `pods` is itself an alias with arguments; typed ones come last.
+        assert_eq!(r.selector.as_deref(), Some("app=x"));
+        assert_eq!(r.context.as_deref(), Some("c"));
+        assert_eq!(res(&line("pp ns2 -l b=c")).selector.as_deref(), Some("b=c"));
+        let r = res(&line("web ns3"));
+        assert_eq!(
+            (r.filter.as_deref(), r.namespace),
+            (Some("web"), Some(NsArg::Named("ns3".into())))
+        );
+        assert_eq!(res(&line("web /api")).filter.as_deref(), Some("api"));
+        assert_eq!(line("dp"), "apps/v1/deployments");
+        assert_eq!(line("self x"), "self x");
+        assert_eq!(line("ctx pp"), "ctx pp");
+        assert!(
+            expand_aliases("a1", &aliases)
+                .unwrap_err()
+                .contains("circle")
+        );
+    }
+
+    #[test]
+    fn every_command_parses() {
+        for c in COMMANDS {
+            for name in c.names {
+                let parsed = parse(&format!("{name} x/y z"));
+                assert!(parsed.is_some(), "{name}");
+                if c.verb != Verb::Helm {
+                    assert!(!matches!(parsed, Some(Command::Resource(_))), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

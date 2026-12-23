@@ -81,4 +81,9 @@ pub trait Component {
     fn selection(&self) -> Option<Selection> {
         None
     }
+
+    /// The rows on screen as CSV, for views that are tables.
+    fn export_csv(&self) -> Option<String> {
+        None
+    }
 }

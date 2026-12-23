@@ -1,5 +1,7 @@
 //! Maps crossterm events to terminal-agnostic [`Action`]s.
 
+use std::time::{Duration, Instant};
+
 use crossterm::event::{
     Event, KeyCode as CtCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
@@ -52,6 +54,31 @@ pub enum MouseInput {
     ScrollDown,
 }
 
+/// Longest pause between the two clicks of a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
+
+/// Tells a double click from two clicks. Views ask it with the row clicked.
+#[derive(Debug, Default)]
+pub struct DoubleClick(Option<(usize, Instant)>);
+
+impl DoubleClick {
+    /// Note a click on `row`; `true` when it completes a double click.
+    pub fn click(&mut self, row: usize) -> bool {
+        self.click_at(row, Instant::now())
+    }
+
+    fn click_at(&mut self, row: usize, now: Instant) -> bool {
+        let double = self
+            .0
+            .take()
+            .is_some_and(|(r, t)| r == row && now.duration_since(t) <= DOUBLE_CLICK);
+        if !double {
+            self.0 = Some((row, now));
+        }
+        double
+    }
+}
+
 /// Convert a crossterm mouse event.
 pub fn map_mouse(ev: MouseEvent) -> Option<MouseInput> {
     match ev.kind {
@@ -93,6 +120,18 @@ pub fn map_event(ev: &Event) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_clicks_need_the_same_row_and_little_time() {
+        let t = Instant::now();
+        let mut d = DoubleClick::default();
+        assert!(!d.click_at(1, t));
+        assert!(d.click_at(1, t + DOUBLE_CLICK));
+        // A third click starts over.
+        assert!(!d.click_at(1, t + DOUBLE_CLICK));
+        assert!(!d.click_at(2, t + DOUBLE_CLICK));
+        assert!(!d.click_at(2, t + DOUBLE_CLICK * 3));
+    }
 
     #[test]
     fn ctrl_c_quits() {

@@ -76,8 +76,9 @@ Paths come from `k9rs_config::paths` only ([ADR-0011](adr/0011-state-and-per-con
 |---|---|
 | `<config>/config.yaml` | `k9s:` (imported settings) and `k9rs:` (k9rs-only keys) |
 | `<config>/clusters/<cluster>/<context>/{config,aliases,hotkeys,plugins}.yaml` | Per-context config and companion files, k9s format |
-| `<state>/screen-dumps/<cluster>/<context>/` | Saved logs (`screenDumpDir` moves it) |
+| `<state>/screen-dumps/<cluster>/<context>/` | Saved logs and tables saved with `ctrl-s` (`screenDumpDir` moves it) |
 | `<config>/{aliases,views,plugins,hotkeys,jumps}.yaml`, `skins/`, `plugins/` | k9s formats |
+| `<config>/keymap.yaml` | Key remapping (k9rs only) |
 | `<config>/import.lock` | What was imported from where |
 | `<state>/state.yaml` | Per context: namespace, view, favourites, saved port-forwards |
 
@@ -180,6 +181,8 @@ actions, which are queued rather than handled recursively.
 | Computed status functions (pod status, ready, …) | `k9rs_resources::funcs` |
 | Action table (what each kind can do, and the keys) | `k9rs_resources::actions::ACTIONS` |
 | Navigation key bindings | `k9rs_tui::keymap` (table overrides: `bin::actions::table_keymap`) |
+| Every built-in key, `keymap.yaml`, presets | `bin::keys` (a remapped key is translated to its default key in `Root`) |
+| `:` commands (parser, help, palette, completion) | `bin::command::COMMANDS` |
 | `:` command grammar | `k9rs::command` |
 | Filter engine | `k9rs_filter::FilterSpec` |
 | Latest-wins background jobs | `k9rs_tui::jobs` |

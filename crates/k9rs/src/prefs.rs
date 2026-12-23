@@ -23,6 +23,8 @@ pub struct Prefs {
     pub full_screen: bool,
     /// Colouring of CPU and memory percentages.
     pub levels: UsageLevels,
+    /// `screenDumpDir`, for saved tables.
+    pub screen_dump_dir: String,
 }
 
 impl Prefs {
@@ -46,6 +48,7 @@ impl Prefs {
                 cpu: levels(settings.thresholds.cpu),
                 memory: levels(settings.thresholds.memory),
             },
+            screen_dump_dir: settings.screen_dump_dir.clone(),
         }
     }
 }

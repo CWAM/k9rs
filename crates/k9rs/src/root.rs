@@ -19,12 +19,14 @@
 //! prepared ([`UiCmd::Busy`]) keys are dropped; Esc cancels the action.
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use k9rs_config::{Env, paths};
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
-use k9rs_tui::keymap::{Context, Preset, normalize};
+use k9rs_tui::keymap::normalize;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
     Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, PromptMode, Selection, Shell,
@@ -40,6 +42,7 @@ use crate::actions;
 use crate::clipboard::{Clipboard, Method};
 use crate::diff_view::Gutter;
 use crate::hotkeys::{self, Hotkeys};
+use crate::keys::{Keys, Press, Scope};
 use crate::logs::{SharedLogView, Window};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi;
@@ -54,6 +57,18 @@ enum Kind {
     Tree,
     /// Pulses and capacity: they bind their own keys.
     Panel,
+}
+
+impl Kind {
+    fn scope(self) -> Scope {
+        match self {
+            Self::Table => Scope::Table,
+            Self::Detail => Scope::Detail,
+            Self::Log => Scope::Logs,
+            Self::Tree => Scope::Xray,
+            Self::Panel => Scope::Panels,
+        }
+    }
 }
 
 /// Per-view bookkeeping parallel to the shell's view stack.
@@ -104,6 +119,12 @@ pub struct Root {
     ui_rx: UnboundedReceiver<UiCmd>,
     table_map: Arc<Keymap>,
     detail_map: Arc<Keymap>,
+    logs_map: Arc<Keymap>,
+    keys: Arc<Keys>,
+    /// The press being handled, for the keys the views pass back.
+    press: Option<Press>,
+    /// The environment `ctrl-s` finds the screen dump directory in.
+    screen_dumps: Option<Env>,
     theme: Theme,
     chrome: ChromeOptions,
     mouse: bool,
@@ -138,6 +159,7 @@ impl Root {
     ) -> Self {
         let table_map = Arc::new(actions::table_keymap());
         let detail_map = Arc::new(Keymap::detail());
+        let logs_map = detail_map.clone();
         let mut shell = Shell::new(table_map.clone(), theme.clone());
         shell.push(Box::new(
             DetailView::new("k9rs", "Connecting…\n\nq quits", detail_map.clone())
@@ -153,6 +175,10 @@ impl Root {
             ui_rx,
             table_map,
             detail_map,
+            logs_map,
+            keys: Arc::default(),
+            press: None,
+            screen_dumps: None,
             theme,
             chrome: ChromeOptions::default(),
             mouse,
@@ -178,7 +204,10 @@ impl Root {
     }
 
     fn set_prefs(&mut self, prefs: Prefs) {
-        self.shell.set_options(prefs.chrome);
+        // Unchanged settings keep what `ctrl-e` and `ctrl-g` toggled.
+        if prefs.chrome != self.chrome {
+            self.shell.set_options(prefs.chrome);
+        }
         self.shell.header.art.clone_from(&prefs.logo);
         self.chrome = prefs.chrome;
         self.prefs = prefs;
@@ -216,11 +245,29 @@ impl Root {
         self
     }
 
-    /// Use a `k9rs.keymap` preset. Call before the first view is pushed.
+    /// The key bindings. Call before the first view is pushed.
     #[must_use]
-    pub fn with_preset(mut self, preset: Preset) -> Self {
-        self.table_map = Arc::new(actions::table_keymap_for(preset));
-        self.detail_map = Arc::new(Keymap::preset_for(preset, Context::Detail));
+    pub fn with_keys(mut self, keys: Arc<Keys>) -> Self {
+        self.table_map = Arc::new(keys.table_keymap());
+        self.detail_map = Arc::new(keys.detail_keymap());
+        self.logs_map = Arc::new(keys.logs_keymap());
+        // The placeholder view and the shell's own hints use them too.
+        let mut shell =
+            Shell::new(self.table_map.clone(), self.theme.clone()).with_options(self.chrome);
+        shell.push(Box::new(
+            DetailView::new("k9rs", "Connecting…\n\nq quits", self.detail_map.clone())
+                .with_theme(self.theme.clone()),
+        ));
+        self.shell = shell;
+        self.keys = keys;
+        self.set_prefs(self.prefs.clone());
+        self
+    }
+
+    /// Where saved tables go (`screenDumpDir`, else the state directory).
+    #[must_use]
+    pub fn with_screen_dumps(mut self, env: Env) -> Self {
+        self.screen_dumps = Some(env);
         self
     }
 
@@ -266,8 +313,26 @@ impl Root {
     }
 
     fn sync_hints(&mut self) {
-        let hints = self.views.last().map(|v| v.hints.clone());
-        self.shell.set_extra_hints(hints.unwrap_or_default());
+        // What the user configured first: the footer drops from the end.
+        let mut hints: Vec<KeyHint> = self
+            .hotkeys
+            .iter()
+            .map(|h| {
+                let what = if h.description.is_empty() {
+                    &h.command
+                } else {
+                    &h.description
+                };
+                KeyHint::new(h.short_cut.to_lowercase(), what.clone())
+            })
+            .collect();
+        hints.extend(self.views.last().into_iter().flat_map(|v| v.hints.clone()));
+        self.shell.set_extra_hints(hints);
+        if let Some(v) = self.views.last() {
+            let (keys, scope) = (self.keys.clone(), v.kind.scope());
+            self.shell
+                .set_relabel(Arc::new(move |hint| keys.relabel(scope, hint)));
+        }
         self.sync_full_screen();
         if let Some(v) = self.views.last() {
             self.shell.prompt_mut().set_saved_filters(&v.saved);
@@ -355,9 +420,10 @@ impl Root {
                     self.push(meta, Box::new(v));
                 }
                 UiCmd::PushLog(log) => {
-                    log.lock().set_keymap(self.detail_map.clone());
+                    log.lock().set_keymap(self.logs_map.clone());
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
+                UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
                 UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
                 UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
                 UiCmd::SetDetailText(text) => self.replace_detail(text, None),
@@ -408,7 +474,10 @@ impl Root {
                     self.sync_hints();
                 }
                 UiCmd::ReadOnly(on) => self.read_only = on,
-                UiCmd::Hotkeys(hotkeys) => self.hotkeys = hotkeys,
+                UiCmd::Hotkeys(hotkeys) => {
+                    self.hotkeys = hotkeys;
+                    self.sync_hints();
+                }
                 UiCmd::Prefs(prefs) => self.set_prefs(prefs),
                 UiCmd::PrepareSort {
                     column,
@@ -533,20 +602,34 @@ impl Root {
         if self.views.last().map(|v| v.kind) != Some(Kind::Table) {
             return Vec::new();
         }
+        let press = self
+            .press
+            .clone()
+            .filter(|p| p.key == k)
+            .unwrap_or_else(|| Press::plain(k));
         let selection = self.shell.selection().unwrap_or_default();
-        let overridden = self
-            .views
-            .last()
-            .is_some_and(|v| v.overrides.contains(&normalize(k)));
+        let overridden = press.plugins
+            && self
+                .views
+                .last()
+                .is_some_and(|v| v.overrides.contains(&normalize(k)));
         let plain = !k.ctrl && !k.alt && !overridden;
         let intent = match k.code {
-            KeyCode::Char('y') if plain => Some(Intent::Yaml),
-            KeyCode::Char('d') if plain => Some(Intent::Describe),
-            KeyCode::Char('l') if plain => Some(Intent::Logs),
-            KeyCode::Char('p') if plain => Some(Intent::PreviousLogs),
-            KeyCode::Char('x') if plain => Some(Intent::Decode),
-            KeyCode::Char('E') if plain => Some(Intent::Events),
-            KeyCode::Char('c') if plain && !self.cordons() => return self.copy_name(&selection),
+            KeyCode::Char('y') if plain && press.allows("yaml") => Some(Intent::Yaml),
+            KeyCode::Char('d') if plain && press.allows("describe") => Some(Intent::Describe),
+            KeyCode::Char('l') if plain && press.allows("logs") => Some(Intent::Logs),
+            KeyCode::Char('p') if plain && press.allows("logs_previous") => {
+                Some(Intent::PreviousLogs)
+            }
+            KeyCode::Char('x') if plain && press.allows("decode") => Some(Intent::Decode),
+            KeyCode::Char('E') if plain && press.allows("table.events") => Some(Intent::Events),
+            KeyCode::Char('c')
+                if plain
+                    && press.allows("table.copy")
+                    && !(self.cordons() && press.allows("cordon")) =>
+            {
+                return self.copy_name(&selection);
+            }
             _ => None,
         };
         let msg = match (intent, &selection.key) {
@@ -558,7 +641,7 @@ impl Root {
                 }
             }
             (Some(_), None) => return Vec::new(),
-            (None, _) => CtlMsg::Key { key: k, selection },
+            (None, _) => CtlMsg::Key { press, selection },
         };
         let _ = self.ctl.send(msg);
         Vec::new()
@@ -640,7 +723,6 @@ impl Root {
             let _ = self.ctl.send(CtlMsg::CancelAction);
             return vec![Action::Render];
         }
-        let plain = !k.ctrl && !k.alt;
         let prompt = self.shell.prompt().mode();
         if prompt.is_none()
             && !(k.ctrl && k.code == KeyCode::Char('c'))
@@ -657,81 +739,209 @@ impl Root {
                 .handle_action(&Action::Key(Key::new(KeyCode::Enter)));
             return self.process(out);
         }
-        if prompt.is_none() {
-            // ctrl-k is *kill* on pod tables, so the palette is on ctrl-p.
-            if k.ctrl && k.code == KeyCode::Char('p') {
-                self.snapshot();
-                let mut hints = self.views.last().map_or_else(Vec::new, |v| v.hints.clone());
-                if self.views.last().is_some_and(|v| v.kind == Kind::Table) {
-                    hints.extend(palette_keys(self.top_gvr()));
-                }
-                let _ = self.ctl.send(CtlMsg::Palette { hints });
-                return Vec::new();
-            }
-            // Same keys as k9s.
-            if plain && matches!(k.code, KeyCode::Char('[' | ']') | KeyCode::Esc) {
-                self.snapshot();
-                if k.code != KeyCode::Esc {
-                    let back = k.code == KeyCode::Char('[');
-                    let _ = self
-                        .ctl
-                        .send(if back { CtlMsg::Back } else { CtlMsg::Forward });
-                    return Vec::new();
-                }
-            }
-        }
-        if prompt.is_some() || !plain {
+        if prompt.is_some() {
             let out = self.shell.handle_action(&Action::Key(k));
             return self.process(out);
         }
+        let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
+            let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
+            (v.kind.scope(), resource)
+        });
+        let press = self.keys.press(scope, resource, k);
+        self.press = Some(press.clone());
+        let out = self.pressed(&press);
+        self.press = None;
+        out
+    }
+
+    /// A key outside prompts and dialogs, already translated to the default
+    /// key of the action it stands for.
+    fn pressed(&mut self, press: &Press) -> Vec<Action> {
+        let k = press.key;
         let top = self.views.last().map_or(Kind::Table, |v| v.kind);
-        match (top, k.code) {
-            (_, KeyCode::Char('q')) => {
-                if self.shell.depth() <= 1 {
-                    vec![Action::Quit]
-                } else {
-                    self.snapshot();
-                    let out = self
-                        .shell
-                        .handle_action(&Action::Key(Key::new(KeyCode::Esc)));
-                    self.process(out)
-                }
+        if !press.builtin {
+            // Every built-in moved away: a plugin may have it (tables only).
+            return self.unhandled_key(k);
+        }
+        let is = |spec: &str, id: &str| {
+            press.allows(id) && actions::single_key(spec) == Some(normalize(k))
+        };
+        // ctrl-k is *kill* on pod tables, so the palette is on ctrl-p.
+        if is("ctrl-p", "palette") {
+            self.open_palette();
+            return Vec::new();
+        }
+        if is("?", "help") {
+            return self.toggle_view("help");
+        }
+        if is("ctrl-a", "aliases") {
+            return self.toggle_view("aliases");
+        }
+        if is("-", "history.last") {
+            self.snapshot();
+            let _ = self.ctl.send(CtlMsg::LastView);
+            return Vec::new();
+        }
+        if is("ctrl-e", "header.toggle") {
+            self.shell.toggle_header();
+            return vec![Action::Render];
+        }
+        if is("ctrl-g", "crumbs.toggle") {
+            self.shell.toggle_crumbs();
+            return vec![Action::Render];
+        }
+        if top == Kind::Table && is("ctrl-s", "table.save") {
+            return self.save_table();
+        }
+        // Same keys as k9s.
+        if is("[", "history.back") || is("]", "history.forward") {
+            self.snapshot();
+            let back = k.code == KeyCode::Char('[');
+            let _ = self
+                .ctl
+                .send(if back { CtlMsg::Back } else { CtlMsg::Forward });
+            return Vec::new();
+        }
+        if is("esc", "view.back") {
+            self.snapshot();
+        }
+        if is("q", "view.quit") {
+            return if self.shell.depth() <= 1 {
+                vec![Action::Quit]
+            } else {
+                self.close_view()
+            };
+        }
+        let msg = match (top, k.code) {
+            _ if k.ctrl || k.alt => None,
+            (Kind::Detail, KeyCode::Char('D')) if press.allows("detail.diff") => {
+                Some(CtlMsg::ToggleDiff)
             }
-            (Kind::Detail, KeyCode::Char('D')) => {
-                let _ = self.ctl.send(CtlMsg::ToggleDiff);
-                Vec::new()
+            (Kind::Detail, KeyCode::Char('a')) if press.allows("detail.values") => {
+                Some(CtlMsg::ToggleValues)
             }
-            (Kind::Detail, KeyCode::Char('a')) => {
-                let _ = self.ctl.send(CtlMsg::ToggleValues);
-                Vec::new()
+            (Kind::Detail, KeyCode::Char('m')) if press.allows("detail.managed") => {
+                Some(CtlMsg::ToggleManaged)
             }
-            (Kind::Detail, KeyCode::Char('m')) => {
-                let _ = self.ctl.send(CtlMsg::ToggleManaged);
-                Vec::new()
+            (Kind::Detail, KeyCode::Char('x')) if press.allows("detail.decode") => {
+                Some(CtlMsg::ToggleDecode)
             }
-            (Kind::Detail, KeyCode::Char('x')) => {
-                let _ = self.ctl.send(CtlMsg::ToggleDecode);
-                Vec::new()
-            }
-            (Kind::Detail, KeyCode::Char('c')) => {
+            (Kind::Detail, KeyCode::Char('c')) if press.allows("detail.copy") => {
                 let text = self.views.last().and_then(|v| v.text.clone());
-                match text {
-                    Some(t) => self.copy("view", &t),
-                    None => Vec::new(),
-                }
+                return text.map_or_else(Vec::new, |t| self.copy("view", &t));
             }
-            (Kind::Log, KeyCode::Char(c)) if Window::from_key(c).is_some() => {
-                if let Some(w) = Window::from_key(c) {
+            (Kind::Log, KeyCode::Char(c)) => match Window::from_key(c) {
+                Some(w) => {
                     let _ = self.ctl.send(CtlMsg::LogWindow(w));
+                    return vec![Action::Render];
                 }
-                vec![Action::Render]
+                None => None,
+            },
+            _ => None,
+        };
+        if let Some(msg) = msg {
+            let _ = self.ctl.send(msg);
+            return Vec::new();
+        }
+        let out = self.shell.handle_action(&Action::Key(k));
+        self.process(out)
+    }
+
+    /// Close the top view, as Esc on an unfiltered one does.
+    fn close_view(&mut self) -> Vec<Action> {
+        self.snapshot();
+        let out = self
+            .shell
+            .handle_action(&Action::Key(Key::new(KeyCode::Esc)));
+        self.process(out)
+    }
+
+    /// `?` and `ctrl-a`: open the view, or close it when it is on top (k9s).
+    fn toggle_view(&mut self, name: &str) -> Vec<Action> {
+        if self.top_gvr().is_some_and(|g| g.resource == name) {
+            // The first Esc only clears a filter.
+            let filtered = self.shell.selection().is_some_and(|s| !s.filter.is_empty());
+            let mut out = self.close_view();
+            if filtered {
+                out.extend(self.close_view());
             }
-            _ => {
-                let out = self.shell.handle_action(&Action::Key(k));
-                self.process(out)
-            }
+            return out;
+        }
+        self.snapshot();
+        let _ = self.ctl.send(CtlMsg::Command(name.to_owned()));
+        Vec::new()
+    }
+
+    fn open_palette(&mut self) {
+        self.snapshot();
+        let top = self.views.last();
+        let kind = top.map_or(Kind::Table, |v| v.kind);
+        let mut hints = top.map_or_else(Vec::new, |v| v.hints.clone());
+        if kind == Kind::Table {
+            hints.extend(palette_keys(self.top_gvr()).into_iter().filter_map(|h| {
+                let key = self.keys.relabel(Scope::Table, &h.key)?;
+                Some(KeyHint::new(key, h.desc))
+            }));
+        }
+        let _ = self.ctl.send(CtlMsg::Palette { hints });
+    }
+
+    /// `ctrl-s`: the table as CSV, named like k9s' screen dumps.
+    fn save_table(&mut self) -> Vec<Action> {
+        let (Some(env), Some(csv)) = (&self.screen_dumps, self.shell.export_csv()) else {
+            return vec![Action::Error("nowhere to save the table".into())];
+        };
+        let header = &self.shell.header.info;
+        let dir = paths::screen_dump_dir(
+            env,
+            &self.prefs.screen_dump_dir,
+            Some((&header.cluster, &header.context)),
+        );
+        let resource = self.top_gvr().map_or("table", |g| g.resource.as_str());
+        // Cluster-scoped rows carry no namespace, and neither does the name.
+        let cluster_wide = self
+            .shell
+            .selection()
+            .and_then(|s| s.key)
+            .is_some_and(|k| k.namespace.is_none());
+        let namespace = if cluster_wide {
+            None
+        } else {
+            Some(header.namespace.as_str())
+        };
+        match write_dump(&dir, resource, namespace, &csv) {
+            Ok(path) => vec![Action::Status(format!("saved {}", path.display()))],
+            Err(e) => vec![Action::Error(format!("cannot save the table: {e}"))],
         }
     }
+}
+
+/// Write `<resource>[-<namespace>]-<nanos>.csv` in `dir`, readable by the
+/// user only.
+fn write_dump(
+    dir: &Path,
+    resource: &str,
+    namespace: Option<&str>,
+    csv: &str,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let stem = match namespace {
+        Some(ns) => format!("{resource}-{ns}-{nanos}"),
+        None => format!("{resource}-{nanos}"),
+    };
+    let path = dir.join(format!(
+        "{}.csv",
+        paths::sanitize_name(&stem).to_lowercase()
+    ));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&path)?, csv.as_bytes())?;
+    Ok(path)
 }
 
 impl Component for Root {
@@ -753,7 +963,9 @@ impl Component for Root {
                     MouseAction::ScrollUp => MouseInput::ScrollUp,
                     MouseAction::ScrollDown => MouseInput::ScrollDown,
                 };
-                self.handle_mouse(&ev)
+                // A double click selects, like Enter.
+                let out = self.handle_mouse(&ev);
+                self.process(out)
             }
             other => {
                 let out = self.shell.handle_action(other);
@@ -1110,5 +1322,48 @@ mod tests {
             colours.len() > 1,
             "key and value share a colour: {colours:?}"
         );
+    }
+
+    #[test]
+    fn a_double_click_opens_the_row() {
+        let (ctl_tx, mut rx) = unbounded_channel();
+        let (ui_tx, ui_rx) = unbounded_channel();
+        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), true);
+        let gvr = Gvr::new("k9rs.view", "1", "pods");
+        ui_tx.send(UiCmd::ResetAll).unwrap();
+        ui_tx
+            .send(UiCmd::PushTable {
+                gvr: gvr.clone(),
+                title: "pods".into(),
+            })
+            .unwrap();
+        root.handle_action(&Action::Render);
+        root.handle_action(&Action::SetColumns(
+            gvr.clone(),
+            vec![ColumnSpec::text("NAME")],
+        ));
+        let row = Row {
+            key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
+            cells: vec![CellValue::Text("web".into())],
+            health: Health::Ok,
+            labels: std::collections::BTreeMap::default(),
+        };
+        root.handle_action(&Action::TableDelta(gvr, Delta::reset(vec![row])));
+        let text = k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));
+        let line = text.lines().position(|l| l.contains("web")).expect("row");
+        let click = Action::Mouse(MouseAction::Click {
+            col: 4,
+            row: u16::try_from(line).unwrap(),
+        });
+        root.handle_action(&click);
+        assert!(ctl_msgs(&mut rx).is_empty(), "one click only selects");
+        root.handle_action(&click);
+        assert!(ctl_msgs(&mut rx).iter().any(|m| matches!(
+            m,
+            CtlMsg::Select {
+                intent: Intent::Drill,
+                ..
+            }
+        )));
     }
 }

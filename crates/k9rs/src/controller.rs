@@ -31,6 +31,7 @@ use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
 use crate::hotkeys::Hotkeys;
+use crate::keys::Press;
 use crate::kubeconfig_watch::KubeconfigWatcher;
 use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
@@ -43,6 +44,7 @@ use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::ThemeSource;
 use crate::user_config;
+use k9rs_tui::Selection;
 
 mod configured;
 mod extras;
@@ -115,6 +117,8 @@ pub struct ControllerConfig {
     pub sync_kubectl_context: bool,
     /// `views.yaml` sort columns.
     pub sorts: BTreeMap<Gvr, user_config::Sort>,
+    /// What is wrong with the key bindings; they are read once, at startup.
+    pub key_problems: Vec<Problem>,
     /// Problems of the companion files, part of `:warnings` with [`Self::problems`].
     pub user_problems: Vec<Problem>,
     /// Read the companion files again on each connect, with the context's own.
@@ -155,6 +159,7 @@ impl ControllerConfig {
             views: BTreeMap::new(),
             default_filters: BTreeMap::new(),
             hotkeys: Arc::default(),
+            key_problems: Vec::new(),
             jumps: BTreeMap::new(),
             sync_kubectl_context: false,
             sorts: BTreeMap::new(),
@@ -488,25 +493,8 @@ impl AppController {
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
             CtlMsg::ToggleValues => self.toggle_values(),
-            CtlMsg::Key { key, selection } => {
-                if self.extra_key(key, &selection).await {
-                    return;
-                }
-                if let (Some(live), Some(Special::Forwards)) =
-                    (&self.live, self.views.last().map(|v| v.special))
-                {
-                    let forwards = live.forwards.forwards();
-                    let (io, _) = self.svc.flow();
-                    tokio::spawn(async move {
-                        pf::view_key(forwards, &io, key, &selection).await;
-                    });
-                } else if let Some(ctx) = self.view_ctx() {
-                    match self.namespace_key(&ctx, key) {
-                        Some(ns) => self.set_namespace(ns).await,
-                        None => self.svc.on_key(ctx, key, selection),
-                    }
-                }
-            }
+            CtlMsg::Key { press, selection } => self.key(press, selection).await,
+            CtlMsg::LastView => self.history_last().await,
             CtlMsg::Dialog { token, value } => {
                 if let Some(p) = self.palette.take_if(|p| p.token == token) {
                     self.palette_answer(p, value).await;
@@ -546,6 +534,36 @@ impl AppController {
                 }
             }
             CtlMsg::LogWindow(w) => self.restart_logs(w),
+        }
+    }
+
+    /// A key the views did not bind. A press with no built-in action left on
+    /// it only reaches plugins.
+    async fn key(&mut self, press: Press, selection: Selection) {
+        let key = press.key;
+        if press.builtin && self.extra_key(&press, &selection).await {
+            return;
+        }
+        if let (Some(live), Some(Special::Forwards)) =
+            (&self.live, self.views.last().map(|v| v.special))
+        {
+            if press.allows("delete") {
+                let forwards = live.forwards.forwards();
+                let (io, _) = self.svc.flow();
+                tokio::spawn(async move {
+                    pf::view_key(forwards, &io, key, &selection).await;
+                });
+            }
+        } else if let Some(ctx) = self.view_ctx() {
+            let namespace = if press.builtin {
+                self.namespace_key(&ctx, key)
+            } else {
+                None
+            };
+            match namespace {
+                Some(ns) => self.set_namespace(ns).await,
+                None => self.svc.on_key(ctx, press, selection),
+            }
         }
     }
 
@@ -806,11 +824,10 @@ impl AppController {
             })
             .chain(self.cfg.aliases.keys().cloned())
             .chain(
-                [
-                    "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "history", "pulses", "capacity", "warnings", "readonly",
-                ]
-                .map(str::to_owned),
+                command::COMMANDS
+                    .iter()
+                    .filter(|c| c.everywhere)
+                    .map(|c| c.name().to_owned()),
             )
             .chain(self.view_names())
             .collect();
@@ -822,7 +839,11 @@ impl AppController {
     // -------------------------------------------------------------- commands
 
     async fn command(&mut self, line: &str) {
-        let Some(cmd) = command::parse(line) else {
+        let expanded = match command::expand_aliases(line, &self.cfg.aliases) {
+            Ok(expanded) => expanded,
+            Err(e) => return self.err(e),
+        };
+        let Some(cmd) = command::parse(&expanded) else {
             return;
         };
         // Views without their own history target are reopened by their command.
@@ -919,12 +940,12 @@ impl AppController {
 
     fn resolve(&self, input: &str) -> Option<Gvr> {
         let live = self.live.as_ref()?;
-        if let Some(target) = self.cfg.aliases.get(input)
-            && let Some(g) = live.discovery.resolve(target)
-        {
-            return Some(g);
-        }
-        live.discovery.resolve(input)
+        let expanded = command::expand_aliases(input, &self.cfg.aliases).ok()?;
+        expanded
+            .split_whitespace()
+            .next()
+            .and_then(|target| live.discovery.resolve(target))
+            .or_else(|| live.discovery.resolve(input))
     }
 
     async fn open_alias(
@@ -1282,66 +1303,84 @@ impl AppController {
     }
 
     fn push_help(&mut self) {
+        let keys = self.svc.keys();
         let rows = [
             (
-                ":pods [ns] [-l sel] [/filter] [@ctx]",
-                "open a resource list",
-            ),
-            (":ctx [name]", "list or switch contexts"),
-            (
-                ":ns [name|a,b|all]",
-                "list or switch namespaces (mark several with space, then Enter)",
+                ":pods [ns] [-l sel] [@ctx] [/filter]",
+                "open a resource list (any order; aliases may have arguments)",
             ),
             (":pods,svc / :workloads", "several kinds in one table"),
-            ("[ / ] / :history", "back / forward / visited views"),
-            ("ctrl-p", "command palette"),
-            ("shift-h", "hide or show completed pods"),
+            (
+                "{history.back} / {history.forward} / :history",
+                "back / forward / visited views",
+            ),
+            ("{history.last}", "the previous view (again to come back)"),
+            ("{palette}", "command palette"),
+            ("{help} / {aliases}", "this help / aliases (again to close)"),
+            (
+                "{header.toggle} / {crumbs.toggle}",
+                "hide or show the header / breadcrumbs",
+            ),
+            ("{table.save}", "save the table as CSV"),
+            ("{table.faults}", "show only unhealthy rows"),
+            ("{table.hide_completed}", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
-            (":aliases / :crd / :q", "aliases, CRDs, quit"),
-            ("shift-e", "events of the selected object"),
-            (":readonly [on|off]", "switch read-only mode"),
-            (":warnings", "problems in the config files"),
-            ("s / a", "shell (node shell on nodes) / attach"),
-            ("shift-f", "port-forward"),
-            (":pf", "list port-forwards (ctrl-d stops one)"),
-            ("shift-d (pods)", "add a debug container and attach"),
-            ("t (pods)", "copy files to or from a container"),
+            ("{table.events}", "events of the selected object"),
+            ("{shell} / {attach}", "shell (node shell on nodes) / attach"),
+            ("{port_forward}", "port-forward"),
+            ("{delete} (:pf)", "stop a port-forward"),
+            ("{table.xray}", "relationship tree of the selected object"),
             (
-                ":cp [ns/]pod[:c]:/path local",
-                "copy files (or the reverse)",
+                "enter (:helm)",
+                "release history; {helm.values}/{helm.manifest}/{helm.notes}: values, manifest, notes",
+            ),
+            ("{debug} (pods)", "add a debug container and attach"),
+            ("{transfer} (pods)", "copy files to or from a container"),
+            ("{create}", "create from a template in $EDITOR"),
+            ("{table.enter}", "drill down"),
+            ("{detail:detail.diff} (YAML)", "diff against last-applied"),
+            ("{yaml} / {describe}", "YAML / describe the selected row"),
+            (
+                "{namespace.all} / {namespace.favorite_1}-{namespace.favorite_9}",
+                "all namespaces / favourite namespace",
             ),
             (
-                "ctrl-n / :create [kind]",
-                "create from a template in $EDITOR",
-            ),
-            (":apply <file>", "server-side apply a manifest"),
-            ("Enter", "drill down"),
-            (":helm [ns]", "helm releases (Enter: history; v/m/n)"),
-            (":xray <kind> [ns] / shift-x", "relationship tree"),
-            (":diff kind/name ns|@ctx …", "compare two objects"),
-            ("shift-d (YAML)", "diff against last-applied"),
-            ("y / d", "YAML / describe the selected row"),
-            ("0 / 1-9", "all namespaces / favourite namespace"),
-            (
-                "l / p",
+                "{logs} / {logs_previous}",
                 "logs / previous logs (pods, containers, workloads)",
             ),
-            ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
-            ("J / L / P (logs)", "JSON pretty, level filter, sources"),
-            ("| (logs)", "pipe the shown lines into a command"),
-            (":pulses / :pu [ns]", "live cluster health tiles"),
-            (":capacity / :cap", "requests, limits and usage per node"),
-            ("x", "decode a secret (again to toggle back)"),
             (
-                "c",
+                "{logs:logs.tail}-{logs:logs.since_1h} (logs)",
+                "tail, head, last 1m, 5m, 15m, 30m, 1h",
+            ),
+            (
+                "{logs:logs.json} / {logs:logs.level} / {logs:logs.sources} (logs)",
+                "JSON pretty, level filter, sources",
+            ),
+            (
+                "{logs:logs.pipe} (logs)",
+                "pipe the shown lines into a command",
+            ),
+            ("{decode}", "decode a secret (again to toggle back)"),
+            (
+                "{table.copy}",
                 "copy the name or view text (on nodes: cordon, unless read-only)",
             ),
-            ("ctrl-d / e / …", "actions: see the footer"),
-            ("/", "filter (regex, !inverse, -l selector)"),
-            ("Esc / q", "back / quit at the top"),
+            ("{delete} / {edit} / …", "actions: see the footer"),
+            ("{prompt.filter}", "filter (regex, !inverse, -l selector)"),
+            ("{view.back} / {view.quit}", "back / quit at the top"),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_owned(), vec![k.to_owned(), v.to_owned()]))
+        .map(|(k, v)| {
+            let (k, v) = (keys.expand(k), keys.expand(v));
+            // Unbound actions would otherwise share a row name.
+            (format!("{k} {v}"), vec![k, v])
+        })
+        .chain(command::COMMANDS.iter().filter(|c| c.everywhere).map(|c| {
+            let names = c.names.iter().map(|n| format!(":{n}")).take(2);
+            let usage = format!("{} {}", names.collect::<Vec<_>>().join(" / "), c.args);
+            let usage = usage.trim_end().to_owned();
+            (usage.clone(), vec![usage, c.help.to_owned()])
+        }))
         .chain(self.cfg.hotkeys.iter().map(|h| {
             let what = if h.description.is_empty() {
                 format!(":{}", h.command)

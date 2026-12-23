@@ -33,6 +33,8 @@ use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
 use k9rs_resources::Descriptor;
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
 use k9rs_tui::keymap::{Preset, ids, normalize};
+
+use crate::keys::{Keys, Press};
 use k9rs_tui::{
     ConfirmDialog, Dialog, DialogValue, FieldKind, FieldSpec, InputDialog, KeyHint, KeySpec,
     Keymap, Selection, TypeNameDialog,
@@ -65,22 +67,6 @@ pub fn table_keymap_for(preset: Preset) -> Keymap {
         }
     }
     Keymap::preset(preset).with_overrides(&over).0
-}
-
-/// Keys that plugins must not silently shadow: the table keymap plus the
-/// default keys of every action.
-pub fn builtin_keys() -> Vec<String> {
-    let mut keys = table_keymap().bound_keys();
-    keys.extend(Keymap::detail().bound_keys());
-    for a in ACTIONS {
-        keys.extend(a.default_keys.iter().map(|k| (*k).to_owned()));
-    }
-    // Keys the root and controller handle themselves: copy and the namespaces.
-    keys.extend(std::iter::once('c').chain('0'..='9').map(String::from));
-    keys.push("shift-e".to_owned()); // the events tab
-    keys.sort();
-    keys.dedup();
-    keys
 }
 
 pub(crate) fn single_key(spec: &str) -> Option<Key> {
@@ -148,6 +134,8 @@ pub struct Runtime {
     pub editor: String,
     /// Loaded plugins.
     pub plugins: Arc<PluginSet>,
+    /// The key bindings, for footer hints and help.
+    pub keys: Arc<Keys>,
     /// Plugins that already got their one-time warning.
     pub warned: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -159,6 +147,7 @@ impl Default for Runtime {
             runner: Arc::new(SystemRunner),
             editor: crate::editor::resolve_editor(|k| std::env::var(k).ok()),
             plugins: Arc::new(PluginSet::default()),
+            keys: Arc::default(),
             warned: Arc::default(),
         }
     }
@@ -566,6 +555,14 @@ fn bindings(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> V
     out
 }
 
+/// May this press run `bound`?
+fn reaches(press: &Press, bound: &Bound) -> bool {
+    match bound {
+        Bound::Action(def, _) => press.allows(def.id),
+        Bound::Plugin(_) => press.plugins,
+    }
+}
+
 fn lookup(binds: &[(Key, Bound)], key: Key) -> Option<&Bound> {
     let key = normalize(key);
     binds.iter().find(|(k, _)| *k == key).map(|(_, b)| b)
@@ -617,14 +614,14 @@ impl ActionService {
     }
 
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
-    pub fn on_key(&self, ctx: ViewCtx, key: Key, sel: Selection) {
+    pub fn on_key(&self, ctx: ViewCtx, press: Press, sel: Selection) {
         let (io, rt) = (self.io.for_flow(), self.rt.clone());
-        if sel.key.is_some() && ctx.descriptor.is_some() && could_be_bound(&rt, key) {
+        if sel.key.is_some() && ctx.descriptor.is_some() && could_be_bound(&rt, press.key) {
             // Sent from here, before any waiting, so no later key slips through.
             io.hold_keys();
         }
         tokio::spawn(async move {
-            dispatch(&ctx, &rt, &io, key, &sel).await;
+            dispatch(&ctx, &rt, &io, &press, &sel).await;
             io.idle();
         });
     }
@@ -651,6 +648,11 @@ impl ActionService {
         (self.io.for_flow(), self.rt.clone())
     }
 
+    /// The key bindings.
+    pub fn keys(&self) -> Arc<Keys> {
+        self.rt.keys.clone()
+    }
+
     /// Forget flows of the previous cluster session (context switch).
     pub fn reset(&self) {
         self.io.reset();
@@ -665,7 +667,7 @@ impl ActionService {
                 let acts = ctx.actions(&desc, ctx.scope_ctx_ns(), ctx.read_only).await;
                 hints = hints_for(&ctx, &rt, &acts);
             }
-            hints.extend(crate::shell::extra_hints(&ctx));
+            hints.extend(crate::shell::extra_hints(&ctx, &rt.keys));
             if hints.is_empty() {
                 return;
             }
@@ -716,15 +718,16 @@ fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> 
         acts.iter()
             .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
             .filter_map(|(a, _)| {
-                let key = a.default_keys.first()?;
+                let key = rt.keys.first(crate::keys::Scope::Table, a.id)?;
                 Some(KeyHint::new(key, a.label.to_lowercase()))
             }),
     );
     hints
 }
 
-async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selection) {
-    if crate::shell::on_key(ctx, rt, io, key, sel).await {
+async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Selection) {
+    let key = press.key;
+    if press.allows("shell") && crate::shell::on_key(ctx, rt, io, key, sel).await {
         return;
     }
     let Some(desc) = &ctx.descriptor else {
@@ -739,7 +742,8 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
             None => ctx.scope_ns.as_deref(),
         });
     let acts = ctx.actions(desc, ns, ctx.read_only).await;
-    let binds = bindings(ctx, rt, &acts);
+    let mut binds = bindings(ctx, rt, &acts);
+    binds.retain(|(_, b)| reaches(press, b));
     match lookup(&binds, key) {
         // Needs no row: an empty table is where one creates.
         Some(Bound::Action(def, ActionState::Enabled)) if def.id == "create" => {
@@ -763,7 +767,8 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
         None if ctx.read_only => {
             // Was it a mutating action? Ask the table again without read-only.
             let all = ctx.actions(desc, ns, false).await;
-            let binds = bindings(ctx, rt, &all);
+            let mut binds = bindings(ctx, rt, &all);
+            binds.retain(|(_, b)| reaches(press, b));
             if let Some(Bound::Action(def, _)) = lookup(&binds, key)
                 && def.mutating
             {

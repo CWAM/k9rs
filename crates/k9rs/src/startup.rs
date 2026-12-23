@@ -7,7 +7,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use k9rs_config::import::{self, ImportPlan};
 use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
-use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
+use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
 use k9rs_kube::Kubeconfigs;
 use k9rs_tui::keymap::Preset;
 use k9rs_tui::{App, ColorMode, terminal};
@@ -20,6 +20,7 @@ use crate::command::NsArg;
 use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ConfigSource, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
+use crate::keys::Keys;
 use crate::msg::CtlMsg;
 use crate::prefs::Prefs;
 use crate::root::Root;
@@ -154,24 +155,42 @@ pub async fn run(cli: Cli) -> Result<()> {
         refresh_rate: cli.refresh,
         headless: cli.headless.then_some(true),
         logoless: cli.logoless.then_some(true),
-        default_view: cli.command.clone(),
-        kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
         crumbsless: cli.crumbsless.then_some(true),
         skin: cli.skin.clone(),
-        fps: cli.fps,
         keymap: cli.keymap.clone(),
+        fps: cli.fps,
+        default_view: cli.command.clone(),
+        kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
     };
     config.apply_cli(&overrides);
 
     let config_dir = paths::config_dir_in(&env);
+    let mut key_problems = Vec::new();
     let preset = match config.k9rs.keymap.as_str() {
         "vim" => Preset::Vim,
+        "emacs" => Preset::Emacs,
         "" | "default" | "k9s" => Preset::K9s,
         other => {
-            tracing::warn!("unknown k9rs.keymap {other:?}; using the k9s keys");
+            key_problems.push(Problem::new(
+                "config.yaml",
+                format!("unknown k9rs.keymap {other:?} (k9s, vim or emacs); using the k9s keys"),
+            ));
             Preset::K9s
         }
     };
+    // Key bindings are fixed for the run. `user_config::load` reports what is
+    // wrong with the file itself.
+    let keymap = config_dir
+        .as_deref()
+        .map(|d| UserFiles::load(d).value.keymap)
+        .unwrap_or_default();
+    let (keys, unusable) = Keys::load(preset, &keymap);
+    for p in unusable {
+        tracing::warn!("keymap: {p}");
+        key_problems.push(Problem::new("keymap.yaml", p));
+    }
+    let keys = std::sync::Arc::new(keys);
+
     let kubeconfigs = if config.k9rs.kubeconfigs.is_empty() {
         Kubeconfigs::from_env()
     } else {
@@ -206,6 +225,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let themes = ThemeSource {
         config_dir: config_dir.clone(),
         config_skin: config.ui.skin.clone(),
+        forced: cli.skin.is_some(),
         mode: ColorMode::detect(),
         invert: config.ui.invert,
     };
@@ -216,6 +236,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         ..ExecSettings::default()
     });
     problems.extend(ccfg.apply_config(&config, loaded.path.as_deref()));
+    problems.extend(key_problems.iter().cloned());
+    ccfg.key_problems = key_problems;
     ccfg.source = Some(ConfigSource {
         env: env.clone(),
         cli: overrides,
@@ -233,6 +255,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let user = user_config::load(
         config_dir.as_deref(),
         cluster.as_deref().map(|c| (c, context.as_str())),
+        &keys,
     );
     let announcements = user.announcements.clone();
     let hotkeys = user.hotkeys.clone();
@@ -269,7 +292,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         .with_prefs(Prefs::new(&config.k9s, ""))
         .with_terminal_title(title)
         .with_read_only(config.read_only)
-        .with_preset(preset)
+        .with_keys(keys.clone())
+        .with_screen_dumps(env.clone())
         .with_hotkeys(hotkeys)
         .with_clipboard(Box::new(SystemClipboard::from_env(Box::new(
             std::io::stdout(),
@@ -290,6 +314,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             stdout,
         )),
         plugins: plugin_set,
+        keys,
         ..Runtime::default()
     });
     for text in announcements {

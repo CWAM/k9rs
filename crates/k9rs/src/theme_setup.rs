@@ -33,6 +33,8 @@ pub struct ThemeSource {
     pub config_dir: Option<PathBuf>,
     /// `ui.skin`.
     pub config_skin: String,
+    /// `config_skin` came from `--skin`: per-context skins do not replace it.
+    pub forced: bool,
     /// The terminal's colour depth.
     pub mode: ColorMode,
     /// `ui.invert`.
@@ -43,7 +45,9 @@ impl ThemeSource {
     /// The theme of `context` on `cluster`.
     pub fn for_context(&self, cluster: &str, context: &str) -> ThemeChoice {
         let dir = self.config_dir.as_deref();
-        let skin = dir.and_then(|d| context_skin(d, cluster, context));
+        let skin = dir
+            .filter(|_| !self.forced)
+            .and_then(|d| context_skin(d, cluster, context));
         let mut choice = load_theme(
             dir,
             &self.config_skin,
@@ -195,6 +199,7 @@ mod tests {
         let source = ThemeSource {
             config_dir: k9rs_config::paths::config_dir_in(&env),
             config_skin: String::new(),
+            forced: false,
             mode: ColorMode::TrueColor,
             invert: false,
         };

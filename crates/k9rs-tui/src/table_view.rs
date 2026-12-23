@@ -9,6 +9,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use crate::component::{Component, KeyHint, Selection};
+use crate::input::DoubleClick;
 use crate::input::MouseInput;
 use crate::jobs::{Blocking, Executor, LatestWins};
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
@@ -89,6 +90,9 @@ pub struct TableView {
     body: Rect,
     mouse_enabled: bool,
     hide_completed: bool,
+    faults_only: bool,
+    /// Row and time of the last click, to tell a double click.
+    clicked: DoubleClick,
     /// The filter the view was opened with by configuration.
     default_filter: Option<String>,
     /// Row to put the cursor on once it shows up (`namespace`, `name`).
@@ -131,6 +135,8 @@ impl TableView {
             body: Rect::default(),
             mouse_enabled: false,
             hide_completed: false,
+            faults_only: false,
+            clicked: DoubleClick::default(),
             default_filter: None,
             pending_selection: None,
             drawn: false,
@@ -365,6 +371,7 @@ impl TableView {
             desc,
             filter: self.filter.clone(),
             hidden_status: self.hidden_status(),
+            faults_only: self.faults_only,
             now: self.now,
         }
     }
@@ -582,6 +589,10 @@ impl TableView {
                 self.hide_completed = !self.hide_completed;
                 self.rebuild(false);
             }
+            ids::FAULTS => {
+                self.faults_only = !self.faults_only;
+                self.rebuild(false);
+            }
             ids::SORT_NAME => return self.set_sort_column("NAME"),
             ids::SORT_AGE => return self.set_sort_column("AGE"),
             ids::SORT_STATUS => return self.set_sort_column("STATUS"),
@@ -659,6 +670,23 @@ impl TableView {
         }
         out
     }
+}
+
+/// Append one RFC 4180 record.
+fn csv_line(out: &mut String, fields: impl Iterator<Item = String>) {
+    for (i, f) in fields.enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        if f.contains([',', '"', '\n', '\r']) {
+            out.push('"');
+            out.push_str(&f.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(&f);
+        }
+    }
+    out.push('\n');
 }
 
 impl Component for TableView {
@@ -777,6 +805,10 @@ impl Component for TableView {
                 let idx = self.state.offset() + usize::from(row - b.y - 1);
                 if idx < len {
                     self.state.select(idx, len);
+                    // A second click on the same row is Enter (k9s #4377).
+                    if self.clicked.click(idx) {
+                        return self.do_action(ids::ENTER);
+                    }
                 }
             }
         }
@@ -792,6 +824,15 @@ impl Component for TableView {
         })
     }
 
+    fn export_csv(&self) -> Option<String> {
+        let mut out = String::new();
+        csv_line(&mut out, self.columns.iter().map(|c| c.name.clone()));
+        for row in self.index.rows() {
+            csv_line(&mut out, row.cells.iter().map(|c| c.display(self.now)));
+        }
+        Some(out)
+    }
+
     fn title(&self) -> String {
         let mut title = self.title.clone();
         if !self.filter_text.is_empty() {
@@ -802,6 +843,9 @@ impl Component for TableView {
         }
         if self.hide_completed {
             title.push_str(" [completed hidden]");
+        }
+        if self.faults_only {
+            title.push_str(" [faults only]");
         }
         title
     }

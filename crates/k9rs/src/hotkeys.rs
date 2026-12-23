@@ -6,12 +6,8 @@ use k9rs_tui::keymap::normalize;
 
 use crate::actions::single_key;
 
-/// Keys the views and the root handle that are in no keymap or action table.
-const VIEW_KEYS: &[&str] = &[
-    ":", "/", "?", "q", "esc", "enter", "tab", "[", "]", "space", "ctrl-p", "ctrl-s", "shift-h",
-    "shift-x", "a", "c", "f", "m", "p", "s", "t", "v", "w", "x", "shift-d", "shift-j", "shift-l",
-    "shift-p", "shift-t", "|", "shift-e", "ctrl-n",
-];
+/// Keys some view handles that are in no key binding.
+const VIEW_KEYS: &[&str] = &["tab"];
 
 /// One usable hot key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,7 +156,8 @@ mod tests {
             let config = HotKeys {
                 hot_keys: [("x".to_owned(), hot(short_cut, false))].into(),
             };
-            let (keys, problems) = Hotkeys::new(&config, &[]);
+            let taken = crate::keys::Keys::default().all_view_keys();
+            let (keys, problems) = Hotkeys::new(&config, &taken);
             assert_eq!((keys.iter().count(), problems.len()), (0, 1), "{short_cut}");
         }
     }
