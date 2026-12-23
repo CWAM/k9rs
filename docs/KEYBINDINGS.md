@@ -158,6 +158,11 @@ a built-in view the selectors see object metadata only.
 | Setting | Does |
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
+| `--crumbsless`, `ui.crumbsless` | no breadcrumbs |
+| `--skin <name>`, `--fps <n>`, `--keymap k9s\|vim` | override `ui.skin`, `k9rs.fps`, `k9rs.keymap` |
+| `noExitOnCtrlC` | `Ctrl-C` does nothing; `:q` quits |
+| `ui.defaultsToFullScreen` | YAML, describe and log views hide the header, crumbs and footer |
+| `screenDumpDir` | where `s` in a log view saves (`<dir>/<cluster>/<context>/`) |
 | `k9rs.fps` | caps redraws per second (1 to 120, default 30) |
 | `k9rs.sync_kubectl_context` | **modifies your kubeconfig**: switching context in k9rs sets `current-context` in the file that defines the context |
 | `--refresh <seconds>` | the metrics-server poll interval (at least 1 s). Everything else is watched, so there is nothing to refresh |
@@ -183,7 +188,7 @@ and k9rs says so.
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
-| `:warnings` | problems in the configuration files, with line and column |
+| `:warnings` | problems in the configuration files, with line and column; `Enter` shows the line |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |
 | `:apply <file>` | server-side apply a (multi-document) manifest ✎ |
 | `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; needs `tar` in the container ✎ |
