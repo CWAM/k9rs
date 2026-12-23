@@ -104,6 +104,8 @@ pub enum CtlMsg {
 /// Controller → UI. Applied by [`crate::root::Root`] before it handles its next action.
 #[derive(Debug)]
 pub enum UiCmd {
+    /// The hot keys in effect (they depend on the context).
+    Hotkeys(std::sync::Arc<crate::hotkeys::Hotkeys>),
     /// Push a table view for this (view-unique) GVR.
     PushTable {
         /// View GVR (see `controller::view_gvr`).

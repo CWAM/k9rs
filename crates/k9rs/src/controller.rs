@@ -42,6 +42,7 @@ use crate::pf::{self, PfSession};
 use crate::secret;
 use crate::shell::{ExecEnv, ExecSettings};
 use crate::theme_setup::ThemeSource;
+use crate::user_config;
 
 mod configured;
 mod extras;
@@ -110,6 +111,12 @@ pub struct ControllerConfig {
     pub jumps: BTreeMap<String, Jump>,
     /// `k9rs.sync_kubectl_context`.
     pub sync_kubectl_context: bool,
+    /// `views.yaml` sort columns.
+    pub sorts: BTreeMap<Gvr, user_config::Sort>,
+    /// Problems of the companion files, part of `:warnings` with [`Self::problems`].
+    pub user_problems: Vec<Problem>,
+    /// Read the companion files again on each connect, with the context's own.
+    pub reload_user_files: bool,
 }
 
 impl ControllerConfig {
@@ -141,6 +148,9 @@ impl ControllerConfig {
             hotkeys: Arc::default(),
             jumps: BTreeMap::new(),
             sync_kubectl_context: false,
+            sorts: BTreeMap::new(),
+            user_problems: Vec::new(),
+            reload_user_files: false,
         }
     }
 }
@@ -315,7 +325,7 @@ impl AppController {
         let state = AppState {
             read_only: cfg.state.read_only || cfg.cli_read_only,
         };
-        let problems = cfg.problems.clone();
+        let problems = [cfg.problems.clone(), cfg.user_problems.clone()].concat();
         let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
         Self {
             cfg,
@@ -515,10 +525,9 @@ impl AppController {
     async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
         self.act(Action::ConnState(ConnState::Connecting));
         let options = self.connect_options(context)?;
-        let session =
-            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &options)
-                .await
-                .map_err(|e| e.to_string())?;
+        let session = ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &options)
+            .await
+            .map_err(|e| e.to_string())?;
         self.attach(session, true).await
     }
 
@@ -592,6 +601,7 @@ impl AppController {
             None => (None, None),
         };
         let configured = context_config.map(|c| c.namespace).unwrap_or_default();
+        self.load_user_files(&key, &context);
         self.favorites = Favorites::open(
             self.cfg.state_path.as_deref(),
             self.state_key(&key, &context),
@@ -997,6 +1007,7 @@ impl AppController {
             tx: self.actions.clone(),
             client: live.session.client().clone(),
         };
+        let containers_of_kind = containers_of.as_ref().map(|_| ());
         let task = tokio::spawn(live::run(args));
         self.views.push(ViewState {
             kind: ViewKind::Table,
@@ -1018,6 +1029,14 @@ impl AppController {
             loc: None,
             mixed: Vec::new(),
         });
+        if containers_of_kind.is_none()
+            && let Some(sort) = self.cfg.sorts.get(&data_gvr)
+        {
+            self.ui(UiCmd::PrepareSort {
+                column: sort.column.clone(),
+                newest_first: sort.descending(&self.cfg.registry, &data_gvr),
+            });
+        }
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
             title,

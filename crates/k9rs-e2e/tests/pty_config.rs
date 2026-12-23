@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 
-use k9rs_e2e::pty::{Term, k9rs_binary};
+use k9rs_e2e::pty::{Session, Term, k9rs_binary};
 use k9rs_fakeapi::{FakeApi, Options, kubeconfig_for};
 
 /// Write `text` to `rel` under the k9rs config dir of the temporary home.
@@ -64,4 +64,61 @@ fn the_context_proxy_carries_the_cluster_traffic() {
         Vec::new()
     });
     term.expect("crashloop");
+}
+
+/// Position of the first line containing `needle`.
+fn line_of(screen: &str, needle: &str) -> usize {
+    screen
+        .lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle:?} in\n{screen}"))
+}
+
+#[test]
+fn views_yaml_sort_column_orders_the_view() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(
+            home,
+            "views.yaml",
+            "views:\n  v1/namespaces:\n    sortColumn: NAME:desc\n",
+        );
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":ns\r");
+    s.term.expect_gone("crashloop");
+    let screen = s.term.expect("kube-system");
+    assert!(
+        line_of(&screen, "│kube-system") < line_of(&screen, "│demo"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_files_of_a_context_apply_to_it_alone() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(
+            home,
+            "clusters/k9rs-fake/k9rs-fake/aliases.yaml",
+            "aliases:\n  zz: apps/v1/deployments\n",
+        );
+        write_config(
+            home,
+            "clusters/k9rs-fake/k9rs-fake/hotkeys.yaml",
+            "hotKeys:\n  dep:\n    shortCut: Shift-1\n    command: zz\n",
+        );
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send("!");
+    s.term.expect("deployments(default)");
+    // The other context has neither.
+    s.term.send(":ctx k9rs-fake-system\r");
+    s.term.expect("Context: k9rs-fake-system");
+    s.term.send(":zz\r");
+    s.term.expect("unknown resource");
 }

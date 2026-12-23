@@ -305,6 +305,18 @@ impl UserFiles {
         }
         Loaded { value, warnings }
     }
+
+    /// Lay the `aliases.yaml`, `hotkeys.yaml` and `plugins.yaml` of one
+    /// context ([`crate::paths::context_dir`]) over these, as k9s does: an
+    /// entry of the context replaces the global one of the same name.
+    pub fn merge_context(&mut self, context_dir: &Path, warnings: &mut Vec<Warning>) {
+        let aliases: Aliases = load_opt(&context_dir.join("aliases.yaml"), warnings);
+        self.aliases.aliases.extend(aliases.aliases);
+        let hotkeys: HotKeys = load_opt(&context_dir.join("hotkeys.yaml"), warnings);
+        self.hotkeys.hot_keys.extend(hotkeys.hot_keys);
+        let plugins: Plugins = load_opt(&context_dir.join("plugins.yaml"), warnings);
+        self.plugins.plugins.extend(plugins.plugins);
+    }
 }
 
 fn load_opt<T: serde::de::DeserializeOwned + Default>(

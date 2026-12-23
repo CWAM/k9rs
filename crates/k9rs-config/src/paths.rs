@@ -182,14 +182,19 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// The per-context config of `cluster`/`context`:
-/// `<config dir>/clusters/<cluster>/<context>/config.yaml` (ADR-0011).
-pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
+/// The directory of the files of one context:
+/// `<config dir>/clusters/<cluster>/<context>` (ADR-0011, as k9s lays it out).
+pub fn context_dir(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
     config_dir
         .join(CLUSTERS_DIR)
         .join(sanitize_name(cluster))
         .join(sanitize_name(context))
-        .join(crate::k9rs::CONFIG_FILE)
+}
+
+/// The per-context config of `cluster`/`context`:
+/// [`context_dir`]`/config.yaml`.
+pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
+    context_dir(config_dir, cluster, context).join(crate::k9rs::CONFIG_FILE)
 }
 
 /// Directory holding `config.yaml`, skins, plugins (real process environment).

@@ -598,6 +598,11 @@ impl ActionService {
         self.rt = rt;
     }
 
+    /// Replace the loaded plugins (another context, or changed files).
+    pub fn set_plugins(&mut self, plugins: Arc<PluginSet>) {
+        self.rt.plugins = plugins;
+    }
+
     /// Dialog channel and runtime for a flow that lives elsewhere (helm) and
     /// always opens a dialog: keys are held back until that first dialog.
     pub fn flow_holding_keys(&self) -> (Io, Runtime) {

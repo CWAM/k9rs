@@ -376,6 +376,7 @@ impl Root {
                     self.sync_hints();
                 }
                 UiCmd::ReadOnly(on) => self.read_only = on,
+                UiCmd::Hotkeys(hotkeys) => self.hotkeys = hotkeys,
                 UiCmd::PrepareSort {
                     column,
                     newest_first,
