@@ -781,4 +781,16 @@ mod tests {
         });
         assert_eq!(a.take().lines[0].source, "app");
     }
+
+    #[test]
+    fn log_buffer_size_sizes_the_stream_buffer() {
+        let mut l = Logger {
+            log_buffer_size: 7,
+            ..Logger::default()
+        };
+        assert_eq!(options(&l, false, Window::Tail).buffer, 7);
+        l.log_buffer_size = 0;
+        let fallback = LogOptions::default().buffer;
+        assert_eq!(options(&l, false, Window::Tail).buffer, fallback);
+    }
 }

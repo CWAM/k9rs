@@ -282,3 +282,39 @@ fn unsupported_settings_are_listed_in_warnings() {
     s.term.send("\r");
     s.term.expect("2 |   maxConnRetry: 3");
 }
+
+#[test]
+fn the_context_config_names_the_first_view() {
+    let Some(s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(
+            home,
+            "clusters/k9rs-fake/k9rs-fake/config.yaml",
+            "k9s:\n  view:\n    active: deploy\n",
+        );
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("deployments(default)");
+}
+
+#[test]
+fn pod_counting_can_be_disabled() {
+    // Opening nodes first: no pods view has asked for pods.
+    let Some(s) = Session::start_with(Options::default(), &["-c", "nodes"], |home| {
+        write_config(home, "config.yaml", "k9s:\n  disablePodCounting: true\n");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("k9rs-worker");
+    // The nodes view would otherwise watch every pod to count them.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let pods = s
+        .api
+        .request_counts()
+        .get("pods")
+        .copied()
+        .unwrap_or_default();
+    assert_eq!((pods.list, pods.watch), (0, 0));
+}

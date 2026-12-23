@@ -125,7 +125,7 @@ The keys of `config.yaml` (`k9s:`) and of the per-context file:
 | `apiServerTimeout` | Limit on connecting and on waiting for each answer (watches and logs then run on) |
 | `liveViewAutoRefresh` | YAML and describe views fetch their object again every `refreshRate` seconds |
 | `refreshRate` | Only paces that refresh: k9rs watches instead of polling (`--refresh` sets the metrics interval) |
-| `ui.crumbsless`, `ui.logo` and context `logo` (ASCII art, up to 7 lines), `ui.invert`, `ui.defaultsToFullScreen`, `ui.useFullGVRTitle` | Used; `invert` flips HSL lightness rather than k9s's Oklch |
+| `ui.crumbsless`, `ui.logo` and context `logo` (ASCII art, up to 7 lines), `ui.invert`, `ui.defaultsToFullScreen`, `ui.useFullGVRTitle` | Used. `invert` flips the HSL lightness (k9s uses Oklch) of a skin's RGB colours and of black, white and grey; other named or numbered terminal colours, which the built-in theme mostly uses, stay |
 | `ui.reactive` | `config.yaml`, skins and per-context configs are watched while running. Columns and sort apply when a view is next opened; mouse, frame rate, kubeconfig list and `noExitOnCtrlC` need a restart |
 | `gpuVendors`, `disablePodCounting` | Used |
 | context `view.active` | The view opened when `state.yaml` remembers none; `-c` wins at start |
