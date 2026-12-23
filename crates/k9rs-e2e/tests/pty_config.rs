@@ -278,4 +278,7 @@ fn unsupported_settings_are_listed_in_warnings() {
     s.term.expect("1 config warning");
     s.term.send(":warnings\r");
     s.term.expect("maxConnRetry is not supported");
+    // Enter shows the line in the file.
+    s.term.send("\r");
+    s.term.expect("2 |   maxConnRetry: 3");
 }

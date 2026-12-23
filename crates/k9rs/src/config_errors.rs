@@ -57,6 +57,33 @@ impl Problem {
         p
     }
 
+    /// The offending line with a caret under the column, in the style of
+    /// compiler diagnostics. `None` without a position or a readable file.
+    pub fn snippet(&self) -> Option<String> {
+        let line = self.line?;
+        let column = self.column.unwrap_or(1).max(1);
+        let source = std::fs::read_to_string(&self.file).ok()?;
+        let at = usize::try_from(line).ok()?.checked_sub(1)?;
+        let width = line.to_string().len();
+        let mut out = format!(
+            "{}\n{:width$}--> {}:{line}:{column}\n{:width$} |\n",
+            self.message, "", self.file, ""
+        );
+        // The line before gives the key its place.
+        for (i, text) in source
+            .lines()
+            .enumerate()
+            .take(at + 1)
+            .skip(at.saturating_sub(1))
+        {
+            out.push_str(&format!("{:>width$} | {text}\n", i + 1));
+        }
+        source.lines().nth(at)?;
+        let pad = usize::try_from(column - 1).ok()?;
+        out.push_str(&format!("{:width$} | {:pad$}^\n", "", ""));
+        Some(out)
+    }
+
     /// `file:line:col: message`.
     pub fn summary(&self) -> String {
         match (self.line, self.column) {
@@ -137,6 +164,21 @@ mod tests {
         let p = load("k9s:\n  refreshRate: 2\n  ui:\n    nope: true\n");
         assert_eq!((p[0].line, p[0].column), (Some(4), Some(5)), "{p:?}");
         assert!(p[0].summary().contains("config.yaml:4:5: unknown field"));
+    }
+
+    #[test]
+    fn snippets_point_at_the_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        std::fs::write(&file, "k9s:\n  ui:\n    nope: true\n").unwrap();
+        let mut p = Problem::new(file.display().to_string(), "unknown field");
+        assert_eq!(p.snippet(), None);
+        (p.line, p.column) = (Some(3), Some(5));
+        let text = p.snippet().unwrap();
+        assert!(
+            text.ends_with("2 |   ui:\n3 |     nope: true\n  |     ^\n"),
+            "{text}"
+        );
     }
 
     #[test]

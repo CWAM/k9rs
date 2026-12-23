@@ -190,6 +190,7 @@ enum Special {
     Helm,
     Forwards,
     Help,
+    Warnings,
     History,
     Mixed,
     /// The events of one object.
@@ -1555,6 +1556,12 @@ impl AppController {
             Special::Forwards => return,
             // Help rows are text, not objects.
             Special::Help => return,
+            Special::Warnings => {
+                if intent == Intent::Drill {
+                    self.open_problem(&name_part);
+                }
+                return;
+            }
             Special::History => {
                 if intent == Intent::Drill
                     && let Ok(i) = key.parse()
@@ -1703,6 +1710,32 @@ impl AppController {
             mixed: Vec::new(),
         });
         self.ui(UiCmd::PushDetail { title, text });
+    }
+
+    /// A text view of `text` that shows no object.
+    fn push_text(&mut self, title: &str, text: String) {
+        let gvr = Gvr::new("k9rs.local", "v1", title);
+        self.views.push(ViewState {
+            kind: ViewKind::Detail,
+            view_gvr: gvr.clone(),
+            scope_ns: None,
+            special: Special::None,
+            gvr,
+            containers_of: None,
+            table_fallback: false,
+            store: Arc::default(),
+            detail: None,
+            decoded: false,
+            log: None,
+            extra: Extra::None,
+            task: None,
+            loc: None,
+            mixed: Vec::new(),
+        });
+        self.ui(UiCmd::PushDetail {
+            title: title.to_owned(),
+            text,
+        });
     }
 
     /// Re-render the top detail view (after `m` or `x`).

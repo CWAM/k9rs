@@ -1,6 +1,7 @@
 //! What `config.yaml` (and the context's own) asks of the running app, and the
 //! settings k9rs cannot honour.
 
+use std::path::Path;
 use std::time::Duration;
 
 use k9rs_config::K9rsConfig;
@@ -9,7 +10,7 @@ use k9rs_config::k9s::settings::{GpuVendor, Severity};
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::widgets::UsageLevels;
 
-use crate::config_errors::Problem;
+use crate::config_errors::{self, Problem};
 
 /// How the TUI looks and behaves.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -73,16 +74,23 @@ pub fn gpu_resources(settings: &K9sSettings) -> Vec<String> {
         .collect()
 }
 
-/// One problem per setting that is set to something k9rs will not do. Values
-/// that k9s writes by default are never reported: every imported file has them.
-pub fn unsupported(config: &K9rsConfig) -> Vec<Problem> {
+/// One problem per setting that is set to something k9rs will not do, placed in
+/// `file` when that is known. Values that k9s writes by default are never
+/// reported: every imported file has them.
+pub fn unsupported(config: &K9rsConfig, file: Option<&Path>) -> Vec<Problem> {
     let default = K9sSettings::default();
+    let source = file.and_then(|f| std::fs::read_to_string(f).ok());
     let mut out = Vec::new();
-    let mut report = |what: &str, why: &str| {
-        out.push(Problem::new(
-            "config.yaml",
-            format!("{what} is not supported: {why}"),
-        ));
+    let mut report = |key: &str, why: &str| {
+        let file = file.map_or_else(|| "config.yaml".to_owned(), |f| f.display().to_string());
+        let mut p = Problem::new(file, format!("{key} is not supported: {why}"));
+        let at = source
+            .as_deref()
+            .and_then(|s| config_errors::locate(s, &format!("k9s.{key}")));
+        if let Some((line, column)) = at {
+            (p.line, p.column) = (Some(line), Some(column));
+        }
+        out.push(p);
     };
     if config.max_conn_retry != default.max_conn_retry {
         report(
@@ -95,7 +103,10 @@ pub fn unsupported(config: &K9rsConfig) -> Vec<Problem> {
         report("imageScans", "k9rs has no image scanner");
     }
     if api_timeout(config).is_none() {
-        report("this apiServerTimeout", "not a duration such as 15s or 2m");
+        report(
+            "apiServerTimeout",
+            "this is not a duration such as 15s or 2m",
+        );
     }
     out
 }
@@ -110,11 +121,11 @@ mod tests {
 
     #[test]
     fn only_non_default_values_are_reported() {
-        assert!(unsupported(&K9rsConfig::default()).is_empty());
+        assert!(unsupported(&K9rsConfig::default(), None).is_empty());
         let c = config(
             "k9s:\n  maxConnRetry: 9\n  apiServerTimeout: soon\n  imageScans: {enable: true}\n",
         );
-        assert_eq!(unsupported(&c).len(), 3);
+        assert_eq!(unsupported(&c, None).len(), 3);
     }
 
     #[test]

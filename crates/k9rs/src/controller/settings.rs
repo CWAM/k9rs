@@ -1,6 +1,7 @@
 //! The settings that act while k9rs runs: preferences, the remembered view,
 //! live refresh and re-reading the config files.
 
+use std::path::Path;
 use std::time::Duration;
 
 use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
@@ -23,9 +24,9 @@ pub struct ConfigSource {
 }
 
 impl ControllerConfig {
-    /// Take over the parsed `config.yaml`. Returns what it asks for that k9rs
-    /// does not do.
-    pub fn apply_config(&mut self, config: &K9rsConfig) -> Vec<Problem> {
+    /// Take over the parsed `config.yaml` (read from `file`). Returns what it
+    /// asks for that k9rs does not do.
+    pub fn apply_config(&mut self, config: &K9rsConfig, file: Option<&Path>) -> Vec<Problem> {
         k9rs_resources::funcs::set_extra_gpu_resources(prefs::gpu_resources(config));
         self.settings = config.k9s.clone();
         self.initial_explicit = !config.default_view.is_empty();
@@ -49,7 +50,7 @@ impl ControllerConfig {
             .clone_from(&config.port_forward_address);
         exec.debug_image.clone_from(&config.k9rs.debug.image);
         self.exec = std::sync::Arc::new(exec);
-        prefs::unsupported(config)
+        prefs::unsupported(config, file)
     }
 
     /// Where saved logs of `context` (`cluster`, `context`) go.
@@ -181,7 +182,7 @@ impl AppController {
             let mut config = loaded.config;
             config.apply_cli(&source.cli);
             let read_only = self.cfg.state.read_only;
-            problems.extend(self.cfg.apply_config(&config));
+            problems.extend(self.cfg.apply_config(&config, loaded.path.as_deref()));
             self.cfg.state.read_only = config.read_only;
             if let Some(themes) = &mut self.cfg.themes {
                 themes.config_skin.clone_from(&config.ui.skin);

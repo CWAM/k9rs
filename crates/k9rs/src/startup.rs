@@ -215,7 +215,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         forwards_path: ccfg.state_path.clone(),
         ..ExecSettings::default()
     });
-    problems.extend(ccfg.apply_config(&config));
+    problems.extend(ccfg.apply_config(&config, loaded.path.as_deref()));
     ccfg.source = Some(ConfigSource {
         env: env.clone(),
         cli: overrides,

@@ -107,7 +107,16 @@ impl AppController {
         let cols = ["FILE", "LINE", "COL", "MESSAGE"]
             .map(ColumnSpec::text)
             .to_vec();
-        self.push_static("warnings", Special::Help, cols, rows);
+        self.push_static("warnings", Special::Warnings, cols, rows);
+    }
+
+    /// Enter on a `:warnings` row: the problem in its place in the file.
+    pub(super) fn open_problem(&mut self, row: &str) {
+        let Some(problem) = row.parse().ok().and_then(|i: usize| self.problems.get(i)) else {
+            return;
+        };
+        let text = problem.snippet().unwrap_or_else(|| problem.summary());
+        self.push_text("warning", text);
     }
 
     // ------------------------------------------------------------ read-only
