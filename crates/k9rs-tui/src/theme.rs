@@ -5,6 +5,7 @@ use k9rs_config::k9s::Skin;
 use k9rs_core::Health;
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::color::invert_lightness;
 use crate::color::{ColorMode, contrast_fg, luminance, parse_color};
 
 /// Light or dark base, used to pick syntax colours when a skin gives none.
@@ -329,6 +330,17 @@ impl Theme {
         v
     }
 
+    /// A copy with the lightness of every colour inverted (`ui.invert`).
+    #[must_use]
+    pub fn inverted(mut self) -> Self {
+        for st in self.styles_mut() {
+            st.fg = st.fg.map(invert_lightness);
+            st.bg = st.bg.map(invert_lightness);
+            st.underline_color = st.underline_color.map(invert_lightness);
+        }
+        self
+    }
+
     /// A copy whose colours are reduced to what `mode` can show.
     #[must_use]
     pub fn downsampled(mut self, mode: ColorMode) -> Self {
@@ -430,5 +442,15 @@ mod tests {
             n += 1;
         }
         assert!(n >= 40, "expected the 44 stock skins, saw {n}");
+    }
+
+    #[test]
+    fn inverting_keeps_hues_and_flips_lightness() {
+        use ratatui::style::Color;
+        let dark = Color::Rgb(0, 0, 80);
+        assert_eq!(invert_lightness(dark), Color::Rgb(175, 175, 255));
+        assert_eq!(invert_lightness(invert_lightness(dark)), dark);
+        assert_eq!(invert_lightness(Color::Black), Color::White);
+        assert_eq!(invert_lightness(Color::Reset), Color::Reset);
     }
 }

@@ -13,13 +13,13 @@ may have been fixed in passing; check before working on it.
 - **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
-- **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
+- **Hot keys** are not listed in the footer.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
+- **`ui.reactive`:** open tables keep their columns and sort until reopened; a new `noExitOnCtrlC`, mouse or frame-rate setting needs a restart.
+- **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
 - **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
 - **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
 - **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).
-- **k9s config silently ignored** (parsed, never read, no warning): per-context `proxy.address`; views `sortColumn`; `noExitOnCtrlC`; `thresholds`; `screenDumpDir` (log save path, #343); `apiServerTimeout`; `maxConnRetry`; `liveViewAutoRefresh`; `logger.columnLock`, `logger.logBufferSize`; `ui.crumbsless`, `splashless`, `noIcons`, `reactive`, `logo`, `invert`, `defaultsToFullScreen`, `useFullGVRTitle`; `gpuVendors`; `skipLatestRevCheck`; `disablePodCounting`; context `logo` and `view.active` (last view not restored). `CliOverrides.{skin,crumbsless,fps,keymap}` have no CLI flag. Wire each or warn that it is not supported.
-- **OIDC:** kube is built without `oidc`, so `auth-provider: oidc` tokens are never refreshed (exec plugins such as kubelogin are fine).
 - **Missing k9s keys:** `?` help, `ctrl-a` aliases, `-` last command, `ctrl-s` save table, `ctrl-z`/`ctrl-e`/`ctrl-g` toggles; mouse double-click (#4377). No `--keymap` flag; no emacs preset though principle 1 promises one.
 - **Command palette** offers only history, aliases, pf, help and quit; tab completion lacks `create`, `apply`, `cp`.
 
@@ -51,7 +51,7 @@ may have been fixed in passing; check before working on it.
   - a test for the interactive pipe mode;
   - a PTY test for the `P` source list.
 - **Pulses:** the pods tile should open a phase-filtered list.
-- **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
+- **Debug containers:** no node debug.
 - **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
 - **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
 - **Drain:** a cancel handle.
@@ -59,20 +59,18 @@ may have been fixed in passing; check before working on it.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
   - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
-  - no column picker; config files not re-checked while running, no miette snippet in the UI; RBAC-denied actions are refused when pressed, not greyed out;
+  - no column picker; RBAC-denied actions are refused when pressed, not greyed out;
   - workload port-forward not offered; no label/regex multi-pod log selection; no `jaq` expressions in JSON logs;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
   - diff: no managed-field owner gutter, not live; no `kubectl explain` browser;
-  - per-context alias and plugin files not read; jump templates support only field and `index`;
+  - jump templates support only field and `index`;
   - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
   - `k9rs-mcp`: MCP resources and HTTP transport.
 - **Phase 1 leftovers:**
   - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
   - a per-row event marker column;
-  - a `k9rs.allowReadOnlyOverride` setting (today only `K9RS_ALLOW_READONLY_OVERRIDE=1`);
-  - Ctrl-C at a credential prompt ends k9rs instead of cancelling the plugin;
-  - a kubeconfig file created in a directory that did not exist at startup is not noticed.
+  - Ctrl-C at a credential prompt ends k9rs instead of cancelling the plugin.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;

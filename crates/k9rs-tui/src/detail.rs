@@ -288,6 +288,11 @@ fn overlay(
 }
 
 impl Component for DetailView {
+    fn replace_text(&mut self, text: &str) -> bool {
+        self.set_text(text);
+        true
+    }
+
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         match action {
             Action::SetFilter(q) => {

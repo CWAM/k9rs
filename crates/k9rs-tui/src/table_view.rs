@@ -14,6 +14,7 @@ use crate::jobs::{Blocking, Executor, LatestWins};
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
 use crate::row_index::{Computed, Index, Spec};
 use crate::theme::Theme;
+use crate::widgets::UsageLevels;
 use crate::widgets::{
     CellHighlight, ResourceTable, RowRef, RowSource, SortDir, SortIndicator, TableState,
 };
@@ -75,6 +76,7 @@ pub struct TableView {
     /// column"). Always a visible column when there is one.
     selected_column: usize,
     wide: bool,
+    levels: UsageLevels,
     marks: HashSet<ObjectKey>,
     mark_anchor: Option<usize>,
     state: TableState,
@@ -116,6 +118,7 @@ impl TableView {
             initial_sort: None,
             selected_column: 0,
             wide: false,
+            levels: UsageLevels::default(),
             marks: HashSet::new(),
             mark_anchor: None,
             state: TableState::default(),
@@ -139,6 +142,13 @@ impl TableView {
     #[must_use]
     pub fn with_title(mut self, title: impl Into<String>) -> Self {
         self.title = title.into();
+        self
+    }
+
+    /// Colour usage percentages at these levels (`k9s.thresholds`).
+    #[must_use]
+    pub fn with_levels(mut self, levels: UsageLevels) -> Self {
+        self.levels = levels;
         self
     }
 
@@ -736,6 +746,7 @@ impl Component for TableView {
         let widget = ResourceTable::new(&self.columns, &view, &self.theme, self.now)
             .wide(self.wide)
             .sorted_by(self.sort)
+            .levels(self.levels)
             .dim(self.dim);
         frame.render_stateful_widget(widget, area, &mut self.state);
         if !self.drawn && self.index.len() > 0 {

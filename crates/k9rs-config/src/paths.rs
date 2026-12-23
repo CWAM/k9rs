@@ -182,14 +182,37 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// The per-context config of `cluster`/`context`:
-/// `<config dir>/clusters/<cluster>/<context>/config.yaml` (ADR-0011).
-pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
+/// The directory of the files of one context:
+/// `<config dir>/clusters/<cluster>/<context>` (ADR-0011, as k9s lays it out).
+pub fn context_dir(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
     config_dir
         .join(CLUSTERS_DIR)
         .join(sanitize_name(cluster))
         .join(sanitize_name(context))
-        .join(crate::k9rs::CONFIG_FILE)
+}
+
+/// The per-context config of `cluster`/`context`:
+/// [`context_dir`]`/config.yaml`.
+pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> PathBuf {
+    context_dir(config_dir, cluster, context).join(crate::k9rs::CONFIG_FILE)
+}
+
+/// Where screen dumps (saved logs and the like) go: `screenDumpDir` when set
+/// (`~/` is the home directory), else `<state dir>/screen-dumps`, with
+/// `<cluster>/<context>` below it as in k9s. The one owner of this location.
+pub fn screen_dump_dir(env: &Env, configured: &str, context: Option<(&str, &str)>) -> PathBuf {
+    let base = match configured.strip_prefix("~/") {
+        Some(rest) => env.home_join(rest),
+        None => (!configured.is_empty()).then(|| PathBuf::from(configured)),
+    }
+    .or_else(|| state_dir_in(env).map(|d| d.join("screen-dumps")))
+    .unwrap_or_else(std::env::temp_dir);
+    match context {
+        Some((cluster, context)) => base
+            .join(sanitize_name(cluster))
+            .join(sanitize_name(context)),
+        None => base,
+    }
 }
 
 /// Directory holding `config.yaml`, skins, plugins (real process environment).
@@ -216,6 +239,15 @@ mod tests {
             .with_var("XDG_STATE_HOME", "rel");
         assert_eq!(config_dir_in(&e), Some("/x/k9rs".into()));
         assert_eq!(state_dir_in(&e), Some("/h/.local/state/k9rs".into()));
+    }
+
+    #[test]
+    fn screen_dumps_follow_the_setting() {
+        let e = Env::new(Os::Linux, "/h");
+        let at = |c: &str, x| screen_dump_dir(&e, c, x);
+        assert_eq!(at("", None), Path::new("/h/.local/state/k9rs/screen-dumps"));
+        assert_eq!(at("~/d", None), Path::new("/h/d"));
+        assert_eq!(at("/d", Some(("a:b", "c"))), Path::new("/d/a-b/c"));
     }
 
     #[test]

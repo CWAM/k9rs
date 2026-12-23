@@ -48,6 +48,12 @@ pub struct ConnectOptions {
     /// (MFA codes, passwords). `None`: plugins are never given a terminal,
     /// unless their `interactiveMode` is `Always`.
     pub terminal: Option<TerminalGate>,
+    /// HTTP or SOCKS5 proxy for the API server (`http://…`, `socks5://…`),
+    /// replacing the kubeconfig's `proxy-url` and the environment's.
+    pub proxy_url: Option<http::Uri>,
+    /// Deadline for the response headers of every later request (`None`: no
+    /// limit). Watches and followed logs answer at once and then run on.
+    pub request_timeout: Option<Duration>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -56,6 +62,8 @@ impl std::fmt::Debug for ConnectOptions {
             .field("timeout", &self.timeout)
             .field("reflector", &self.reflector)
             .field("terminal", &self.terminal.is_some())
+            .field("request_timeout", &self.request_timeout)
+            .field("proxy_url", &self.proxy_url.as_ref().map(http::Uri::host))
             .finish()
     }
 }
@@ -66,6 +74,8 @@ impl Default for ConnectOptions {
             timeout: Duration::from_secs(10),
             reflector: ReflectorConfig::default(),
             terminal: None,
+            proxy_url: None,
+            request_timeout: None,
         }
     }
 }
@@ -104,7 +114,7 @@ impl ClusterSession {
             return Err(Error::ContextNotFound(name));
         }
         let (client, default_namespace) = build_client(kubeconfigs, &name, opts).await?;
-        let (client, swapper) = ClientSwapper::wrap(client);
+        let (client, swapper) = ClientSwapper::wrap(client, opts.request_timeout);
         let mut session = Self::finish(client, Some(name), default_namespace, opts).await?;
         session.swapper = Some(swapper);
         Ok(session)
@@ -328,6 +338,9 @@ async fn load_config(
     .await?
     .map_err(Error::Kubeconfig)?;
     config.connect_timeout = Some(opts.timeout);
+    if let Some(proxy) = &opts.proxy_url {
+        config.proxy_url = Some(proxy.clone());
+    }
     Ok(config)
 }
 
@@ -356,4 +369,44 @@ async fn with_timeout<T>(
     tokio::time::timeout(after, fut)
         .await
         .map_err(|_| Error::Timeout { what, after })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_proxy_option_wins_over_the_kubeconfig() {
+        let kubeconfig = Kubeconfig::from_yaml(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    \
+             server: https://c.example:6443\n    proxy-url: http://old:3128\nusers:\n- name: u\n  \
+             user: {}\ncontexts:\n- name: x\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        let mut opts = ConnectOptions::default();
+        let config = load_config(kubeconfig.clone(), "x", &opts).await.unwrap();
+        assert_eq!(config.proxy_url.unwrap(), "http://old:3128");
+        opts.proxy_url = Some("socks5://127.0.0.1:1080".parse().unwrap());
+        let config = load_config(kubeconfig, "x", &opts).await.unwrap();
+        assert_eq!(config.proxy_url.unwrap(), "socks5://127.0.0.1:1080");
+    }
+
+    /// Without kube's `oidc` feature the expired `id-token` would be sent as it is.
+    #[tokio::test]
+    async fn an_expired_oidc_token_is_not_sent_but_refreshed() {
+        // Header and `{"exp": 0}`, unsigned.
+        let kubeconfig = Kubeconfig::from_yaml(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: \
+             {server: 'http://127.0.0.1:1'}\nusers:\n- name: u\n  user:\n    auth-provider:\n      \
+             name: oidc\n      config:\n        id-token: eyJhbGciOiJub25lIn0.eyJleHAiOjB9.c2ln\n\
+             contexts:\n- name: x\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        let opts = ConnectOptions::default();
+        let error = match quiet_client(kubeconfig, "x", &opts).await {
+            Ok((client, _)) => client.apiserver_version().await.unwrap_err().to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.to_lowercase().contains("oidc"), "{error}");
+    }
 }

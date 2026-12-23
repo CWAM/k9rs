@@ -37,6 +37,7 @@ pub struct Shell {
     keymap: Arc<Keymap>,
     filter_active: bool,
     options: ChromeOptions,
+    full_screen: bool,
     extra_hints: Vec<KeyHint>,
 }
 
@@ -52,6 +53,7 @@ impl Shell {
             keymap,
             filter_active: false,
             options: ChromeOptions::default(),
+            full_screen: false,
             extra_hints: Vec::new(),
         }
     }
@@ -62,6 +64,24 @@ impl Shell {
         self.header.logo = !options.logoless;
         self.options = options;
         self
+    }
+
+    /// Change the chrome switches of a running shell.
+    pub fn set_options(&mut self, options: ChromeOptions) {
+        self.header.logo = !options.logoless;
+        self.options = options;
+    }
+
+    /// Give the top view the whole screen but the status line
+    /// (`ui.defaultsToFullScreen`).
+    pub fn set_full_screen(&mut self, on: bool) {
+        self.full_screen = on;
+    }
+
+    /// Replace the text of the top view in place, keeping its scroll position.
+    /// `false` when it is not a text view.
+    pub fn replace_top_text(&mut self, text: &str) -> bool {
+        self.stack.replace_top_text(text)
     }
 
     /// Footer hints appended after the top view's own (action keys, plugin keys).
@@ -210,14 +230,25 @@ impl Component for Shell {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         frame.render_widget(Block::new().style(self.theme.body), area);
+        if self.full_screen {
+            let [body, status] =
+                Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+            self.stack.draw(frame, body);
+            if self.prompt.is_active() {
+                self.prompt.draw(frame, status, &self.theme);
+            } else {
+                self.flash.draw(frame, status, &self.theme);
+            }
+            return;
+        }
         let header_height = if self.options.headless {
             0
         } else {
-            Header::HEIGHT
+            self.header.height()
         };
         let [header, crumbs, body, status, footer] = Layout::vertical([
             Constraint::Length(header_height),
-            Constraint::Length(1),
+            Constraint::Length(u16::from(!self.options.crumbsless)),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -226,7 +257,9 @@ impl Component for Shell {
         if header_height > 0 {
             self.header.draw(frame, header, &self.theme);
         }
-        draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
+        if !self.options.crumbsless {
+            draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
+        }
         let block = frame_block(&self.stack.title(), &self.theme);
         let inner = block.inner(body);
         frame.render_widget(block, body);

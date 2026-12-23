@@ -91,6 +91,10 @@ impl Window {
 pub fn options(logger: &Logger, previous: bool, window: Window) -> LogOptions {
     let tail = (logger.tail >= 0).then_some(logger.tail);
     let mut o = LogOptions {
+        buffer: usize::try_from(logger.log_buffer_size)
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(LogOptions::default().buffer),
         // A previous container's log is finite; there is nothing to follow.
         follow: !previous,
         previous,
@@ -128,6 +132,7 @@ pub fn view_config(
         wrap: logger.text_wrap,
         follow: !logger.disable_autoscroll,
         show_source,
+        column_lock: logger.column_lock,
         ..LogViewConfig::default()
     }
 }
@@ -775,5 +780,17 @@ mod tests {
             text: "x".into(),
         });
         assert_eq!(a.take().lines[0].source, "app");
+    }
+
+    #[test]
+    fn log_buffer_size_sizes_the_stream_buffer() {
+        let mut l = Logger {
+            log_buffer_size: 7,
+            ..Logger::default()
+        };
+        assert_eq!(options(&l, false, Window::Tail).buffer, 7);
+        l.log_buffer_size = 0;
+        let fallback = LogOptions::default().buffer;
+        assert_eq!(options(&l, false, Window::Tail).buffer, fallback);
     }
 }

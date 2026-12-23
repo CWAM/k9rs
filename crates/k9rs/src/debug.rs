@@ -1,7 +1,6 @@
 //! `shift-d` on a pod or container: add an ephemeral debug container and attach
 //! to it (`kubectl debug`; k9s asks #636 / #2097).
 
-use std::path::Path;
 use std::time::Duration;
 
 use k9rs_core::Gvr;
@@ -18,20 +17,12 @@ use crate::shell;
 const NO_TARGET: &str = "(none)";
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// `k9rs.debug.image` of `<config_dir>/config.yaml`, else [`DEFAULT_IMAGE`].
-// TODO(phase-3): read this through `k9rs-config` once `K9rsSection` has a
-// `debug` section (until then the loader warns about an unknown field).
-pub fn configured_image(config_dir: Option<&Path>) -> String {
-    config_dir
-        .and_then(|d| std::fs::read_to_string(d.join("config.yaml")).ok())
-        .and_then(|t| serde_saphyr::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            v.pointer("/k9rs/debug/image")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(str::to_owned)
-        })
-        .unwrap_or_else(|| DEFAULT_IMAGE.to_owned())
+/// `k9rs.debug.image`, else [`DEFAULT_IMAGE`].
+fn image_or_default(configured: &str) -> String {
+    match configured.trim() {
+        "" => DEFAULT_IMAGE.to_owned(),
+        image => image.to_owned(),
+    }
 }
 
 /// The target offered first: the selected container, the pod's default one,
@@ -109,7 +100,7 @@ pub async fn open(
         format!("Debug {label}"),
         vec![
             FieldSpec::new("image", "Image", FieldKind::Text)
-                .default_value(configured_image(ctx.exec.config_dir.as_deref()))
+                .default_value(image_or_default(&ctx.exec.settings.debug_image))
                 .required(),
             FieldSpec::new("target", "Target container", FieldKind::Dropdown(choices))
                 .default_value(target),
@@ -168,15 +159,9 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn image_comes_from_the_config_file() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(configured_image(Some(dir.path())), DEFAULT_IMAGE);
-        std::fs::write(
-            dir.path().join("config.yaml"),
-            "k9rs:\n  debug:\n    image: alpine:3\n",
-        )
-        .unwrap();
-        assert_eq!(configured_image(Some(dir.path())), "alpine:3");
+    fn an_empty_image_is_the_default() {
+        assert_eq!(image_or_default(" "), DEFAULT_IMAGE);
+        assert_eq!(image_or_default("alpine:3"), "alpine:3");
     }
 
     #[test]

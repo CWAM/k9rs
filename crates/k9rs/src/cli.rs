@@ -38,6 +38,18 @@ pub struct Cli {
     /// Hide the logo.
     #[arg(long)]
     pub logoless: bool,
+    /// Hide the breadcrumbs.
+    #[arg(long)]
+    pub crumbsless: bool,
+    /// Skin to use (a file of `skins/`, without `.yaml`).
+    #[arg(long)]
+    pub skin: Option<String>,
+    /// Frame rate cap.
+    #[arg(long)]
+    pub fps: Option<u16>,
+    /// Key-map preset: `k9s` or `vim`.
+    #[arg(long, value_name = "PRESET")]
+    pub keymap: Option<String>,
     /// Seconds between metrics-server polls (k9rs watches everything else).
     #[arg(short, long)]
     pub refresh: Option<f32>,

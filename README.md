@@ -107,16 +107,38 @@ never writes to k9s files or kubeconfigs; kubeconfigs are referenced by path.
 | k9s | In k9rs |
 |---|---|
 | Skins, `aliases.yaml`, `plugins.yaml` and `plugins/` | Used |
-| `views.yaml` | Columns used; keys with `@namespace` are ignored |
-| `config.yaml` | Read-only, skin, mouse, header/logo, default view, shell pod, port-forward address and logger settings are used |
-| Per-context config | Skin, favourites, `lockFavorites`, `nodeShell` gate, port-forward address and `readOnly` are used |
-| Active namespace | Kept in `state.yaml` |
-| `hotkeys.yaml`, `jumps.yaml` | Applied ([details](docs/KEYBINDINGS.md)); per-context hotkey files are not read |
-| Pulses, popeye, benchmarks, image scans | Not available |
+| `views.yaml` | `columns` and `sortColumn` are used; `@namespace` keys are not, and `:warnings` says so |
+| Per-context files in `clusters/<cluster>/<context>/` | `config.yaml`, `aliases.yaml`, `hotkeys.yaml` and `plugins.yaml` are used; an entry replaces the global one of the same name |
+| `hotkeys.yaml`, `jumps.yaml` | Applied ([details](docs/KEYBINDINGS.md)) |
+| Active namespace and view | Kept in `state.yaml`, per context |
+| Pulses, popeye, benchmarks, image scans | `:pulses` is built in; popeye, benchmarks and image scans are not available |
+
+The keys of `config.yaml` (`k9s:`) and of the per-context file:
+
+| Setting | In k9rs |
+|---|---|
+| `readOnly`, `ui.enableMouse`, `ui.headless`, `ui.logoless`, `ui.skin`, `defaultView`, `shellPod`, `portForwardAddress`, context `readOnly`, `skin`, `portForwardAddress`, `namespace.favorites`, `namespace.lockFavorites`, `featureGates.nodeShell` | Used |
+| `logger.tail`, `buffer`, `sinceSeconds`, `textWrap`, `disableAutoscroll`, `showTime`, `columnLock`, `logBufferSize` | Used. With `columnLock: false` (the default) new lines scroll a followed log back to its first column |
+| context `proxy.address` | The API server is reached through it (`http://` or `socks5://`); an unusable address stops the connection |
+| `noExitOnCtrlC` | Used; `:q` still quits |
+| `thresholds` | `%CPU` and `%MEM` cells turn the warning or error colour of the skin |
+| `screenDumpDir` | Saved logs go to `<dir>/<cluster>/<context>/`; default `<state dir>/screen-dumps` |
+| `apiServerTimeout` | Limit on connecting and on waiting for each answer (watches and logs then run on) |
+| `liveViewAutoRefresh` | YAML and describe views fetch their object again every `refreshRate` seconds |
+| `refreshRate` | Only paces that refresh: k9rs watches instead of polling (`--refresh` sets the metrics interval) |
+| `ui.crumbsless`, `ui.logo` and context `logo` (ASCII art, up to 7 lines), `ui.invert`, `ui.defaultsToFullScreen`, `ui.useFullGVRTitle` | Used. `invert` flips the HSL lightness (k9s uses Oklch) of a skin's RGB colours and of black, white and grey; other named or numbered terminal colours, which the built-in theme mostly uses, stay |
+| `ui.reactive` | `config.yaml`, skins and per-context configs are watched while running. Columns and sort apply when a view is next opened; mouse, frame rate, kubeconfig list and `noExitOnCtrlC` need a restart |
+| `gpuVendors`, `disablePodCounting` | Used |
+| context `view.active` | The view opened when `state.yaml` remembers none; `-c` wins at start |
+| `ui.splashless`, `ui.noIcons`, `skipLatestRevCheck` | Nothing to switch off: k9rs has no splash screen, draws no emoji icons and never checks for releases. Setting them `false` adds none of these |
+| `maxConnRetry` | Not supported (`:warnings` says so when it is not 5): k9rs does not quit when it loses the cluster |
+| `imageScans` | Not supported (`:warnings` says so when enabled) |
 
 k9rs-only settings go under `k9rs:` in `config.yaml`, for example
 `restore_port_forwards: true` to restart saved forwards on connect, `fps`,
-`keymap: vim`, and `sync_kubectl_context` (which **modifies your kubeconfig**).
+`keymap: vim`, `debug: {image: …}` for debug containers,
+`allowReadOnlyOverride: true` to let `:readonly off` lift a configured
+`readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**).
 
 ## Docs
 

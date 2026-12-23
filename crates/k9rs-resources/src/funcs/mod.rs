@@ -18,6 +18,41 @@ mod pod;
 mod storage;
 mod workload;
 
+/// The GPU resources known out of the box (k9s `KnownGPUVendors`).
+const GPU_RESOURCES: [&str; 4] = [
+    "nvidia.com/gpu",
+    "nvidia.com/gpu.shared",
+    "amd.com/gpu",
+    "gpu.intel.com/i915",
+];
+
+static EXTRA_GPU: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// Count these resources in the GPU columns too (`k9s.gpuVendors`). Replaces
+/// what an earlier call added.
+pub fn set_extra_gpu_resources(names: Vec<String>) {
+    *EXTRA_GPU
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = names;
+}
+
+/// The first GPU resource of `list` (a resource-name → quantity map) that
+/// `wanted` accepts.
+fn gpu_value(
+    list: &serde_json::Value,
+    wanted: impl Fn(&str) -> bool,
+) -> Option<&serde_json::Value> {
+    let extra = EXTRA_GPU
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    GPU_RESOURCES
+        .iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+        .filter(|name| wanted(name))
+        .find_map(|name| list.get(name))
+}
+
 pub(crate) mod util;
 
 /// Result of a health function: coarse [`Health`] plus the k9s `VALID` message.
@@ -124,4 +159,18 @@ pub(crate) use pod::container_objects;
 /// Parse an RFC 3339 timestamp value.
 pub(crate) fn ts(v: Option<&Value>) -> Option<Timestamp> {
     v?.as_str()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_gpu_resources_are_counted() {
+        let list = serde_json::json!({"acme.com/gpu": "2"});
+        assert_eq!(gpu_value(&list, |_| true), None);
+        set_extra_gpu_resources(vec!["acme.com/gpu".into()]);
+        assert_eq!(gpu_value(&list, |_| true), Some(&serde_json::json!("2")));
+        set_extra_gpu_resources(Vec::new());
+    }
 }

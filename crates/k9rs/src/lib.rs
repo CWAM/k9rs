@@ -47,6 +47,7 @@ pub mod palette;
 pub mod pf;
 pub mod pipe;
 pub mod plugin_exec;
+pub mod prefs;
 pub mod pulses;
 pub mod root;
 pub mod secret;
@@ -54,6 +55,7 @@ pub mod shell;
 pub mod startup;
 pub mod terminal_title;
 pub mod theme_setup;
+pub mod user_config;
 pub mod xray;
 
 #[cfg(test)]

@@ -116,27 +116,14 @@ fn node_mem_pct(c: &Ctx<'_>) -> CellValue {
 fn gpu(node: &Value, list: &str, shared: bool) -> CellValue {
     let Some(map) = node
         .pointer(&format!("/status/{list}"))
-        .and_then(Value::as_object)
+        .filter(|m| m.is_object())
     else {
         return text(NA);
     };
-    let n = map
-        .iter()
-        .filter(|(k, _)| {
-            [
-                "nvidia.com/gpu",
-                "nvidia.com/gpu.shared",
-                "amd.com/gpu",
-                "gpu.intel.com/i915",
-            ]
-            .contains(&k.as_str())
-                && k.ends_with("shared") == shared
-        })
-        .filter_map(|(_, v)| v.as_str())
-        .filter_map(|s| Quantity::parse(s).ok())
-        .map(Quantity::as_bytes)
-        .next()
-        .unwrap_or(0);
+    let n = super::gpu_value(map, |k| k.ends_with("shared") == shared)
+        .and_then(Value::as_str)
+        .and_then(|s| Quantity::parse(s).ok())
+        .map_or(0, Quantity::as_bytes);
     text(if n == 0 { NA.to_owned() } else { n.to_string() })
 }
 

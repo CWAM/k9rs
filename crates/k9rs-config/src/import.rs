@@ -530,9 +530,19 @@ pub fn plan_import(d: &Discovery) -> ImportPlan {
                 context: c.context.clone(),
             },
             c.path.clone(),
-            dp,
+            dp.clone(),
             false,
         );
+        for (name, kind) in [
+            ("aliases.yaml", ItemKind::Aliases),
+            ("hotkeys.yaml", ItemKind::Hotkeys),
+            ("plugins.yaml", ItemKind::Plugins),
+        ] {
+            let src = c.path.with_file_name(name);
+            if src.is_file() {
+                push(kind, src, dp.with_file_name(name), true);
+            }
+        }
     }
     for k in &d.kubeconfigs {
         plan.items.push(ImportItem {

@@ -191,7 +191,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - *Note:* `:events` lists events, `d` describe ends with the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
 - [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
-  - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. There is no miette source snippet in the UI, and files are not re-checked while running.
+  - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. Enter on a row shows the offending line. Files are re-checked while running with `ui.reactive`.
 
 **Exit (measured on KWOK):**
 - With 50k pods across all namespaces, the first rows render ≤ 1 s after watch sync.
@@ -234,7 +234,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
   - key-conflict detection for plugins (#4234)
-  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are not read.
+  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are read too.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
   - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
 - [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).

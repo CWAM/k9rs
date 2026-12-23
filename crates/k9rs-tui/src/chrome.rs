@@ -51,10 +51,14 @@ pub struct ChromeOptions {
     pub headless: bool,
     /// Hide the logo (`--logoless`).
     pub logoless: bool,
+    /// Hide the breadcrumbs (`--crumbsless`).
+    pub crumbsless: bool,
 }
 
 /// The two-row logo drawn at the right of the header.
 pub const LOGO: [&str; 2] = ["█▄▀ ▀▀█ █▀▄ █▀▀", "█ █ ▄▄█ █▀▄ ▄▄█"];
+/// Most rows a custom logo may take.
+pub const LOGO_MAX_HEIGHT: u16 = 7;
 /// Narrowest terminal that still has room for the logo next to the header text.
 pub const LOGO_MIN_WIDTH: u16 = 80;
 
@@ -72,6 +76,8 @@ pub struct Header {
     pub info: HeaderInfo,
     /// Draw the logo when the terminal is wide enough (default `true`).
     pub logo: bool,
+    /// Custom ASCII art drawn instead of [`LOGO`] (`ui.logo`); empty for none.
+    pub art: Vec<String>,
     conn: ConnState,
     tz: TimeZone,
 }
@@ -91,9 +97,18 @@ impl Header {
         Self {
             info: HeaderInfo::default(),
             logo: true,
+            art: Vec::new(),
             conn: ConnState::default(),
             tz: TimeZone::system(),
         }
+    }
+
+    /// Rows the header takes: more than [`Self::HEIGHT`] only for tall art.
+    pub fn height(&self) -> u16 {
+        let art = if self.logo { self.art.len() } else { 0 };
+        u16::try_from(art)
+            .unwrap_or(LOGO_MAX_HEIGHT)
+            .clamp(Self::HEIGHT, LOGO_MAX_HEIGHT)
     }
 
     /// Format stale-since times in `tz` (tests use UTC).
@@ -176,9 +191,18 @@ impl Header {
         }
         frame.render_widget(Paragraph::new(vec![Line::from(l1), Line::from(l2)]), area);
         if self.logo && area.width >= LOGO_MIN_WIDTH && area.height >= 2 {
-            let w = u16::try_from(LOGO[0].chars().count()).unwrap_or(15);
-            let r = Rect::new(area.right() - w, area.y, w, 2);
-            let lines: Vec<Line<'static>> = LOGO
+            let art: Vec<&str> = if self.art.is_empty() {
+                LOGO.to_vec()
+            } else {
+                self.art.iter().map(String::as_str).collect()
+            };
+            let width = art.iter().map(|l| l.width()).max().unwrap_or(0);
+            let width = u16::try_from(width)
+                .unwrap_or(area.width)
+                .min(area.width / 2);
+            let height = u16::try_from(art.len()).unwrap_or(area.height);
+            let r = Rect::new(area.right() - width, area.y, width, height.min(area.height));
+            let lines: Vec<Line<'static>> = art
                 .iter()
                 .map(|l| Line::from(Span::styled((*l).to_owned(), theme.logo)))
                 .collect();

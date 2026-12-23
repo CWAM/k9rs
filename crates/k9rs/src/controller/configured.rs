@@ -7,13 +7,48 @@ use k9rs_config::k9s::Jump;
 use k9rs_core::Action;
 use serde_json::Value;
 
-use super::AppController;
+use super::{AppController, ControllerConfig};
 use crate::command::{self, Command, NsArg};
 use crate::drill::RowFilter;
 use crate::jumps;
 use crate::msg::UiCmd;
+use crate::user_config::{self, UserSettings};
+
+impl ControllerConfig {
+    /// Take over what the companion files say.
+    pub fn apply_user_settings(&mut self, user: UserSettings) {
+        self.aliases = user.aliases;
+        self.registry = user.registry;
+        self.sorts = user.sorts;
+        self.hotkeys = user.hotkeys;
+        self.jumps = user.jumps;
+        self.user_problems = user.problems;
+    }
+}
 
 impl AppController {
+    /// Read the companion files for the connected context, so that its own
+    /// `aliases.yaml`, `hotkeys.yaml` and `plugins.yaml` apply.
+    pub(super) fn load_user_files(&mut self, cluster: &str, context: &str) {
+        if !self.cfg.reload_user_files {
+            return;
+        }
+        let user = user_config::load(self.cfg.config_dir.as_deref(), Some((cluster, context)));
+        let changed = user.problems != self.cfg.user_problems;
+        self.svc.set_plugins(user.plugins.clone());
+        self.ui(UiCmd::Hotkeys(user.hotkeys.clone()));
+        let announcements = user.announcements.clone();
+        self.cfg.apply_user_settings(user);
+        self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();
+        // The same files as before have been announced already.
+        if changed {
+            self.flash_problems();
+            for text in announcements {
+                self.err(text);
+            }
+        }
+    }
+
     /// Run a hot key's command. Without `keepHistory` the views below are
     /// closed first, as in k9s.
     pub(super) async fn run_hotkey(&mut self, line: &str, keep_history: bool) {

@@ -1,0 +1,214 @@
+//! The settings that act while k9rs runs: preferences, the remembered view,
+//! live refresh and re-reading the config files.
+
+use std::path::Path;
+use std::time::Duration;
+
+use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
+use k9rs_core::{Action, Related};
+
+use super::{AppController, ControllerConfig};
+use crate::command::{self, Command};
+use crate::config_errors::Problem;
+use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::prefs::{self, Prefs};
+use crate::{cluster, kubeconfig_watch, nsstate};
+
+/// What `config.yaml` is layered from.
+#[derive(Debug, Clone)]
+pub struct ConfigSource {
+    /// The process environment.
+    pub env: Env,
+    /// Command-line overrides.
+    pub cli: CliOverrides,
+}
+
+impl ControllerConfig {
+    /// Take over the parsed `config.yaml` (read from `file`). Returns what it
+    /// asks for that k9rs does not do.
+    pub fn apply_config(&mut self, config: &K9rsConfig, file: Option<&Path>) -> Vec<Problem> {
+        k9rs_resources::funcs::set_extra_gpu_resources(prefs::gpu_resources(config));
+        self.settings = config.k9s.clone();
+        self.initial_explicit = !config.default_view.is_empty();
+        if self.initial_explicit {
+            self.initial_command.clone_from(&config.default_view);
+        }
+        self.views.clone_from(&config.k9rs.views);
+        self.default_filters
+            .clone_from(&config.k9rs.default_filters);
+        self.logger = config.logger.clone();
+        self.json_pretty = config.k9rs.logs.json_pretty;
+        self.sync_kubectl_context = config.k9rs.sync_kubectl_context;
+        self.allow_read_only_override |= config.k9rs.allow_read_only_override;
+        if let Some(timeout) = prefs::api_timeout(config) {
+            self.connect.timeout = timeout;
+            self.connect.request_timeout = Some(timeout);
+        }
+        let mut exec = (*self.exec).clone();
+        exec.shell_pod.clone_from(&config.shell_pod);
+        exec.port_forward_address
+            .clone_from(&config.port_forward_address);
+        exec.debug_image.clone_from(&config.k9rs.debug.image);
+        self.exec = std::sync::Arc::new(exec);
+        prefs::unsupported(config, file)
+    }
+
+    /// Where saved logs of `context` (`cluster`, `context`) go.
+    pub(super) fn dump_dir(&self, context: Option<(&str, &str)>) -> Option<std::path::PathBuf> {
+        let env = &self.source.as_ref()?.env;
+        Some(paths::screen_dump_dir(
+            env,
+            &self.settings.screen_dump_dir,
+            context,
+        ))
+    }
+}
+
+impl AppController {
+    /// The preferences in effect, to the TUI.
+    pub(super) fn send_prefs(&mut self) {
+        let prefs = Prefs::new(&self.cfg.settings, &self.context_logo);
+        self.ui(UiCmd::Prefs(prefs));
+        let live = self.cfg.settings.live_view_auto_refresh;
+        if live != self.live_refresh.is_some() {
+            self.live_refresh = live.then(|| {
+                let every =
+                    Duration::from_secs_f32(self.cfg.settings.refresh_rate.clamp(1.0, 60.0));
+                let mut i = tokio::time::interval(every);
+                i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                i
+            });
+        }
+    }
+
+    /// Fetch the object of the open YAML or describe view again.
+    pub(super) async fn refresh_live_detail(&mut self) {
+        let Some(live) = &self.live else { return };
+        let Some(top) = self.views.last() else { return };
+        let Some(detail) = &top.detail else { return };
+        if !matches!(top.extra, super::Extra::None) {
+            return;
+        }
+        let text = |p: &str| detail.obj.pointer(p).and_then(serde_json::Value::as_str);
+        let Some(name) = text("/metadata/name") else {
+            return;
+        };
+        let namespace = text("/metadata/namespace");
+        let client = live.session.client();
+        // A vanished object keeps its last state on screen.
+        let Ok(obj) = cluster::fetch_object(client, &top.gvr, namespace, name).await else {
+            return;
+        };
+        let related = if detail.intent == Intent::Describe {
+            self.related_for(&top.gvr, &obj).await
+        } else {
+            Related::default()
+        };
+        if obj == detail.obj && related == detail.related {
+            return;
+        }
+        if let Some(detail) = self.views.last_mut().and_then(|v| v.detail.as_mut()) {
+            detail.obj = obj;
+            detail.related = related;
+        }
+        self.refresh_detail();
+    }
+
+    /// Keep the view a `:command` opened, to start there next time.
+    pub(super) fn remember_view(&self, command: &str) {
+        let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
+            return;
+        };
+        let Some(Command::Resource(r)) = command::parse(command) else {
+            return;
+        };
+        if r.context.is_some() || self.resolve(&r.resource).is_none() {
+            return;
+        }
+        if let Err(e) = nsstate::save_view(path, &live.cluster, &live.context, &r.resource) {
+            tracing::warn!(error = %e, "cannot persist the view");
+        }
+    }
+
+    /// The view to open on the connected context: the one last open, else the
+    /// context config's `view.active`.
+    pub(super) fn last_view(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        self.cfg
+            .state_path
+            .as_deref()
+            .and_then(|p| nsstate::load_view(p, &live.cluster, &live.context))
+            .or_else(|| Some(self.context_view.clone()).filter(|v| !v.is_empty()))
+    }
+
+    /// `ui.reactive`: tell the controller when a config file changes.
+    pub fn watch_config(&mut self, tx: tokio::sync::mpsc::UnboundedSender<CtlMsg>) {
+        let Some(dir) = self.cfg.config_dir.clone() else {
+            return;
+        };
+        if !self.cfg.settings.ui.reactive {
+            return;
+        }
+        // Globs name the directories to watch; the context files have theirs.
+        let mut inputs = vec![
+            dir.join("config.yaml"),
+            dir.join("skins/*.yaml"),
+            dir.join("plugins/*.yaml"),
+        ];
+        for c in self.cfg.kubeconfigs.contexts() {
+            inputs.push(paths::context_config_path(&dir, &c.cluster, &c.name));
+        }
+        let changed = move || tx.send(CtlMsg::ConfigChanged).is_ok();
+        match kubeconfig_watch::watch(&inputs, kubeconfig_watch::DEBOUNCE, changed) {
+            Ok(w) => self.config_watcher = Some(w),
+            Err(e) => tracing::warn!(error = %e, "config changes will not be noticed"),
+        }
+    }
+
+    /// Read `config.yaml`, the companion files and the skin again.
+    pub(super) fn reload_config(&mut self) {
+        let Some(source) = self.cfg.source.clone() else {
+            return;
+        };
+        let loaded = K9rsConfig::load(&source.env);
+        let mut problems: Vec<Problem> =
+            loaded.warnings.iter().map(Problem::from_warning).collect();
+        // A broken file (often half-written) changes nothing.
+        let broken = loaded
+            .warnings
+            .iter()
+            .any(|w| w.message.starts_with("skipped: "));
+        if !broken {
+            let mut config = loaded.config;
+            config.apply_cli(&source.cli);
+            let read_only = self.cfg.state.read_only;
+            problems.extend(self.cfg.apply_config(&config, loaded.path.as_deref()));
+            self.cfg.state.read_only = config.read_only;
+            if let Some(themes) = &mut self.cfg.themes {
+                themes.config_skin.clone_from(&config.ui.skin);
+                themes.invert = config.ui.invert;
+            }
+            if read_only != config.read_only {
+                self.apply_context_read_only(self.context_read_only);
+            }
+        }
+        let changed = problems != self.cfg.problems;
+        self.cfg.problems = problems;
+        self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();
+        if changed {
+            self.flash_problems();
+        } else {
+            self.act(Action::Status("configuration reloaded".into()));
+        }
+        let Some(live) = &self.live else { return };
+        let (cluster, context) = (live.cluster.clone(), live.context.clone());
+        if let Some(dir) = &self.cfg.config_dir {
+            let file = crate::theme_setup::context_config(dir, &cluster, &context);
+            let file = file.unwrap_or_default();
+            self.context_logo = file.logo;
+        }
+        self.load_user_files(&cluster, &context);
+        self.apply_skin(&context);
+        self.send_prefs();
+    }
+}
