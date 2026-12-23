@@ -10,7 +10,6 @@ may have been fixed in passing; check before working on it.
   - On Windows the stdin reader thread swallows the first key after a session.
   - A node-shell pod is left behind if k9rs is killed mid-session.
   - Restored forwards show an empty CONTAINER column.
-- **Multi-namespace views:** `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
@@ -52,7 +51,7 @@ may have been fixed in passing; check before working on it.
   - a PTY test for the `P` source list.
 - **Pulses:** the pods tile should open a phase-filtered list.
 - **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
-- **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
+- **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.

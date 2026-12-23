@@ -1,6 +1,9 @@
 //! `:capacity`: the [`CapacityView`] in the app and the task feeding it from
 //! node and pod watches plus usage metrics. Changes are folded into a new
 //! report at most once per [`DEBOUNCE`]; closing the view releases the watches.
+//!
+//! In a namespace scope only the pods of those namespaces are watched and
+//! counted, and nodes show no usage: node metrics cover every pod on a node.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -17,6 +20,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::live::fill_metrics;
+use crate::multi::Watch;
 use crate::pulses::Mirror;
 
 /// Minimum time between two reports.
@@ -30,10 +34,11 @@ const TICK: Duration = Duration::from_millis(100);
 pub struct SharedCapacity(Arc<Mutex<CapacityView>>);
 
 impl SharedCapacity {
-    /// A view that is still loading.
-    pub fn new(theme: Theme) -> Self {
+    /// A view that is still loading; `scope` names the namespaces it is
+    /// limited to.
+    pub fn new(theme: Theme, scope: Option<String>) -> Self {
         Self(Arc::new(Mutex::new(
-            CapacityView::default().with_theme(theme),
+            CapacityView::default().with_theme(theme).with_scope(scope),
         )))
     }
 
@@ -62,16 +67,24 @@ impl Component for SharedCapacity {
 pub struct CapacityArgs {
     /// Nodes watch.
     pub nodes: SharedSubscription,
-    /// Pods watch (all namespaces).
-    pub pods: SharedSubscription,
-    /// Node metrics.
-    pub node_metrics: MetricsSubscription,
+    /// Pods watch of the scope.
+    pub pods: Watch,
+    /// Node metrics; `None` when the scope is not the whole cluster.
+    pub node_metrics: Option<MetricsSubscription>,
     /// Pod metrics.
     pub pod_metrics: MetricsSubscription,
     /// The view to feed.
     pub view: SharedCapacity,
     /// Where redraw requests go.
     pub tx: UnboundedSender<Action>,
+}
+
+/// [`next_metrics`] of a subscription there may not be.
+async fn next_node_metrics(sub: Option<&mut MetricsSubscription>) -> MetricsState {
+    match sub {
+        Some(s) => next_metrics(s).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Wait for the next poll; a closed channel never yields again.
@@ -102,8 +115,8 @@ pub async fn run(mut a: CapacityArgs) {
     loop {
         tokio::select! {
             Some(e) = a.nodes.recv_shared() => dirty |= apply(&mut nodes, e, &a.tx),
-            Some(e) = a.pods.recv_shared() => dirty |= apply(&mut pods, e, &a.tx),
-            state = next_metrics(&mut a.node_metrics) => {
+            Some(e) = a.pods.recv() => dirty |= apply(&mut pods, e, &a.tx),
+            state = next_node_metrics(a.node_metrics.as_mut()) => {
                 node_usage = state;
                 dirty = true;
             }

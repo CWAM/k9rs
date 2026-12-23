@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! command  := special | resource { arg }
-//! panel    := ("pulses" | "pu") [namespace] | "capacity" | "cap" | "pipe"
+//! panel    := ("pulses" | "pu") [namespace] | ("capacity" | "cap") [namespace] | "pipe"
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "history" | "ctx" [name] | "ns" [nss]
 //! xray     := "xray" resource [namespace]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
@@ -107,7 +107,7 @@ pub enum Command {
     /// `:pulses [ns]`, `:pu`.
     Pulses(Option<NsArg>),
     /// `:capacity`, `:cap`.
-    Capacity,
+    Capacity(Option<NsArg>),
     /// `:pipe` (also the `|` key of the log view).
     Pipe,
     /// `:ctx [name]`.
@@ -254,7 +254,9 @@ pub fn parse(input: &str) -> Option<Command> {
         "pulses" | "pulse" | "pu" => {
             return Some(Command::Pulses(rest.first().map(|s| ns_arg(s))));
         }
-        "capacity" | "cap" => return Some(Command::Capacity),
+        "capacity" | "cap" => {
+            return Some(Command::Capacity(rest.first().map(|s| ns_arg(s))));
+        }
         k9rs_tui::log_view::PIPE_COMMAND => return Some(Command::Pipe),
         "ctx" | "context" | "contexts" => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));

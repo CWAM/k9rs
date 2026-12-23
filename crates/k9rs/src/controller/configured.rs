@@ -40,7 +40,7 @@ impl AppController {
                 | Command::Aliases
                 | Command::PortForwards
                 | Command::Pulses(_)
-                | Command::Capacity
+                | Command::Capacity(_)
                 | Command::Crd
                 | Command::History
                 | Command::Ctx(None)

@@ -182,6 +182,7 @@ and k9rs says so.
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects; another context is connected in the background (`esc` cancels); in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:capacity [ns\|all]` (`:cap`) | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |

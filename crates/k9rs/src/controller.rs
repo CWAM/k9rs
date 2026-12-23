@@ -763,7 +763,10 @@ impl AppController {
         // Views without their own history target are reopened by their command.
         let again = matches!(
             &cmd,
-            Command::Xray { .. } | Command::PortForwards | Command::Pulses(_) | Command::Capacity
+            Command::Xray { .. }
+                | Command::PortForwards
+                | Command::Pulses(_)
+                | Command::Capacity(_)
         ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
             || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
         let depth = self.views.len();
@@ -775,7 +778,7 @@ impl AppController {
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
             Command::Pulses(ns) => self.open_pulses(ns),
-            Command::Capacity => self.open_capacity(),
+            Command::Capacity(ns) => self.open_capacity(ns),
             Command::Pipe => self.ask_pipe(),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
