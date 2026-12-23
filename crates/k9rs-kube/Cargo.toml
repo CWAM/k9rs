@@ -32,9 +32,9 @@ tempfile.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-k9rs-fakeapi.workspace = true
+k9rs-fakeapi = { path = "../k9rs-fakeapi" }
 tokio-tungstenite.workspace = true
-k9rs-testkit.workspace = true
+k9rs-testkit = { path = "../k9rs-testkit" }
 tokio = { workspace = true, features = ["test-util", "io-std", "signal"] }
 
 # kube needs a k8s-openapi version feature selected by some crate in the build.

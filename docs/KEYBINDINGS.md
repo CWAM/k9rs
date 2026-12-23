@@ -3,7 +3,7 @@
 Sources: the action table (`crates/k9rs-resources/src/actions.rs`), the keymap
 (`crates/k9rs-tui/src/keymap.rs`) and the view key handlers. An action appears
 only on kinds that support it; the footer shows what applies. `shift-x` means
-typing `X`. Keys cannot be remapped, except that `k9rs.keymap: vim` in `config.yaml`
+typing `X`. Built-in keys cannot be moved, except that `k9rs.keymap: vim` in `config.yaml`
 makes the top of a list `g g`, and plugins and hot keys with `override: true`
 may take a built-in key.
 
@@ -123,6 +123,21 @@ A key that is built in or a plugin's is not bound without `override: true`;
 this is reported at start. `ctrl-c` cannot be taken. `$NAME`, `$NAMESPACE`,
 `$CONTEXT` and `$CLUSTER` in the command stand for the selected row and the
 connection. Bound hot keys are listed in `:help`.
+
+### When a plugin or hot key wants a built-in key
+
+k9rs has more built-in actions than k9s, so a k9s plugin can ask for a key
+that k9rs already uses (for example `shift-d`, which adds a debug container on
+pods). The built-in action wins by default: the plugin is skipped, a message
+names it at start, and `:warnings` says how to fix it. Either
+
+- add `override: true` to the plugin (or hot key) to take the key in the
+  views it applies to; the built-in action is then not on that key there, or
+- give the plugin another `shortCut`.
+
+Two plugins on the same key in overlapping views: the one with
+`override: true` keeps it, else the one whose name sorts first; `:warnings`
+names the hidden one.
 
 `jumps.yaml` changes what `enter` does on a kind:
 

@@ -12,6 +12,7 @@ may have been fixed in passing; check before working on it.
   - Restored forwards show an empty CONTAINER column.
 - **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
+- **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 
@@ -76,16 +77,16 @@ See `docs/redundancy-report.md`. Open owners to decide:
 
 ## Release readiness
 
+- **Repository home:** every URL says `github.com/k9rs/k9rs`; pick the real owner first ([PUBLISHING.md](PUBLISHING.md) section 0).
 - **Unfilled placeholders:**
   - the Homebrew tap repo `k9rs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
   - the Nix `fakeHash`;
   - AUR `SKIP` sums;
   - winget `InstallerSha256`.
-  See `docs/RELEASING.md`.
-- **Can't publish to crates.io yet:**
-  - `k9rs-kube`, `k9rs-tui` and `k9rs-mcp` have versioned dev-dependencies on unpublished crates (`k9rs-testkit`, `k9rs-fakeapi`), which must become path-only;
-  - `k9rs-testkit` needs `publish = false`.
-- **`k9rs-mcp` is in the release:** cargo-dist builds and releases it alongside `k9rs`, with its own archives and Homebrew formula. Decide whether to keep that, or set `[package.metadata.dist] dist = false`.
+  The one-off setup for each is in [PUBLISHING.md](PUBLISHING.md).
+- **crates.io:** ready. `cargo publish --workspace --dry-run` passes (test crates are path-only dev-dependencies, `k9rs-testkit` has `publish = false`).
+- **`k9rs-mcp` ships in the release** with its own archives and Homebrew formula (decided 2026-12-23).
+- **Trusted Publishing for crates.io** (no stored token): needs a publish job in CI after the first manual publish.
 - **Unverified:**
   - the musl builds, which need `rustup target add`, blocked in the sandbox (and the ring/aws-lc-sys C builds under musl are a risk);
   - Docker, Nix, makepkg, winget, `cargo binstall`;

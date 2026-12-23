@@ -29,5 +29,5 @@ serde_json.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-k9rs-testkit.workspace = true
+k9rs-testkit = { path = "../k9rs-testkit" }
 serde_json.workspace = true

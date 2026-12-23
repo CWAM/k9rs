@@ -9,6 +9,43 @@ cargo install --path crates/k9rs-mcp
 k9rs-mcp --context my-dev-cluster
 ```
 
+## How it works
+
+MCP is a small protocol that lets an AI app (the *client*: Claude Desktop,
+Claude Code, others) call tools that a separate program (the *server*: this
+binary) provides. With the stdio transport there is no network port:
+
+1. The client starts `k9rs-mcp` as a child process, with the command and
+   arguments from its config, and talks to it over stdin and stdout. Each
+   line is one JSON-RPC 2.0 message. Logs and the audit trail go to stderr,
+   so they never mix with the protocol.
+2. **Handshake.** The client sends `initialize`; the server answers with its
+   name, version and capabilities (tools only), plus short instructions for
+   the model.
+3. **Discovery.** The client sends `tools/list`. The server returns each tool's
+   name, a one-line description and a JSON Schema of its arguments
+   (`src/tools.rs`). The client shows these to the model. Without
+   `--allow-write` the mutating tools are not in the list at all.
+4. **Calls.** When the model decides a tool helps, the client sends
+   `tools/call` with the name and arguments, for example
+   `{"name":"get_logs","arguments":{"pod":"web-1","tail_lines":200}}`.
+   The server checks them, makes the Kubernetes API calls through the same
+   `k9rs-kube` client and `k9rs-resources` descriptors as the TUI, redacts
+   Secrets (`src/sanitize.rs`), trims the result to `--max-response-bytes`,
+   and returns it as text. Errors (RBAC denied, not found, timeout) come back
+   as tool errors the model can read and react to.
+5. The client closes stdin when the chat ends, and the server exits.
+
+The model never talks to the cluster directly and never sees your
+kubeconfig: it only sees tool descriptions and tool results. The
+[`rmcp`](https://crates.io/crates/rmcp) crate does the JSON-RPC framing;
+`src/server.rs` implements its `ServerHandler` (handshake, list, dispatch) and
+`src/read.rs` / `src/write.rs` hold the tools.
+
+To watch the messages yourself, run the MCP Inspector:
+`npx @modelcontextprotocol/inspector k9rs-mcp --kubeconfig target/e2e/kubeconfig --context kind-k9rs-e2e`
+(the throwaway cluster from `cargo xtask e2e --keep`, or any context of yours).
+
 ## Client configuration
 
 Claude Desktop (`claude_desktop_config.json`), or a project's `.mcp.json` for
