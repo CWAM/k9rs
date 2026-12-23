@@ -20,6 +20,9 @@ pub enum ConnState {
         /// When the last event arrived.
         since: Timestamp,
     },
+    /// The API server refused to list or watch (`403`); the message is the
+    /// server's. Not retried.
+    Forbidden(String),
     /// Unrecoverable; message is user-facing.
     Failed(String),
 }

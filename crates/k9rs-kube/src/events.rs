@@ -14,7 +14,7 @@ use crate::util::{api_resource, convert_event};
 /// (`involvedObject.uid=…`), in `namespace` or in all namespaces.
 ///
 /// The server does the filtering, so only that object's events are sent. A
-/// `403` ends the watch with a `Failed` status.
+/// `403` ends the watch with a `Forbidden` status.
 pub fn watch_events(client: Client, namespace: Option<&str>, field_selector: &str) -> Subscription {
     let (tx, rx) = mpsc::channel(1024);
     let ar = api_resource(&k9rs_core::Gvr::new("", "v1", "events"));
@@ -35,7 +35,7 @@ pub fn watch_events(client: Client, namespace: Option<&str>, field_selector: &st
                     (convert_event(ev), false)
                 }
                 Err(e) if crate::reflector::is_forbidden(&e) => (
-                    WatchEvent::Status(ConnState::Failed(format!("forbidden: {e}"))),
+                    WatchEvent::Status(ConnState::Forbidden(e.to_string())),
                     true,
                 ),
                 Err(e) => {

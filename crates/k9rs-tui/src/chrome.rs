@@ -126,6 +126,7 @@ impl Header {
                 format!("◌ stale since {}", hms(*since, &self.tz)),
                 theme.conn_warn,
             ),
+            ConnState::Forbidden(msg) => (format!("✖ forbidden: {msg}"), theme.conn_error),
             ConnState::Failed(msg) => (format!("✖ {msg}"), theme.conn_error),
         }
     }

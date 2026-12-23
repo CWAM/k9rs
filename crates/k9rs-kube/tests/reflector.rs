@@ -150,7 +150,7 @@ async fn forbidden_cluster_wide_falls_back_to_namespace() {
     // Someone who needs all namespaces is told it failed.
     let mut all = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
     let seen = recv_until(&mut all.rx, |e| {
-        matches!(e, WatchEvent::Status(ConnState::Failed(_)))
+        matches!(e, WatchEvent::Status(ConnState::Forbidden(_)))
     })
     .await;
     assert!(!seen.is_empty());

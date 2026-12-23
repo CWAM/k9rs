@@ -689,7 +689,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
     // The current task is `w.pump`; just forget it. Abort only the idle timer.
     w.pump = None;
     w.abort_tasks();
-    let failed = ConnState::Failed(format!("forbidden: {message}"));
+    let failed = ConnState::Forbidden(message.to_owned());
     if key.scope == ScopeKey::All {
         st.forbidden.insert(key.gvr.clone());
     }

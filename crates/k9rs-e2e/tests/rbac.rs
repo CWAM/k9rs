@@ -1,10 +1,8 @@
 //! RBAC-restricted access (skipped unless `K9RS_E2E_KUBECONFIG` is set).
 //!
 //! Uses a `TokenRequest` for the fixture `ServiceAccount` `restricted`, which may read pods in
-//! `k9rs-e2e` only. Current `k9rs-kube` behaviour, asserted here and expected to improve:
-//! a forbidden list is *not* surfaced as a distinct error; the watcher retries with backoff, so
-//! the subscription reports `Reconnecting` and never completes its initial list.
-//! TODO(phase-2): when `k9rs-kube` reports a Forbidden state, assert it instead.
+//! `k9rs-e2e` only. A forbidden list is reported as `ConnState::Forbidden`: the watch is not
+//! retried and no initial list arrives.
 
 use k8s_openapi::api::authentication::v1::{TokenRequest, TokenRequestSpec};
 use k8s_openapi::api::core::v1::ServiceAccount;
@@ -66,7 +64,7 @@ async fn cluster_wide_watch_degrades_with_restricted_token() {
     let res = initial_snapshot(&mut sub, Duration::from_secs(15)).await;
     let err = res.expect_err("cluster-wide pod list must be forbidden for the restricted SA");
     assert!(
-        err.contains("Reconnecting"),
-        "expected the subscription to report Reconnecting, got: {err}"
+        err.starts_with("forbidden: "),
+        "expected the subscription to report Forbidden, got: {err}"
     );
 }
