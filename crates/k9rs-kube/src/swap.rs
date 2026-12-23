@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use http::{Request, Response};
@@ -17,6 +18,7 @@ use tokio::sync::watch;
 struct Forward {
     current: Arc<RwLock<Client>>,
     auth_failures: Arc<watch::Sender<u64>>,
+    timeout: Option<Duration>,
 }
 
 impl tower::Service<Request<Body>> for Forward {
@@ -35,8 +37,17 @@ impl tower::Service<Request<Body>> for Forward {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let failures = self.auth_failures.clone();
+        let timeout = self.timeout;
         Box::pin(async move {
-            let result = client.send(request).await;
+            let send = client.send(request);
+            let result = match timeout {
+                Some(after) => tokio::time::timeout(after, send).await.unwrap_or_else(|_| {
+                    Err(kube::Error::Service(
+                        format!("no answer from the API server within {after:?}").into(),
+                    ))
+                }),
+                None => send.await,
+            };
             if let Err(e) = &result
                 && is_auth_error(e)
             {
@@ -75,11 +86,12 @@ pub struct ClientSwapper {
 impl ClientSwapper {
     /// Wrap `inner`: the returned client (and every clone of it) sends through
     /// whatever connection the swapper currently holds.
-    pub fn wrap(inner: Client) -> (Client, Self) {
+    pub fn wrap(inner: Client, timeout: Option<Duration>) -> (Client, Self) {
         let namespace = inner.default_namespace().to_owned();
         let forward = Forward {
             current: Arc::new(RwLock::new(inner)),
             auth_failures: Arc::new(watch::Sender::new(0)),
+            timeout,
         };
         let outer = Client::new(forward.clone(), namespace);
         (outer, Self { forward })
@@ -97,5 +109,21 @@ impl ClientSwapper {
     /// Counts requests that failed because no credentials could be obtained.
     pub fn auth_failures(&self) -> watch::Receiver<u64> {
         self.forward.auth_failures.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_server_times_out() {
+        let silent = tower::service_fn(|_: Request<Body>| {
+            std::future::pending::<Result<Response<Body>, std::convert::Infallible>>()
+        });
+        let after = Duration::from_secs(3);
+        let (client, _) = ClientSwapper::wrap(Client::new(silent, "default"), Some(after));
+        let err = client.apiserver_version().await.unwrap_err();
+        assert!(err.to_string().contains("no answer"), "{err}");
     }
 }

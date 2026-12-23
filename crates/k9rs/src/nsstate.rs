@@ -28,6 +28,30 @@ pub fn save(path: &Path, cluster: &str, context: &str, ns: String) -> Result<(),
     })
 }
 
+/// The command of the view last opened on `context`.
+pub fn load_view(path: &Path, cluster: &str, context: &str) -> Option<String> {
+    let state = StateFile::load(path).ok()?;
+    let view = state.context(cluster, context)?.view.clone();
+    (!view.is_empty()).then_some(view)
+}
+
+/// Remember the view of `context`.
+///
+/// # Errors
+/// [`StateError`] when the file cannot be read or written.
+pub fn save_view(path: &Path, cluster: &str, context: &str, view: &str) -> Result<(), StateError> {
+    StateFile::update(path, |st| {
+        let old = st.context(cluster, context).cloned().unwrap_or_default();
+        view.clone_into(
+            &mut st
+                .contexts
+                .entry(format!("{cluster}/{context}"))
+                .or_insert(old)
+                .view,
+        );
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

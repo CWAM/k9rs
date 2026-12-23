@@ -53,6 +53,7 @@ impl Suspender {
 }
 
 /// Owns the root component and drives the loop.
+#[allow(clippy::struct_excessive_bools)]
 pub struct App {
     suspend_tx: UnboundedSender<SuspendJob>,
     suspend_rx: UnboundedReceiver<SuspendJob>,
@@ -61,6 +62,7 @@ pub struct App {
     tx: UnboundedSender<Action>,
     rx: UnboundedReceiver<Action>,
     should_quit: bool,
+    ignore_ctrl_c: bool,
     dirty: bool,
     mouse: bool,
 }
@@ -78,6 +80,7 @@ impl App {
             tx,
             rx,
             should_quit: false,
+            ignore_ctrl_c: false,
             dirty: true,
             mouse: false,
         }
@@ -116,6 +119,20 @@ impl App {
                 let _ = self.tx.send(follow_up);
             }
         }
+    }
+
+    /// Keep running on Ctrl-C (`k9s.noExitOnCtrlC`); `:q` still quits.
+    #[must_use]
+    pub fn with_no_exit_on_ctrl_c(mut self, on: bool) -> Self {
+        self.ignore_ctrl_c = on;
+        self
+    }
+
+    /// The action of a terminal event, unless it is a Ctrl-C that is ignored.
+    fn event_action(&self, ev: &Event) -> Option<Action> {
+        let action = map_event(ev)?;
+        let ctrl_c = action == Action::Quit && matches!(ev, Event::Key(_));
+        (!(ctrl_c && self.ignore_ctrl_c)).then_some(action)
     }
 
     /// Cap redraws at `fps` per second (`k9rs.fps`; clamped to 1..=120).
@@ -203,7 +220,7 @@ impl App {
                 ev = events.next() => match ev {
                     Some(Ok(Event::Paste(text))) => self.paste(&text),
                     Some(Ok(Event::Mouse(m))) => if let Some(m) = map_mouse(m) { self.mouse(&m); },
-                    Some(Ok(ev)) => if let Some(a) = map_event(&ev) { self.update(&a); },
+                    Some(Ok(ev)) => if let Some(a) = self.event_action(&ev) { self.update(&a); },
                     Some(Err(e)) => return Err(e),
                     None => break,
                 },
@@ -235,6 +252,16 @@ mod tests {
     use crate::home::Home;
     use k9rs_core::{Key, KeyCode};
     use ratatui::backend::TestBackend;
+
+    #[test]
+    fn ctrl_c_can_be_ignored() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let app = App::new(Box::new(Home::default()));
+        assert_eq!(app.event_action(&ctrl_c), Some(Action::Quit));
+        let app = app.with_no_exit_on_ctrl_c(true);
+        assert_eq!(app.event_action(&ctrl_c), None);
+    }
 
     #[test]
     fn quit_key_sets_flag_via_follow_up() {

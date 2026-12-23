@@ -9,12 +9,6 @@ use super::util::{
 use super::{CellFn, Ctx, HealthFn, HealthReport, ts};
 
 const NODE_LOST: &str = "NodeLost";
-const GPU_VENDORS: [&str; 4] = [
-    "nvidia.com/gpu",
-    "nvidia.com/gpu.shared",
-    "amd.com/gpu",
-    "gpu.intel.com/i915",
-];
 
 fn is_sidecar(c: &Value) -> bool {
     field_str(c, "restartPolicy") == "Always"
@@ -278,9 +272,7 @@ struct Res {
 }
 
 fn gpu_of(list: &Value) -> Quantity {
-    GPU_VENDORS
-        .iter()
-        .find_map(|v| list.get(*v))
+    super::gpu_value(list, |_| true)
         .and_then(Value::as_str)
         .and_then(|s| Quantity::parse(s).ok())
         .unwrap_or_default()

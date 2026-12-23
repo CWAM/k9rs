@@ -47,6 +47,7 @@ pub mod palette;
 pub mod pf;
 pub mod pipe;
 pub mod plugin_exec;
+pub mod prefs;
 pub mod pulses;
 pub mod root;
 pub mod secret;

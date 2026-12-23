@@ -43,6 +43,7 @@ use crate::hotkeys::{self, Hotkeys};
 use crate::logs::{SharedLogView, Window};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi;
+use crate::prefs::Prefs;
 use crate::terminal_title::TerminalTitle;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +122,7 @@ pub struct Root {
     /// Tells the app a table's background job has finished.
     wake: Option<Wake>,
     hotkeys: Arc<Hotkeys>,
+    prefs: Prefs,
 }
 
 /// Called from a worker thread when a table has a new result to draw.
@@ -164,15 +166,33 @@ impl Root {
             replay: None,
             wake: None,
             hotkeys: Arc::default(),
+            prefs: Prefs::default(),
         }
     }
 
-    /// `--headless` / `--logoless`.
+    /// The chrome, logo and view settings.
     #[must_use]
-    pub fn with_chrome(mut self, chrome: ChromeOptions) -> Self {
-        self.shell = self.shell.with_options(chrome);
-        self.chrome = chrome;
+    pub fn with_prefs(mut self, prefs: Prefs) -> Self {
+        self.set_prefs(prefs);
         self
+    }
+
+    fn set_prefs(&mut self, prefs: Prefs) {
+        self.shell.set_options(prefs.chrome);
+        self.shell.header.art.clone_from(&prefs.logo);
+        self.chrome = prefs.chrome;
+        self.prefs = prefs;
+        self.sync_full_screen();
+    }
+
+    fn sync_full_screen(&mut self) {
+        let text = self
+            .views
+            .last()
+            .is_some_and(|v| matches!(v.kind, Kind::Detail | Kind::Log));
+        // Not the "connecting" placeholder.
+        self.shell
+            .set_full_screen(self.prefs.full_screen && text && !self.fresh);
     }
 
     /// Keep the terminal title in step with the context and namespace.
@@ -248,6 +268,7 @@ impl Root {
     fn sync_hints(&mut self) {
         let hints = self.views.last().map(|v| v.hints.clone());
         self.shell.set_extra_hints(hints.unwrap_or_default());
+        self.sync_full_screen();
         if let Some(v) = self.views.last() {
             self.shell.prompt_mut().set_saved_filters(&v.saved);
         }
@@ -268,6 +289,13 @@ impl Root {
             .views
             .last()
             .map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
+        // In place, so that the scroll position stays.
+        if gutter.is_none() && self.shell.replace_top_text(&text) {
+            if let Some(m) = self.views.last_mut() {
+                m.text = Some(text);
+            }
+            return;
+        }
         if !self.shell.pop() {
             // `pop` keeps the last view; drop it so depth holds.
             self.shell.reset_views();
@@ -296,6 +324,7 @@ impl Root {
                         .with_title(title)
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse)
+                        .with_levels(self.prefs.levels)
                         .with_filter(&prepared.filter, prepared.is_default);
                     if let Some(wake) = &self.wake {
                         v = v.with_wake(wake.clone());
@@ -377,6 +406,7 @@ impl Root {
                 }
                 UiCmd::ReadOnly(on) => self.read_only = on,
                 UiCmd::Hotkeys(hotkeys) => self.hotkeys = hotkeys,
+                UiCmd::Prefs(prefs) => self.set_prefs(prefs),
                 UiCmd::PrepareSort {
                     column,
                     newest_first,

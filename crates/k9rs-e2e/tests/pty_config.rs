@@ -122,3 +122,160 @@ fn the_files_of_a_context_apply_to_it_alone() {
     s.term.send(":zz\r");
     s.term.expect("unknown resource");
 }
+
+/// k9rs on the default fake cluster with these files in its config dir.
+fn start_with_files(files: &'static [(&'static str, &'static str)]) -> Option<Session> {
+    let session = Session::start_with(Options::default(), &[], |home| {
+        for (rel, text) in files {
+            write_config(home, rel, text);
+        }
+        Vec::new()
+    })?;
+    session.term.expect("crashloop");
+    Some(session)
+}
+
+#[test]
+fn ui_settings_shape_the_screen() {
+    let Some(mut s) = start_with_files(&[(
+        "config.yaml",
+        "k9s:\n  ui:\n    crumbsless: true\n    logo: MYLOGO\n    useFullGVRTitle: true\n    \
+         defaultsToFullScreen: true\n",
+    )]) else {
+        return;
+    };
+    let screen = s.term.expect("v1/pods(default)");
+    assert!(screen.contains("MYLOGO"), "{screen}");
+    assert!(
+        !screen.contains(" pods(default) "),
+        "crumbs shown:\n{screen}"
+    );
+    s.term.send("y");
+    s.term.expect("apiVersion");
+    s.term.expect_gone("MYLOGO");
+    s.term.send("\x1b");
+    s.term.expect("MYLOGO");
+}
+
+#[test]
+fn ctrl_c_can_be_switched_off() {
+    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  noExitOnCtrlC: true\n")]) else {
+        return;
+    };
+    s.term.send("\x03");
+    s.term.send(":deploy\r");
+    s.term.expect("deployments(default)");
+    s.term.send(":q\r");
+    assert_eq!(s.term.wait_exit(k9rs_e2e::pty::WAIT), Some(0));
+}
+
+#[test]
+fn saved_logs_go_to_the_screen_dump_dir() {
+    let dumps = tempfile::tempdir().expect("tempdir");
+    let dir = dumps.path().display().to_string();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(
+            home,
+            "config.yaml",
+            &format!("k9s:\n  screenDumpDir: {dir}\n"),
+        );
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send("l");
+    s.term.expect("logs default/");
+    s.term.send("s");
+    s.term.expect("saved ");
+    let context = dumps.path().join("k9rs-fake/k9rs-fake");
+    assert_eq!(std::fs::read_dir(context).expect("dump dir").count(), 1);
+}
+
+#[test]
+fn the_last_view_of_a_context_opens_again() {
+    let Some(s) = Session::start_with(Options::default(), &[], |home| {
+        let state = home.join("state/k9rs");
+        std::fs::create_dir_all(&state).expect("mkdir");
+        std::fs::write(
+            state.join("state.yaml"),
+            "contexts:\n  k9rs-fake/k9rs-fake:\n    view: deploy\n",
+        )
+        .expect("state");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("deployments(default)");
+}
+
+#[test]
+fn a_reactive_config_is_read_again() {
+    let mut aliases = None;
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
+        aliases = Some(home.join("config/k9rs/aliases.yaml"));
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    std::fs::write(
+        aliases.expect("path"),
+        "aliases:\n  zz: apps/v1/deployments\n",
+    )
+    .expect("aliases");
+    s.term.expect("configuration reloaded");
+    s.term.send(":zz\r");
+    s.term.expect("deployments(default)");
+}
+
+#[test]
+fn a_live_view_follows_the_object() {
+    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  liveViewAutoRefresh: true\n")])
+    else {
+        return;
+    };
+    s.term.send(":ns\r");
+    s.term.expect("kube-system");
+    s.term.send("/demo\r");
+    s.term.expect("namespaces /demo");
+    s.term.send("y");
+    s.term.expect("apiVersion");
+    let store = s.api.store();
+    let namespaces = store.find("", "v1", "namespaces").expect("namespaces");
+    store
+        .update(&namespaces, None, "demo", |demo| {
+            demo["metadata"]["labels"]["refreshed"] = "yes-indeed".into();
+            Ok(())
+        })
+        .expect("update");
+    s.term.expect("yes-indeed");
+}
+
+#[test]
+fn read_only_can_be_overridden_and_debug_image_is_configured() {
+    let Some(mut s) = start_with_files(&[(
+        "config.yaml",
+        "k9s:\n  readOnly: true\nk9rs:\n  allowReadOnlyOverride: true\n  debug:\n    \
+         image: acme/tools:1\n",
+    )]) else {
+        return;
+    };
+    s.term.send(":readonly off\r");
+    s.term.expect("Turn read-only mode off?");
+    s.term.send("y");
+    s.term.expect("read-only mode off");
+    s.term.send("D");
+    s.term.expect("acme/tools:1");
+}
+
+#[test]
+fn unsupported_settings_are_listed_in_warnings() {
+    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  maxConnRetry: 3\n")]) else {
+        return;
+    };
+    s.term.expect("1 config warning");
+    s.term.send(":warnings\r");
+    s.term.expect("maxConnRetry is not supported");
+}

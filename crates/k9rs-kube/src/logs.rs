@@ -71,6 +71,8 @@ pub struct LogOptions {
     pub initial_backoff: Duration,
     /// Upper bound of the reconnect delay.
     pub max_backoff: Duration,
+    /// Lines buffered between the stream and the reader (`logger.logBufferSize`).
+    pub buffer: usize,
 }
 
 impl Default for LogOptions {
@@ -84,6 +86,7 @@ impl Default for LogOptions {
             limit_bytes: None,
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
+            buffer: CHANNEL_CAPACITY,
         }
     }
 }
@@ -191,7 +194,7 @@ impl LogStreamer {
     /// Pod-level setup (listing containers for `all_containers`) runs inside the
     /// spawned tasks, so this returns immediately.
     pub fn spawn(client: &kube::Client, targets: Vec<LogTarget>, opts: &LogOptions) -> LogStream {
-        let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let (tx, rx) = mpsc::channel(opts.buffer.max(1));
         let tasks = targets
             .into_iter()
             .map(|t| {
@@ -218,7 +221,7 @@ impl LogStreamer {
         label_selector: &str,
         opts: &LogOptions,
     ) -> LogStream {
-        let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
+        let (tx, rx) = mpsc::channel(opts.buffer.max(1));
         let task = tokio::spawn(run_selector(
             client.clone(),
             namespace.to_owned(),

@@ -51,6 +51,9 @@ pub struct ConnectOptions {
     /// HTTP or SOCKS5 proxy for the API server (`http://…`, `socks5://…`),
     /// replacing the kubeconfig's `proxy-url` and the environment's.
     pub proxy_url: Option<http::Uri>,
+    /// Deadline for the response headers of every later request (`None`: no
+    /// limit). Watches and followed logs answer at once and then run on.
+    pub request_timeout: Option<Duration>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -59,6 +62,7 @@ impl std::fmt::Debug for ConnectOptions {
             .field("timeout", &self.timeout)
             .field("reflector", &self.reflector)
             .field("terminal", &self.terminal.is_some())
+            .field("request_timeout", &self.request_timeout)
             .field("proxy_url", &self.proxy_url.as_ref().map(http::Uri::host))
             .finish()
     }
@@ -71,6 +75,7 @@ impl Default for ConnectOptions {
             reflector: ReflectorConfig::default(),
             terminal: None,
             proxy_url: None,
+            request_timeout: None,
         }
     }
 }
@@ -109,7 +114,7 @@ impl ClusterSession {
             return Err(Error::ContextNotFound(name));
         }
         let (client, default_namespace) = build_client(kubeconfigs, &name, opts).await?;
-        let (client, swapper) = ClientSwapper::wrap(client);
+        let (client, swapper) = ClientSwapper::wrap(client, opts.request_timeout);
         let mut session = Self::finish(client, Some(name), default_namespace, opts).await?;
         session.swapper = Some(swapper);
         Ok(session)

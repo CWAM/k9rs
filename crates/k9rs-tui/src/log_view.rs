@@ -155,6 +155,9 @@ pub struct LogViewConfig {
     pub json_pretty: bool,
     /// Directory for saved buffers.
     pub save_dir: PathBuf,
+    /// Keep the horizontal scroll while following (`logger.columnLock`); else
+    /// new lines bring the view back to the first column, as in k9s.
+    pub column_lock: bool,
 }
 
 impl Default for LogViewConfig {
@@ -171,6 +174,7 @@ impl Default for LogViewConfig {
             show_source: false,
             json_pretty: true,
             save_dir: default_save_dir(),
+            column_lock: true,
         }
     }
 }
@@ -298,6 +302,11 @@ impl LogView {
         self.dirty = true;
     }
 
+    /// Where `s` saves the buffer.
+    pub fn set_save_dir(&mut self, dir: PathBuf) {
+        self.cfg.save_dir = dir;
+    }
+
     /// Label of the time window the stream was opened with (`tail`, `5m`, …),
     /// shown in the status line.
     pub fn set_window_label(&mut self, label: impl Into<String>) {
@@ -307,6 +316,9 @@ impl LogView {
 
     /// Append a line, dropping (and counting) the oldest when full.
     pub fn push(&mut self, line: LogLine) {
+        if self.follow && !self.cfg.column_lock {
+            self.hscroll = 0;
+        }
         let source = self.intern(&line.source);
         let text = if is_clean(&line.text) {
             line.text
@@ -1683,5 +1695,19 @@ mod tests {
             special(&mut v, KeyCode::Down);
         }
         assert!(draw(&mut v, 60, 12).contains("line-38"));
+    }
+
+    #[test]
+    fn new_lines_reset_the_column_unless_it_is_locked() {
+        for (locked, expected) in [(true, HSCROLL_STEP), (false, 0)] {
+            let mut c = cfg(10);
+            c.column_lock = locked;
+            let mut v = LogView::new(c);
+            v.push(line("web/app", "a long line"));
+            key(&mut v, 'l');
+            assert_eq!(v.hscroll, HSCROLL_STEP);
+            v.push(line("web/app", "another"));
+            assert_eq!(v.hscroll, expected, "locked: {locked}");
+        }
     }
 }

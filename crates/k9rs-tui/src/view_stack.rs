@@ -36,6 +36,11 @@ impl ViewStack {
         }
     }
 
+    /// Replace the text of the top view; `false` when it holds none.
+    pub fn replace_top_text(&mut self, text: &str) -> bool {
+        self.views.last_mut().is_some_and(|v| v.replace_text(text))
+    }
+
     /// Drop everything above the first view.
     pub fn pop_to_root(&mut self) {
         self.views.truncate(1);

@@ -83,6 +83,8 @@ pub struct ExecSettings {
     pub restore_port_forwards: bool,
     /// The `state.yaml` forwards are remembered in; `None` disables.
     pub forwards_path: Option<PathBuf>,
+    /// `k9rs.debug.image`; empty for the default.
+    pub debug_image: String,
     /// The `kubectl` fallback was announced already.
     pub announced: Arc<AtomicBool>,
 }
@@ -96,6 +98,7 @@ impl Default for ExecSettings {
             port_forward_address: "localhost".into(),
             restore_port_forwards: false,
             forwards_path: None,
+            debug_image: String::new(),
             announced: Arc::default(),
         }
     }

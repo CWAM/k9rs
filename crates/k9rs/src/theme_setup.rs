@@ -35,6 +35,8 @@ pub struct ThemeSource {
     pub config_skin: String,
     /// The terminal's colour depth.
     pub mode: ColorMode,
+    /// `ui.invert`.
+    pub invert: bool,
 }
 
 impl ThemeSource {
@@ -42,7 +44,17 @@ impl ThemeSource {
     pub fn for_context(&self, cluster: &str, context: &str) -> ThemeChoice {
         let dir = self.config_dir.as_deref();
         let skin = dir.and_then(|d| context_skin(d, cluster, context));
-        load_theme(dir, &self.config_skin, skin.as_deref(), self.mode)
+        let mut choice = load_theme(
+            dir,
+            &self.config_skin,
+            skin.as_deref(),
+            ColorMode::TrueColor,
+        );
+        if self.invert {
+            choice.theme = choice.theme.inverted();
+        }
+        choice.theme = choice.theme.downsampled(self.mode);
+        choice
     }
 }
 
@@ -184,6 +196,7 @@ mod tests {
             config_dir: k9rs_config::paths::config_dir_in(&env),
             config_skin: String::new(),
             mode: ColorMode::TrueColor,
+            invert: false,
         };
         let c = source.for_context("arn:eks:cluster/a", "prod:admin");
         assert_eq!(c.skin.as_deref(), Some("night"), "{:?}", c.warning);

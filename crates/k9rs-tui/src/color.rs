@@ -9,6 +9,25 @@
 
 use ratatui::style::Color;
 
+/// `color` with its lightness inverted and its hue kept (`ui.invert`). Colours
+/// the terminal defines itself (and palette numbers) stay as they are, except
+/// black and white.
+pub fn invert_lightness(color: Color) -> Color {
+    match color {
+        Color::Rgb(r, g, b) => {
+            // Flipping HSL lightness moves every channel by the same amount.
+            let shift = 255 - i16::from(r.max(g).max(b)) - i16::from(r.min(g).min(b));
+            let flip = |c: u8| u8::try_from((i16::from(c) + shift).clamp(0, 255)).unwrap_or(c);
+            Color::Rgb(flip(r), flip(g), flip(b))
+        }
+        Color::Black => Color::White,
+        Color::White => Color::Black,
+        Color::Gray => Color::DarkGray,
+        Color::DarkGray => Color::Gray,
+        other => other,
+    }
+}
+
 /// How many colours the terminal can display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum ColorMode {

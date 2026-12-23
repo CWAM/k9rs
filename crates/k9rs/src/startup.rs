@@ -9,7 +9,6 @@ use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
 use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
 use k9rs_kube::Kubeconfigs;
-use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::keymap::Preset;
 use k9rs_tui::{App, ColorMode, terminal};
 use std::io::Write as _;
@@ -19,9 +18,10 @@ use crate::cli::{Cli, ImportArgs};
 use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
 use crate::config_errors::Problem;
-use crate::controller::{AppController, AppState, ControllerConfig};
+use crate::controller::{AppController, AppState, ConfigSource, ControllerConfig};
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
+use crate::prefs::Prefs;
 use crate::root::Root;
 use crate::shell::ExecSettings;
 use crate::terminal_title::{Retitle, TerminalTitle};
@@ -149,15 +149,19 @@ pub async fn run(cli: Cli) -> Result<()> {
     }
     let mut problems: Vec<Problem> = loaded.warnings.iter().map(Problem::from_warning).collect();
     let mut config = loaded.config;
-    config.apply_cli(&CliOverrides {
+    let overrides = CliOverrides {
         read_only: cli.readonly.then_some(true),
         refresh_rate: cli.refresh,
         headless: cli.headless.then_some(true),
         logoless: cli.logoless.then_some(true),
         default_view: cli.command.clone(),
         kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
-        ..CliOverrides::default()
-    });
+        crumbsless: cli.crumbsless.then_some(true),
+        skin: cli.skin.clone(),
+        fps: cli.fps,
+        keymap: cli.keymap.clone(),
+    };
+    config.apply_cli(&overrides);
 
     let config_dir = paths::config_dir_in(&env);
     let preset = match config.k9rs.keymap.as_str() {
@@ -183,9 +187,6 @@ pub async fn run(cli: Cli) -> Result<()> {
     let mut ccfg = ControllerConfig::new(kubeconfigs);
     ccfg.context = cli.context.clone();
     ccfg.namespace = namespace;
-    if !config.default_view.is_empty() {
-        ccfg.initial_command.clone_from(&config.default_view);
-    }
     ccfg.state = AppState {
         read_only: config.read_only,
     };
@@ -195,29 +196,29 @@ pub async fn run(cli: Cli) -> Result<()> {
         .is_some_and(|v| matches!(v, "1" | "true"));
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
-    ccfg.views.clone_from(&config.k9rs.views);
-    ccfg.default_filters
-        .clone_from(&config.k9rs.default_filters);
     // k9rs watches, so there is no view to refresh: `--refresh` paces the one
     // thing that is polled.
     ccfg.metrics_interval = match cli.refresh.filter(|r| r.is_finite() && *r > 0.0) {
         Some(secs) => std::time::Duration::from_secs_f32(secs.clamp(1.0, 3600.0)),
         None => std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1))),
     };
-    ccfg.sync_kubectl_context = config.k9rs.sync_kubectl_context;
 
     let themes = ThemeSource {
         config_dir: config_dir.clone(),
         config_skin: config.ui.skin.clone(),
         mode: ColorMode::detect(),
+        invert: config.ui.invert,
     };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
         legacy_exec: cli.legacy_exec,
-        shell_pod: config.shell_pod.clone(),
-        port_forward_address: config.port_forward_address.clone(),
         restore_port_forwards: config.k9rs.restore_port_forwards,
         forwards_path: ccfg.state_path.clone(),
         ..ExecSettings::default()
+    });
+    problems.extend(ccfg.apply_config(&config));
+    ccfg.source = Some(ConfigSource {
+        env: env.clone(),
+        cli: overrides,
     });
     let context = cli
         .context
@@ -228,8 +229,6 @@ pub async fn run(cli: Cli) -> Result<()> {
     let theme = themes.for_context(cluster.as_deref().unwrap_or_default(), &context);
     ccfg.themes = Some(themes);
     ccfg.config_dir.clone_from(&config_dir);
-    ccfg.logger = config.logger.clone();
-    ccfg.json_pretty = config.k9rs.logs.json_pretty;
     ccfg.theme = theme.theme.clone();
     let user = user_config::load(
         config_dir.as_deref(),
@@ -267,10 +266,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     let root = Root::new(ctl_tx.clone(), ui_rx, theme.theme, mouse)
         .with_wake(wake)
-        .with_chrome(ChromeOptions {
-            headless: config.ui.headless,
-            logoless: config.ui.logoless,
-        })
+        .with_prefs(Prefs::new(&config.k9s, ""))
         .with_terminal_title(title)
         .with_read_only(config.read_only)
         .with_preset(preset)
@@ -280,7 +276,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         ))));
     let mut app = App::new(Box::new(root))
         .with_mouse(mouse)
-        .with_fps(config.k9rs.fps);
+        .with_fps(config.k9rs.fps)
+        .with_no_exit_on_ctrl_c(config.no_exit_on_ctrl_c);
     let _ = wake_tx.set(app.action_sender());
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
@@ -299,6 +296,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         let _ = app.action_sender().send(k9rs_core::Action::Error(text));
     }
     controller.watch_kubeconfigs(ctl_tx.clone());
+    controller.watch_config(ctl_tx.clone());
     let task = tokio::spawn(controller.run(ctl_rx));
     let _ = ctl_tx.send(CtlMsg::Start);
     let result = app.run(&mut tui).await;

@@ -71,6 +71,20 @@ pub struct K9rsSection {
     pub restore_port_forwards: bool,
     /// Log settings.
     pub logs: LogsSection,
+    /// Debug-container settings.
+    pub debug: DebugSection,
+    /// Let `:readonly off` lift a `readOnly: true` of the configuration (also
+    /// `K9RS_ALLOW_READONLY_OVERRIDE=1`). It never lifts `--readonly`.
+    #[serde(rename = "allowReadOnlyOverride")]
+    pub allow_read_only_override: bool,
+}
+
+/// `k9rs.debug:` section.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct DebugSection {
+    /// Image offered for a new debug container; empty means `busybox`'s default.
+    pub image: String,
 }
 
 /// `k9rs.logs:` section.
@@ -99,6 +113,8 @@ impl Default for K9rsSection {
             default_filters: std::collections::BTreeMap::new(),
             restore_port_forwards: false,
             logs: LogsSection::default(),
+            debug: DebugSection::default(),
+            allow_read_only_override: false,
         }
     }
 }

@@ -56,6 +56,12 @@ pub trait Component {
         Vec::new()
     }
 
+    /// Show `text` instead, keeping the scroll position. `false` (the default)
+    /// for views that do not show a text.
+    fn replace_text(&mut self, _text: &str) -> bool {
+        false
+    }
+
     /// Mouse input (only delivered when mouse support is enabled).
     fn handle_mouse(&mut self, _event: &MouseInput) -> Vec<Action> {
         Vec::new()

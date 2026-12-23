@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use k9rs_config::k9s::Jump;
 use k9rs_config::k9s::settings::Logger;
+use k9rs_config::k9s::{Jump, K9sSettings};
 use k9rs_core::{
     Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Row,
     Scope,
@@ -49,6 +49,8 @@ mod extras;
 mod gaps;
 mod panels;
 use extras::Extra;
+mod settings;
+pub use settings::ConfigSource;
 mod nav;
 
 /// Read-only switch and friends that mutating actions must check (none exist yet).
@@ -117,6 +119,13 @@ pub struct ControllerConfig {
     pub user_problems: Vec<Problem>,
     /// Read the companion files again on each connect, with the context's own.
     pub reload_user_files: bool,
+    /// The effective `k9s:` settings.
+    pub settings: K9sSettings,
+    /// Where the settings came from, to read them again.
+    pub source: Option<ConfigSource>,
+    /// [`Self::initial_command`] was asked for (`-c`, `defaultView`): it wins
+    /// over the view last open.
+    pub initial_explicit: bool,
 }
 
 impl ControllerConfig {
@@ -151,6 +160,9 @@ impl ControllerConfig {
             sorts: BTreeMap::new(),
             user_problems: Vec::new(),
             reload_user_files: false,
+            settings: K9sSettings::default(),
+            source: None,
+            initial_explicit: false,
         }
     }
 }
@@ -296,6 +308,16 @@ pub struct AppController {
     limited: bool,
     /// Watches the kubeconfig files.
     kubeconfig_watcher: Option<KubeconfigWatcher>,
+    /// The first view has been opened once.
+    started: bool,
+    /// `view.active` of the connected context's config file.
+    context_view: String,
+    /// `logo` of the connected context's config file.
+    context_logo: String,
+    /// Watches the config files (`ui.reactive`).
+    config_watcher: Option<KubeconfigWatcher>,
+    /// Refreshes the open YAML or describe view (`liveViewAutoRefresh`).
+    live_refresh: Option<tokio::time::Interval>,
     /// When credentials were last re-requested.
     last_reauth: Option<std::time::Instant>,
     /// Which objects have a port-forward; outlives sessions.
@@ -353,6 +375,11 @@ impl AppController {
             limited: false,
             kubeconfig_watcher: None,
             last_reauth: None,
+            started: false,
+            context_view: String::new(),
+            context_logo: String::new(),
+            config_watcher: None,
+            live_refresh: None,
             marks: watch::Sender::new(Arc::default()),
         }
     }
@@ -396,7 +423,17 @@ impl AppController {
                 }
                 std::future::pending::<()>().await;
             };
+            let live_refresh = &mut self.live_refresh;
+            let refresh = async {
+                match live_refresh {
+                    Some(i) => {
+                        i.tick().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
+                () = refresh => self.refresh_live_detail().await,
                 () = auth_failed => self.reauthenticate().await,
                 m = rx.recv() => match m {
                     Some(m) => self.handle(m).await,
@@ -426,9 +463,11 @@ impl AppController {
                 self.start().await;
             }
             CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
+            CtlMsg::ConfigChanged => self.reload_config(),
             CtlMsg::Command(c) => {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
                 self.command(&c).await;
+                self.remember_view(&c);
             }
             CtlMsg::Hotkey {
                 command,
@@ -515,7 +554,13 @@ impl AppController {
     }
 
     async fn open_initial(&mut self) {
-        let first = self.cfg.initial_command.clone();
+        // As k9s: `-c` wins the first time, then each context returns to the
+        // view it was left in.
+        let asked = !std::mem::replace(&mut self.started, true) && self.cfg.initial_explicit;
+        let first = (!asked)
+            .then(|| self.last_view())
+            .flatten()
+            .unwrap_or_else(|| self.cfg.initial_command.clone());
         self.command(&first).await;
         if self.views.is_empty() {
             self.command("pods").await;
@@ -600,7 +645,10 @@ impl AppController {
             }
             None => (None, None),
         };
-        let configured = context_config.map(|c| c.namespace).unwrap_or_default();
+        let context_config = context_config.unwrap_or_default();
+        self.context_view = context_config.view.active;
+        self.context_logo = context_config.logo;
+        let configured = context_config.namespace;
         self.load_user_files(&key, &context);
         self.favorites = Favorites::open(
             self.cfg.state_path.as_deref(),
@@ -625,6 +673,7 @@ impl AppController {
             namespaces: nav::NamespaceCache::default(),
         });
         self.apply_context_read_only(context_read_only);
+        self.send_prefs();
         self.refresh_namespaces();
         self.send_completions();
         self.act(Action::ConnState(ConnState::Live));
@@ -980,6 +1029,10 @@ impl AppController {
             (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
             _ => kind_label(&gvr),
         };
+        let title = match title.strip_prefix(&gvr.resource) {
+            Some(rest) if self.cfg.settings.ui.use_full_gvr_title => format!("{gvr}{rest}"),
+            _ => title,
+        };
         let title = if std::mem::take(&mut self.limited) {
             format!("{title} {}", crate::degraded::TITLE_MARK)
         } else {
@@ -988,7 +1041,8 @@ impl AppController {
         let fallback = desc.is_none();
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
         // is not in metadata); the subscription is dropped with the view.
-        let pods = (data_gvr.resource == "nodes" && desc.is_some())
+        let count_pods = !self.cfg.settings.disable_pod_counting;
+        let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
             .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
         let args = LiveArgs {
@@ -1755,6 +1809,13 @@ impl AppController {
             self.cfg.json_pretty,
             self.actions.clone(),
         );
+        let place = self
+            .live
+            .as_ref()
+            .map(|l| (l.cluster.as_str(), l.context.as_str()));
+        if let Some(dir) = self.cfg.dump_dir(place) {
+            shared.lock().set_save_dir(dir);
+        }
         self.views.push(ViewState {
             kind: ViewKind::Log,
             view_gvr: gvr.clone(),

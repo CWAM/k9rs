@@ -289,6 +289,7 @@ pub struct ResourceTable<'a> {
     wide: bool,
     sort: Option<SortIndicator>,
     dim: bool,
+    levels: UsageLevels,
 }
 
 impl<'a> ResourceTable<'a> {
@@ -307,6 +308,7 @@ impl<'a> ResourceTable<'a> {
             wide: false,
             sort: None,
             dim: false,
+            levels: UsageLevels::default(),
         }
     }
 
@@ -322,10 +324,63 @@ impl<'a> ResourceTable<'a> {
         self
     }
 
+    /// Colour usage percentages at these levels.
+    pub fn levels(mut self, levels: UsageLevels) -> Self {
+        self.levels = levels;
+        self
+    }
+
     /// Dim all rows (used while reconnecting / stale).
     pub fn dim(mut self, dim: bool) -> Self {
         self.dim = dim;
         self
+    }
+}
+
+/// Usage percentages at which a `%CPU…` or `%MEM…` cell is coloured
+/// (`k9s.thresholds`): `(warn, critical)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UsageLevels {
+    /// For CPU columns.
+    pub cpu: (i32, i32),
+    /// For memory columns.
+    pub memory: (i32, i32),
+}
+
+impl Default for UsageLevels {
+    fn default() -> Self {
+        Self {
+            cpu: (70, 90),
+            memory: (70, 90),
+        }
+    }
+}
+
+impl UsageLevels {
+    /// The style a cell of `column` adds to its row, if it is over a level.
+    fn style(&self, column: &str, cell: &CellValue, theme: &Theme) -> Option<Style> {
+        let CellValue::Percent(p) = cell else {
+            return None;
+        };
+        let (warn, critical) = if column.starts_with("%CPU") {
+            self.cpu
+        } else if column.starts_with("%MEM") {
+            self.memory
+        } else {
+            return None;
+        };
+        let of = |level: Style| {
+            let mut s = Style::new().add_modifier(Modifier::BOLD);
+            s.fg = level.fg;
+            s
+        };
+        if *p >= f64::from(critical) {
+            Some(of(theme.row_error))
+        } else if *p >= f64::from(warn) {
+            Some(of(theme.row_warn))
+        } else {
+            None
+        }
     }
 }
 
@@ -458,6 +513,12 @@ impl StatefulWidget for ResourceTable<'_> {
                     }
                     other => {
                         let s = other.display(self.now);
+                        // The cursor line keeps its own colours.
+                        let st = self
+                            .levels
+                            .style(&self.columns[*ci].name, other, self.theme)
+                            .filter(|_| idx != state.selected)
+                            .map_or(st, |level| st.patch(level));
                         put_cell(buf, x, y, w, &s, align, st, self.theme.match_, &ranges);
                     }
                 }
@@ -580,5 +641,24 @@ mod tests {
         assert_eq!(st.selected(), 0);
         st.clamp(0);
         assert_eq!(st.selected(), 0);
+    }
+
+    #[test]
+    fn usage_over_a_threshold_is_coloured() {
+        let theme = Theme::default();
+        let levels = UsageLevels {
+            cpu: (50, 80),
+            memory: (10, 20),
+        };
+        let fg = |column, p| {
+            levels
+                .style(column, &CellValue::Percent(p), &theme)
+                .and_then(|s| s.fg)
+        };
+        assert_eq!(fg("%CPU/R", 49.0), None);
+        assert_eq!(fg("%CPU/R", 50.0), theme.row_warn.fg);
+        assert_eq!(fg("%CPU", 80.0), theme.row_error.fg);
+        assert_eq!(fg("%MEM/L", 20.0), theme.row_error.fg);
+        assert_eq!(fg("READY", 99.0), None);
     }
 }

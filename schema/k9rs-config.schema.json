@@ -1,5 +1,16 @@
 {
   "$defs": {
+    "DebugSection": {
+      "description": "`k9rs.debug:` section.",
+      "properties": {
+        "image": {
+          "default": "",
+          "description": "Image offered for a new debug container; empty means `busybox`'s default.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "GpuVendor": {
       "anyOf": [
         {
@@ -79,6 +90,18 @@
     "K9rsSection": {
       "description": "`k9rs:` section.",
       "properties": {
+        "allowReadOnlyOverride": {
+          "default": false,
+          "description": "Let `:readonly off` lift a `readOnly: true` of the configuration (also\n`K9RS_ALLOW_READONLY_OVERRIDE=1`). It never lifts `--readonly`.",
+          "type": "boolean"
+        },
+        "debug": {
+          "$ref": "#/$defs/DebugSection",
+          "default": {
+            "image": ""
+          },
+          "description": "Debug-container settings."
+        },
         "default_filters": {
           "additionalProperties": {
             "type": "string"
@@ -563,6 +586,10 @@
     "k9rs": {
       "$ref": "#/$defs/K9rsSection",
       "default": {
+        "allowReadOnlyOverride": false,
+        "debug": {
+          "image": ""
+        },
         "default_filters": {},
         "fps": 30,
         "keymap": "default",

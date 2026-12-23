@@ -91,6 +91,10 @@ impl Window {
 pub fn options(logger: &Logger, previous: bool, window: Window) -> LogOptions {
     let tail = (logger.tail >= 0).then_some(logger.tail);
     let mut o = LogOptions {
+        buffer: usize::try_from(logger.log_buffer_size)
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(LogOptions::default().buffer),
         // A previous container's log is finite; there is nothing to follow.
         follow: !previous,
         previous,
@@ -128,6 +132,7 @@ pub fn view_config(
         wrap: logger.text_wrap,
         follow: !logger.disable_autoscroll,
         show_source,
+        column_lock: logger.column_lock,
         ..LogViewConfig::default()
     }
 }
