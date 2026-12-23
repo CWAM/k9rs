@@ -46,7 +46,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         special: Special::None,
         gvr,
         containers_of: None,
-        table_fallback: false,
+        partial: false,
         store: Arc::default(),
         detail: None,
         decoded: false,

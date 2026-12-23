@@ -69,6 +69,7 @@ fn reply(req: &RecordedRequest) -> Reply {
         ("/api/v1/namespaces/default/secrets" | "/api/v1/secrets", false) => {
             Reply::list(vec![secret()], "3")
         }
+        ("/api/v1/namespaces/default/secrets/db", _) => Reply::ok(secret()),
         (_, true) => Reply::Hang,
         _ => Reply::not_found(),
     }

@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use k9rs_core::{CellValue, ColumnSpec, Gvr, Health, ObjectKey, Quantity, Row, Timestamp};
 use k9rs_resources::{
-    Descriptor, MetricsSample, MetricsSet, Registry, RenderCtx, ServerTable, UserColumns,
-    cell_fn_names, cell_matches_kind,
+    DataSource, Descriptor, MetricsSample, MetricsSet, Registry, RenderCtx, ServerColumn,
+    ServerRow, ServerTable, UserColumns, cell_fn_names, cell_matches_kind,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn fixture(name: &str) -> Value {
     let p = format!("{}/tests/fixtures/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -510,4 +510,41 @@ fn perf_render_50k_pods() {
     );
     eprintln!("rendered {} pods in {:?}", rows.len(), start.elapsed());
     assert_eq!(rows.len(), 50_000);
+}
+
+#[test]
+fn secrets_are_listed_without_downloading_their_bodies() {
+    let registry = Registry::builtin();
+    let of = |resource: &str| registry.get(&Gvr::core("v1", resource)).expect(resource);
+    assert_eq!(of("pods").source(), DataSource::Full);
+    assert_eq!(of("secrets").source(), DataSource::ServerTable);
+    assert_eq!(of("configmaps").source(), DataSource::ServerTable);
+    let roles = Gvr::new("rbac.authorization.k8s.io", "v1", "roles");
+    assert_eq!(
+        registry.get(&roles).expect("roles").source(),
+        DataSource::Metadata
+    );
+
+    let column = |name: &str, kind: &str| ServerColumn {
+        name: name.to_owned(),
+        kind: kind.to_owned(),
+        ..ServerColumn::default()
+    };
+    let desc = of("secrets").with_server_cells(&[
+        column("Name", "string"),
+        column("Type", "string"),
+        column("Data", "integer"),
+    ]);
+    let row = ServerRow {
+        cells: vec![json!("tls"), json!("kubernetes.io/tls"), json!(2)],
+        object: json!({"metadata": {"name": "tls", "namespace": "n"}}),
+    };
+    let rc = RenderCtx {
+        all_namespaces: false,
+        metrics: None,
+    };
+    let row = desc.render_table_row(&row, &rc).expect("named");
+    assert_eq!(row.cells[0], CellValue::Text("tls".into()));
+    assert_eq!(row.cells[1], CellValue::Text("kubernetes.io/tls".into()));
+    assert_eq!(row.cells[2], CellValue::Int(2));
 }

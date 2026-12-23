@@ -65,7 +65,7 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
         special: Special::None,
         gvr,
         containers_of: None,
-        table_fallback: false,
+        partial: false,
         store: std::sync::Arc::default(),
         detail: None,
         decoded: false,

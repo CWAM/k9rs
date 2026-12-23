@@ -38,8 +38,8 @@ pub mod tree;
 
 pub use actions::{ActionDef, ActionState, Confirm, DisabledReason, available_actions};
 pub use descriptor::{
-    AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, Descriptor, DescriptorError, Enter,
-    RenderCtx, When, cell_matches_kind,
+    AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, DataSource, Descriptor,
+    DescriptorError, Enter, RenderCtx, When, cell_matches_kind,
 };
 pub use funcs::{HealthReport, cell_fn_names};
 pub use metrics::{MetricsSample, MetricsSet, node_usage, pod_usage};

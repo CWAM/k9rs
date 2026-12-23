@@ -55,7 +55,7 @@ may have been fixed in passing; check before working on it.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
-  - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
+  - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
   - no column picker; config files not re-checked while running, no miette snippet in the UI; RBAC-denied actions are refused when pressed, not greyed out;
   - workload port-forward not offered; no label/regex multi-pod log selection; no `jaq` expressions in JSON logs;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;

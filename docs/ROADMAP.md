@@ -171,7 +171,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
   - incremental row deltas, batched per frame
   - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
-  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. No `metadata_watcher` for tables; Kubeconfig changes are watched; RBAC changes are not.
+  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. Secrets, config maps and kinds whose columns are all metadata are watched metadata-only (secrets and config maps take their other columns from the server `Table`); mixed views, xray and pulses still watch whole objects. Kubeconfig changes are watched; RBAC changes are not.
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one

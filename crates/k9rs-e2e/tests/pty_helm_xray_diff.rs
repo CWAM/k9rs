@@ -190,7 +190,7 @@ fn last_applied_diff_is_live_and_names_field_owners() {
     );
     command(&mut s, "cm default /owned");
     s.term
-        .wait_until(WAIT, |sc| sc.lines().any(|l| l.contains("owned ")))
+        .wait_until(WAIT, |sc| sc.lines().any(|l| l.contains("│owned ")))
         .expect("the config map row");
     s.term.send("y");
     s.term.expect("colour: green");
@@ -218,4 +218,28 @@ fn last_applied_diff_is_live_and_names_field_owners() {
     s.term.send("m");
     s.term.expect_gone("tuner");
     s.term.expect("colour: blue");
+}
+
+#[test]
+fn secrets_are_listed_by_metadata_and_table_and_fetched_when_opened() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    command(&mut s, "secrets default");
+    s.term.expect("helm.sh/release.v1");
+    create(
+        &s,
+        "secrets",
+        r#"{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "aaa-new",
+            "namespace": "default"}, "type": "example.org/token",
+            "data": {"token": "aHVudGVyMg=="}}"#,
+    );
+    // The new secret arrives through the watch, its TYPE through the Table.
+    let screen = s.term.expect("example.org/token");
+    assert!(screen.contains("aaa-new"), "{screen}");
+    // The cursor stayed on the first row's object; the new one is above it.
+    // Opening it fetches the whole object.
+    s.term.send("k");
+    s.term.send("x");
+    s.term.expect("token: hunter2");
 }

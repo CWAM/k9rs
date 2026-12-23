@@ -49,7 +49,8 @@ pub fn columns(res: &Res) -> Vec<Col> {
             ("Port(s)", "string", 0),
             AGE,
         ]),
-        ("", "configmaps" | "secrets") => c.extend([("Data", "integer", 0), AGE]),
+        ("", "configmaps") => c.extend([("Data", "integer", 0), AGE]),
+        ("", "secrets") => c.extend([("Type", "string", 0), ("Data", "integer", 0), AGE]),
         ("", "events") => c.extend([
             ("Last Seen", "string", 0),
             ("Type", "string", 0),
@@ -214,7 +215,14 @@ fn cells(res: &Res, o: &Value) -> Vec<Value> {
                 .get("data")
                 .and_then(Value::as_object)
                 .map_or(0, serde_json::Map::len);
-            vec![json!(name), json!(data), age_c]
+            let mut cells = vec![json!(name), json!(data), age_c];
+            if res.plural == "secrets" {
+                cells.insert(
+                    1,
+                    json!(o.get("type").and_then(Value::as_str).unwrap_or("Opaque")),
+                );
+            }
+            cells
         }
         ("", "events") => vec![
             json!(age(&s(o, "/lastTimestamp"))),

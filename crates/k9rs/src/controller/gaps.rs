@@ -59,7 +59,7 @@ impl AppController {
             special: Special::Events,
             gvr: real,
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store,
             detail: None,
             decoded: false,

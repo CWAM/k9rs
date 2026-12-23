@@ -60,6 +60,18 @@ pub enum DescriptorError {
     BadGvr(String),
 }
 
+/// What a table of a kind has to download ([`Descriptor::source`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSource {
+    /// Whole objects.
+    Full,
+    /// Every column reads `metadata`: a metadata-only watch renders the rows.
+    Metadata,
+    /// Some columns need the body but the server's Table has them: watch the
+    /// metadata, list the Table when it changes.
+    ServerTable,
+}
+
 /// Value type of a column; selects coercion, alignment default and sort order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -158,6 +170,10 @@ pub struct ColumnDef {
     /// Server Table cell source.
     #[serde(default)]
     pub cell: Option<usize>,
+    /// The server Table column (`Data`) that holds this value, for tables
+    /// that do not download object bodies ([`DataSource::ServerTable`]).
+    #[serde(default)]
+    pub server: Option<String>,
     /// Value type.
     #[serde(default, rename = "type", alias = "kind")]
     pub ty: ColumnType,
@@ -463,6 +479,48 @@ impl Descriptor {
             .iter()
             .flat_map(|p| p.cols.iter())
             .filter(move |c| (all_namespaces || !c.all_ns_only) && !self.columns[c.def].hide)
+    }
+
+    /// The least a table of this kind has to download. Health and metrics
+    /// read whole objects, as does a column that is neither metadata nor
+    /// mapped to a server Table column (`server:`).
+    pub fn source(&self) -> DataSource {
+        if self.health.is_some() || self.uses_metrics() {
+            return DataSource::Full;
+        }
+        let mut source = DataSource::Metadata;
+        for c in self.columns.iter().filter(|c| !c.hide) {
+            let metadata = c.label.is_some()
+                || c.annotation.is_some()
+                || c.path.as_deref().is_some_and(|p| p.starts_with(".metadata."))
+                // Without a health function there is nothing to call invalid.
+                || matches!(c.func.as_deref(), Some("valid" | "labels"));
+            if !metadata {
+                if c.server.is_none() {
+                    return DataSource::Full;
+                }
+                source = DataSource::ServerTable;
+            }
+        }
+        source
+    }
+
+    /// This descriptor reading its `server:` columns from the cells of a server
+    /// Table with these columns, for [`Self::render_table_row`]. A column the
+    /// server does not send renders empty.
+    #[must_use]
+    pub fn with_server_cells(&self, cols: &[ServerColumn]) -> Self {
+        let mut d = self.clone();
+        for c in &mut d.columns {
+            if let Some(name) = &c.server {
+                (c.path, c.func) = (None, None);
+                let at = cols.iter().position(|s| s.name.eq_ignore_ascii_case(name));
+                c.cell = Some(at.unwrap_or(cols.len()));
+            }
+        }
+        // Cannot fail: the other sources were valid before.
+        let _ = d.prepare();
+        d
     }
 
     /// Whether any column needs metrics.

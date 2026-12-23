@@ -15,7 +15,7 @@ use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
     MetricsClient, MetricsConfig, MetricsTarget,
 };
-use k9rs_resources::strip_managed_fields;
+use k9rs_resources::{DataSource, strip_managed_fields};
 use k9rs_resources::{Descriptor, Registry};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use k9rs_tui::{DialogValue, PickerDialog, Theme};
@@ -194,8 +194,8 @@ struct ViewState {
     gvr: Gvr,
     /// Container views: the pod they show.
     containers_of: Option<(String, String)>,
-    /// Table-fallback kind (no descriptor).
-    table_fallback: bool,
+    /// The store holds metadata only: opening a row fetches the object.
+    partial: bool,
     store: Arc<Mutex<Store>>,
     /// Detail views: what is shown (re-rendered by `m` and `x`).
     detail: Option<Detail>,
@@ -950,7 +950,12 @@ impl AppController {
         let namespaced = self.namespaced(&data_gvr);
         let store = Arc::new(Mutex::new(Store::new()));
         let mgr = live.session.reflectors();
-        let sub = nav::watch(mgr, &data_gvr, &listed, desc.is_none());
+        // What the rows need decides what is downloaded (#4248): secrets are
+        // watched by their metadata only, and fetched whole when opened.
+        let source = desc
+            .as_ref()
+            .map_or(DataSource::ServerTable, |d| d.source());
+        let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
         let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
         let metrics = listed
             .scopes()
@@ -978,7 +983,7 @@ impl AppController {
         } else {
             title
         };
-        let fallback = desc.is_none();
+        let partial = source != DataSource::Full;
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
         // is not in metadata); the subscription is dropped with the view.
         let pods = (data_gvr.resource == "nodes" && desc.is_some())
@@ -988,6 +993,7 @@ impl AppController {
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
             scope: scope.clone(),
+            list: listed.scopes(),
             namespaced,
             desc,
             filter,
@@ -1011,7 +1017,7 @@ impl AppController {
             special: Special::None,
             gvr: data_gvr.clone(),
             containers_of,
-            table_fallback: fallback,
+            partial,
             store,
             detail: None,
             decoded: false,
@@ -1131,7 +1137,7 @@ impl AppController {
             special,
             gvr: vg.clone(),
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::new(Mutex::new(Store::new())),
             detail: None,
             decoded: false,
@@ -1500,7 +1506,7 @@ impl AppController {
             None => (None, key.to_owned()),
         };
         let mut gvr = top.gvr.clone();
-        let mut fallback = top.table_fallback;
+        let mut partial = top.partial;
         let in_containers = top.containers_of.is_some();
         let lookup = |s: &ViewState| -> Option<Arc<Value>> {
             let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1526,13 +1532,15 @@ impl AppController {
             top.store_lookup(&lookup)
         };
         if row_kind.is_some() {
-            fallback = self.descriptor(&gvr).is_none();
+            // Mixed views watch whole objects, except kinds without a
+            // descriptor.
+            partial = self.descriptor(&gvr).is_none();
         }
         let Some(obj) = found else {
             self.err(format!("{key} is gone"));
             return;
         };
-        let obj = if fallback {
+        let obj = if partial {
             match self.live.as_ref() {
                 Some(l) => {
                     match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name)
@@ -1622,7 +1630,7 @@ impl AppController {
             special: Special::None,
             gvr,
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::default(),
             detail: Some(detail),
             decoded,
@@ -1746,7 +1754,7 @@ impl AppController {
             special: Special::None,
             gvr: gvr.clone(),
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::default(),
             detail: None,
             decoded: false,
