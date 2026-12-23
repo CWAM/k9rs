@@ -1,6 +1,6 @@
 # Backlog
 
-Open items collected from the build agents' reports through wave 6 (2026-12-22).
+Open items collected from the build agents' reports through wave 7, checked against the code on 2026-12-22 (reports `verify-a/b/c`).
 Items fixed since then are removed. Anything marked *(unverified)* was reported earlier and
 may have been fixed in passing; check before working on it.
 
@@ -15,6 +15,14 @@ may have been fixed in passing; check before working on it.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
+- **`d` is not a describe:** it shows the YAML plus an events list (`controller.rs` `detail_text`). Build a kubectl-style describe (per-kind sections, generic fallback).
+- **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
+- **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
+- **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).
+- **k9s config silently ignored** (parsed, never read, no warning): per-context `proxy.address`; views `sortColumn`; `noExitOnCtrlC`; `thresholds`; `screenDumpDir` (log save path, #343); `apiServerTimeout`; `maxConnRetry`; `liveViewAutoRefresh`; `logger.columnLock`, `logger.logBufferSize`; `ui.crumbsless`, `splashless`, `noIcons`, `reactive`, `logo`, `invert`, `defaultsToFullScreen`, `useFullGVRTitle`; `gpuVendors`; `skipLatestRevCheck`; `disablePodCounting`; context `logo` and `view.active` (last view not restored). `CliOverrides.{skin,crumbsless,fps,keymap}` have no CLI flag. Wire each or warn that it is not supported.
+- **OIDC:** kube is built without `oidc`, so `auth-provider: oidc` tokens are never refreshed (exec plugins such as kubelogin are fine).
+- **Missing k9s keys:** `?` help, `ctrl-a` aliases, `-` last command, `ctrl-s` save table, `ctrl-z`/`ctrl-e`/`ctrl-g` toggles; mouse double-click (#4377). No `--keymap` flag; no emacs preset though principle 1 promises one.
+- **Command palette** offers only history, aliases, pf, help and quit; tab completion lacks `create`, `apply`, `cp`.
 
 ## Performance (see `docs/performance.md`)
 
@@ -36,7 +44,7 @@ may have been fixed in passing; check before working on it.
   - subchart and `global` values merge for "all values";
   - a live-refreshing diff view.
 - **Cross-context `:diff`:** connect without blocking the controller.
-- **XRay:** actions on tree nodes, ephemeral/claim-template PVC links, and children of custom resources.
+- **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
 - **Port-forward:** annotation auto-forwards (`k9scli.io/auto-port-forwards`); service, workload, restore and resize paths are untested in the app.
 - **Logs:**
   - pod-table CPU sparklines (`k9rs.sparklines`);
@@ -49,8 +57,17 @@ may have been fixed in passing; check before working on it.
 - **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
 - **Drain:** a cancel handle.
 - **Editor:** keep the draft on a cancelled or rejected edit.
-- **Plugins:** warn about `bash -c` plugins that substitute `$INPUT_*` unescaped.
-- **Theme:** DetailView, chrome and prompt don't use all theme styles (`border*`, `title*`, `dialog*`).
+- **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
+- **Roadmap gaps not listed elsewhere:**
+  - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
+  - no column picker; config files not re-checked while running, no miette snippet in the UI; RBAC-denied actions are refused when pressed, not greyed out;
+  - workload port-forward not offered; no label/regex multi-pod log selection; no `jaq` expressions in JSON logs;
+  - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
+  - diff: no managed-field owner gutter, not live; no `kubectl explain` browser;
+  - per-context alias and plugin files not read; jump templates support only field and `index`;
+  - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
+  - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
+  - `k9rs-mcp`: MCP resources and HTTP transport.
 - **Phase 1 leftovers:**
   - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
   - a per-row event marker column;
@@ -63,16 +80,19 @@ may have been fixed in passing; check before working on it.
   - security report CRDs;
   - event retention;
   - JSON-RPC plugins;
-  - optional AI assistant panel.
+  - optional AI assistant panel;
+  - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
 ## Redundancy (ADR-0008)
 
 See `docs/redundancy-report.md`. Open owners to decide:
 
-- `event_time` is still in `k9rs_resources::funcs` and `k9rs_kube::fetch` (suggested owner: `k9rs-core`).
-- Kubeconfig path expansion overlaps between `k9rs-kube` and `k9rs-config`.
+- Event time is computed twice and has drifted: `k9rs-kube/src/fetch.rs` and `k9rs-resources/src/funcs/misc.rs` (`event_last_seen` lacks `firstTimestamp`). Suggested owner: `k9rs-core`.
+- `~` / kubeconfig path expansion three times: `k9rs-kube/src/kubeconfig.rs`, `k9rs-config/src/import.rs`, `k9rs/src/cp.rs` (`expand_home`).
 - `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
-- Unused TUI setters.
+- Unused public functions: `ViewStack::pop_to_root`, `LogView::with_keymap`, `set_picker_hint`, `is_json_pretty`, `TableView::set_title`, `ReflectorManager::is_cluster_wide_forbidden`, `Views::get_exact`/`split_view_key`, `resolve_kubeconfigs`, `parse_config`, `OwnerGraph::orphans`, `watchable`, `with_string_overrides`, `env_key`, the `light` theme. Wire or delete.
+- Smaller duplicates: smart-case search (`k9rs-tui/src/search.rs` vs `k9rs-filter`), type-meta fill-in (`k9rs-mcp/src/cluster.rs` `stamp` vs `k9rs/src/diff_view.rs`), `(namespace, name)` identity (`k9rs/src/multi.rs` `key_of` vs `k9rs-kube/src/util.rs`), temp-file-then-rename (`k9rs-config` state and kubectl, `k9rs-kube` discovery), `to_yaml` (`k9rs-helm` vs `k9rs-resources`), `str_at` (`k9rs/src/logs.rs` vs `drill.rs`), pod read-only/Running check (`k9rs/src/debug.rs` vs `shell.rs`, the one jscpd clone; `redundancy-report.md` names the wrong one).
+- Stale comments: `k9rs/src/helm_view.rs:7-8` (owner=helm selector is used), `k9rs-resources/src/funcs/common.rs:25`, `k9rs/src/controller.rs:53`.
 
 ## Release readiness
 
@@ -91,11 +111,14 @@ See `docs/redundancy-report.md`. Open owners to decide:
   - Docker, Nix, makepkg, winget, `cargo binstall`;
   - the CI `packaging` job's `cargo-dist@0.34.0` install.
 - **No `cliff.toml` yet:** changelog generation uses git-cliff defaults.
+- **Doc and packaging fixes:** PUBLISHING.md section 7 mentions a `cargoHash` the flake does not have (it uses `cargoLock.lockFile`); RELEASING.md tries `cargo binstall` before the crates.io publish; the AUR PKGBUILD installs no licence file; no `.dockerignore` (`COPY . .` sends `target/`); Dockerfile and flake comments about aws-lc-sys are stale (it is not in Cargo.lock).
+- **README:** says 29 built-in kinds (46), links `#status-as-of-2026-12-21`, and overstates the k9s settings used. KEYBINDINGS lacks `:pulses`, `:capacity`, the pulses panel keys, Helm `y`/`d` and the log source-list keys.
 
 ## Test and infrastructure
 
 - **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
-- **e2e RBAC test:** should assert a distinct Forbidden connection state; the reflector reports `Failed("forbidden: …")` now.
-- **fakeapi:** no controllers (deleted pods aren't recreated), no list paging, label-selector changes don't emit watch events.
+- **e2e RBAC test will fail:** `k9rs-e2e/tests/rbac.rs` expects `Reconnecting`, but a 403 now gives `ConnState::Failed("forbidden: …")`. Fix the assertion and the module doc.
+- **fakeapi:** no controllers (deleted pods aren't recreated); list paging only without selectors; a watch never sends DELETED when an object stops matching its selector.
+- **`scale.rs` regression guard** (`k9rs-e2e/tests/scale.rs:60`) is not run by CI or xtask.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).
