@@ -15,6 +15,7 @@ use crate::command::ReadOnlyArg;
 use crate::live::{Store, TaskGuard};
 use crate::msg::{CtlMsg, UiCmd};
 use crate::multi::Namespaces;
+use crate::signals;
 use crate::{degraded, events_tab, kubeconfig_watch};
 
 /// Do not ask for credentials again sooner than this.
@@ -253,7 +254,16 @@ impl AppController {
     /// Connection settings, with the terminal for credential plugins.
     pub(super) fn connect_options(&self) -> ConnectOptions {
         let suspend = self.svc.suspender();
-        let gate: TerminalGate = Arc::new(move |job| suspend.run(job));
+        let gate: TerminalGate = Arc::new(move |job| {
+            // Ctrl-C at the prompt is for the plugin: its failure then comes
+            // back as the connection error.
+            let guard = signals::hold_interrupt();
+            let run = suspend.run(Box::new(job));
+            Box::pin(async move {
+                run.await;
+                drop(guard);
+            })
+        });
         ConnectOptions {
             terminal: Some(gate),
             ..self.cfg.connect.clone()

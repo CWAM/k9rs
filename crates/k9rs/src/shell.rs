@@ -16,9 +16,10 @@ use std::time::Duration;
 use k9rs_config::k9s::{ContextConfig, settings::ShellPod};
 use k9rs_core::{Gvr, Key};
 use k9rs_kube::exec::{
-    ExecError, ExecSession, ExitStatus, HostPathMount, NodeShell, ShellCommand, ShellPodConfig,
-    attach_interactive, create_node_shell, delete_node_shell, exec_interactive,
-    kubectl_attach_argv, kubectl_exec_argv, run_pty_bridge,
+    ExecError, ExecSession, ExitStatus, HostPathMount, NODE_DEBUG_PREFIX, NODE_SHELL_PREFIX,
+    NodeShell, ShellCommand, ShellPodConfig, attach_interactive, create_node_shell,
+    delete_node_shell, delete_stale_node_shells, exec_interactive, kubectl_attach_argv,
+    kubectl_exec_argv, run_pty_bridge,
 };
 use k9rs_tui::{DialogValue, KeyHint, PickerDialog, Selection, TypeNameDialog};
 use kube::api::TerminalSize;
@@ -29,6 +30,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::actions::{Io, Runtime, ViewCtx, single_key, suspended};
 use crate::logs::DEFAULT_CONTAINER;
 use crate::pf;
+use crate::signals;
 use crate::theme_setup;
 
 // ----------------------------------------------------------------- settings
@@ -139,12 +141,16 @@ fn is(key: Key, spec: &str) -> bool {
     single_key(spec) == Some(k9rs_tui::keymap::normalize(key))
 }
 
-/// Keys the action table cannot answer: `s` on nodes. Returns `true` when the
+/// Keys the action table cannot answer: `s` and `shift-d` on nodes. Returns `true` when the
 /// key was taken.
 pub async fn on_key(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selection) -> bool {
     let Some(row) = &sel.key else { return false };
     if ctx.plain && ctx.gvr == Gvr::nodes() && is(key, "s") {
         node_shell(ctx, rt, io, &row.name).await;
+        return true;
+    }
+    if ctx.plain && ctx.gvr == Gvr::nodes() && is(key, "shift-d") {
+        node_debug(ctx, rt, io, &row.name).await;
         return true;
     }
     false
@@ -153,7 +159,10 @@ pub async fn on_key(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Select
 /// Footer hints the action table does not produce.
 pub fn extra_hints(ctx: &ViewCtx) -> Vec<KeyHint> {
     if ctx.plain && ctx.gvr == Gvr::nodes() && !ctx.read_only && node_shell_enabled(ctx) {
-        return vec![KeyHint::new("s", "node shell")];
+        return vec![
+            KeyHint::new("s", "node shell"),
+            KeyHint::new("shift-d", "node debug"),
+        ];
     }
     Vec::new()
 }
@@ -497,50 +506,193 @@ pub fn shell_pod_config(c: Option<&ShellPod>) -> ShellPodConfig {
     out
 }
 
+/// Which helper pod to run on a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NodePod {
+    /// `s`: a privileged shell (`k9s.shellPod`).
+    Shell,
+    /// `shift-d`: `kubectl debug node/…`.
+    Debug,
+}
+
+impl NodePod {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Shell => "node shell",
+            Self::Debug => "node debug",
+        }
+    }
+}
+
 async fn node_shell(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str) {
+    node_session(ctx, rt, io, node, NodePod::Shell).await;
+}
+
+async fn node_debug(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str) {
+    node_session(ctx, rt, io, node, NodePod::Debug).await;
+}
+
+/// This machine's name, to tell our own pods from those of others.
+fn host_name() -> String {
+    #[cfg(unix)]
+    {
+        rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+}
+
+/// Was the pod's `owner` (`host/pid`) a process of this machine that has ended
+/// (or this one, which holds no node pod when it asks)?
+fn owner_gone(owner: &str) -> bool {
+    let Some((host, pid)) = owner.rsplit_once('/') else {
+        return false;
+    };
+    let Ok(pid) = pid.parse::<u32>() else {
+        return false;
+    };
+    host == host_name() && (pid == std::process::id() || !process_runs(pid))
+}
+
+#[cfg(unix)]
+fn process_runs(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return false;
+    };
+    // Any error other than "no such process" means it exists.
+    rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
+}
+
+/// Unknown here: such pods wait for their deadline.
+#[cfg(not(unix))]
+fn process_runs(_pid: u32) -> bool {
+    true
+}
+
+/// The pod of a node session, for this process on this machine.
+fn node_pod_config(ctx: &ViewCtx, kind: NodePod) -> ShellPodConfig {
+    let mut cfg = shell_pod_config(ctx.exec.settings.shell_pod.as_ref());
+    let host = host_name();
+    cfg.owner = Some(format!("{host}/{}", std::process::id()));
+    // Two machines can have the same process id.
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&host, &mut hash);
+    let suffix = std::hash::Hasher::finish(&hash) & 0xffff;
+    let prefix = match kind {
+        NodePod::Shell => NODE_SHELL_PREFIX,
+        NodePod::Debug => NODE_DEBUG_PREFIX,
+    };
+    cfg.name = format!("{prefix}{}-{suffix:04x}", std::process::id());
+    if kind == NodePod::Debug {
+        // As `kubectl debug node/…`: the image's own command, not privileged.
+        cfg.image = crate::debug::configured_image(ctx.exec.config_dir.as_deref());
+        cfg.command.clear();
+        cfg.args.clear();
+        cfg.limits.clear();
+        cfg.host_paths.clear();
+        cfg.privileged = false;
+        cfg.host_ipc = true;
+        cfg.host_writable = true;
+        cfg.tty = true;
+    }
+    cfg
+}
+
+async fn node_session(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str, kind: NodePod) {
+    let what = kind.label();
     if ctx.read_only {
-        return io.error("read-only mode: node shell is disabled");
+        return io.error(format!("read-only mode: {what} is disabled"));
     }
     if !node_shell_enabled(ctx) {
-        return io.error("node shell is disabled (set featureGates.nodeShell for this context)");
+        return io.error(format!(
+            "{what} is disabled (set featureGates.nodeShell for this context)"
+        ));
     }
-    let cfg = shell_pod_config(ctx.exec.settings.shell_pod.as_ref());
+    let cfg = node_pod_config(ctx, kind);
     let ns = cfg.namespace.clone();
-    if !allowed(ctx, io, "pods", &ns).await || !allowed(ctx, io, "pods/exec", &ns).await {
+    let connect = match kind {
+        NodePod::Shell => "pods/exec",
+        NodePod::Debug => "pods/attach",
+    };
+    if !allowed(ctx, io, "pods", &ns).await || !allowed(ctx, io, connect, &ns).await {
         return;
     }
-    let confirm = TypeNameDialog::new(
-        "Node shell",
-        vec![
+    let lines = match kind {
+        NodePod::Shell => vec![
             format!("Run a privileged pod on node {node} (namespace {ns})."),
             "It has the node's PID and network namespaces and its filesystem.".to_owned(),
         ],
-        node.to_owned(),
-    );
+        NodePod::Debug => vec![
+            format!(
+                "Run a pod of {} on node {node} (namespace {ns}).",
+                cfg.image
+            ),
+            "It has the node's PID, network and IPC namespaces, and its".to_owned(),
+            "filesystem (writable) at /host. It is deleted afterwards.".to_owned(),
+        ],
+    };
+    let title = match kind {
+        NodePod::Shell => "Node shell",
+        NodePod::Debug => "Node debug",
+    };
+    let confirm = TypeNameDialog::new(title, lines, node.to_owned());
     if io.ask(confirm).await.is_none() {
         return;
     }
     // Esc cancels: the pod is then deleted again without opening the shell.
     io.hold_keys();
-    let shell = match create_with_progress(ctx, io, node, &cfg).await {
+    // Pods of earlier runs that never got to delete them. Listing may be
+    // forbidden; the deadline still ends them.
+    match delete_stale_node_shells(&ctx.client, &ns, owner_gone).await {
+        Ok(old) if !old.is_empty() => {
+            io.status(format!("removed leftover pod(s): {}", old.join(", ")));
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(error = %e, "cannot look for leftover node pods"),
+    }
+    // Registered before it exists: a signal may arrive while it starts.
+    let expected = NodeShell {
+        namespace: ns.clone(),
+        pod: cfg.name.clone(),
+        container: String::new(),
+        command: Vec::new(),
+    };
+    let _on_exit = signals::delete_on_exit(ctx.client.clone(), expected);
+    let shell = match create_with_progress(ctx, io, node, what, &cfg).await {
         Ok(s) => s,
-        Err(e) => return io.error(format!("node shell on {node}: {e}")),
+        Err(e) => return io.error(format!("{what} on {node}: {e}")),
     };
     if !io.stale() {
-        let req = Request {
-            mode: Mode::Shell,
-            ns: shell.namespace.clone(),
-            pod: shell.pod.clone(),
-            container: shell.container.clone(),
-            command: shell.command.clone(),
-            tty: true,
-        };
-        run(ctx, rt, io, req).await;
+        match kind {
+            NodePod::Shell => {
+                let req = Request {
+                    mode: Mode::Shell,
+                    ns: shell.namespace.clone(),
+                    pod: shell.pod.clone(),
+                    container: shell.container.clone(),
+                    command: shell.command.clone(),
+                    tty: true,
+                };
+                run(ctx, rt, io, req).await;
+            }
+            NodePod::Debug => {
+                let container = shell.container.clone();
+                attach_container(ctx, rt, io, &shell.namespace, &shell.pod, container).await;
+            }
+        }
     }
-    // Whatever happened above, the privileged pod goes away.
+    // Whatever happened above, the pod goes away.
     if let Err(e) = delete_node_shell(&ctx.client, &shell).await {
         io.error(format!(
-            "could not delete node shell pod {}/{}: {e}",
+            "could not delete {what} pod {}/{}: {e}",
             shell.namespace, shell.pod
         ));
     }
@@ -550,6 +702,7 @@ async fn create_with_progress(
     ctx: &ViewCtx,
     io: &Io,
     node: &str,
+    what: &str,
     cfg: &ShellPodConfig,
 ) -> Result<NodeShell, ExecError> {
     let create = create_node_shell(&ctx.client, node, cfg);
@@ -560,7 +713,7 @@ async fn create_with_progress(
         tokio::select! {
             res = &mut create => return res,
             _ = tick.tick() => {
-                io.status(format!("launching node shell on {node}… {secs}s"));
+                io.status(format!("launching {what} on {node}… {secs}s"));
                 secs += 1;
             }
         }
@@ -666,10 +819,8 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Unix reads are polled, so the thread notices quickly.
-        if cfg!(unix)
-            && let Some(t) = self.thread.take()
-        {
+        // Reads are polled, so the thread notices quickly.
+        if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
     }
@@ -692,13 +843,96 @@ fn read_stdin(buf: &mut [u8]) -> io::Result<Option<usize>> {
     }
 }
 
-/// Blocking read.
-// TODO(phase-2): a cancellable console read; on non-Unix the reader thread is
-// left behind and takes the first key typed after the session.
+/// The Windows console has no readiness to poll on stdin that would be safe to
+/// use, and a blocked read cannot be interrupted: read key events instead, and
+/// send what a VT terminal would have sent.
 #[cfg(not(unix))]
 fn read_stdin(buf: &mut [u8]) -> io::Result<Option<usize>> {
-    use std::io::Read as _;
-    io::stdin().read(buf).map(Some)
+    read_console(buf)
+}
+
+/// Wait up to 50 ms for a key; `None` when there was none.
+#[cfg(any(not(unix), test))]
+fn read_console(buf: &mut [u8]) -> io::Result<Option<usize>> {
+    use crossterm::event::{Event, poll, read};
+    if !poll(Duration::from_millis(50))? {
+        return Ok(None);
+    }
+    let bytes = match read()? {
+        Event::Key(k) => key_bytes(&k),
+        Event::Paste(text) => text.into_bytes(),
+        _ => Vec::new(),
+    };
+    // Pastes arrive as keys on Windows, so this does not cut anything short.
+    let n = bytes.len().min(buf.len());
+    buf[..n].copy_from_slice(&bytes[..n]);
+    Ok((n > 0).then_some(n))
+}
+
+/// The bytes a VT terminal sends for a key press.
+#[cfg(any(not(unix), test))]
+fn key_bytes(key: &crossterm::event::KeyEvent) -> Vec<u8> {
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+    if key.kind == KeyEventKind::Release {
+        return Vec::new();
+    }
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let fixed: &[u8] = match key.code {
+        KeyCode::Char(c) => {
+            let mut out = Vec::new();
+            let control = match c {
+                'a'..='z' | 'A'..='Z' | '[' | '\\' | ']' => Some((c as u8) & 0x1f),
+                ' ' => Some(0),
+                _ => None,
+            };
+            match control {
+                Some(b) if ctrl => {
+                    if alt {
+                        out.push(0x1b);
+                    }
+                    out.push(b);
+                }
+                _ => {
+                    // AltGr is reported as ctrl+alt with the character typed.
+                    if alt && !ctrl {
+                        out.push(0x1b);
+                    }
+                    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                }
+            }
+            return out;
+        }
+        KeyCode::Enter => b"\r",
+        KeyCode::Backspace => b"\x7f",
+        KeyCode::Tab => b"\t",
+        KeyCode::BackTab => b"\x1b[Z",
+        KeyCode::Esc => b"\x1b",
+        KeyCode::Up => b"\x1b[A",
+        KeyCode::Down => b"\x1b[B",
+        KeyCode::Right => b"\x1b[C",
+        KeyCode::Left => b"\x1b[D",
+        KeyCode::Home => b"\x1b[H",
+        KeyCode::End => b"\x1b[F",
+        KeyCode::Insert => b"\x1b[2~",
+        KeyCode::Delete => b"\x1b[3~",
+        KeyCode::PageUp => b"\x1b[5~",
+        KeyCode::PageDown => b"\x1b[6~",
+        KeyCode::F(1) => b"\x1bOP",
+        KeyCode::F(2) => b"\x1bOQ",
+        KeyCode::F(3) => b"\x1bOR",
+        KeyCode::F(4) => b"\x1bOS",
+        KeyCode::F(5) => b"\x1b[15~",
+        KeyCode::F(6) => b"\x1b[17~",
+        KeyCode::F(7) => b"\x1b[18~",
+        KeyCode::F(8) => b"\x1b[19~",
+        KeyCode::F(9) => b"\x1b[20~",
+        KeyCode::F(10) => b"\x1b[21~",
+        KeyCode::F(11) => b"\x1b[23~",
+        KeyCode::F(12) => b"\x1b[24~",
+        _ => b"",
+    };
+    fixed.to_vec()
 }
 
 /// Sequences undoing modes a remote program may have left on.
@@ -870,5 +1104,36 @@ mod tests {
                 .feature_gates
                 .node_shell
         );
+    }
+
+    #[test]
+    fn console_keys_become_terminal_bytes() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let key = |code, mods| key_bytes(&KeyEvent::new(code, mods));
+        let none = KeyModifiers::NONE;
+        assert_eq!(key(KeyCode::Char('é'), none), "é".as_bytes());
+        assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL), [3]);
+        assert_eq!(key(KeyCode::Char('b'), KeyModifiers::ALT), b"\x1bb");
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(key(KeyCode::Char('@'), altgr), b"@");
+        assert_eq!(key(KeyCode::Enter, none), b"\r");
+        assert_eq!(key(KeyCode::Up, none), b"\x1b[A");
+        let release = KeyEvent::new_with_kind(KeyCode::Char('x'), none, KeyEventKind::Release);
+        assert!(key_bytes(&release).is_empty());
+        // Only here so the Windows reader is type-checked everywhere.
+        let _: fn(&mut [u8]) -> io::Result<Option<usize>> = read_console;
+    }
+
+    #[test]
+    fn only_dead_processes_of_this_machine_have_left_pods() {
+        let me = host_name();
+        assert!(owner_gone(&format!("{me}/{}", std::process::id())));
+        assert!(!owner_gone(&format!("elsewhere-{me}/1")));
+        assert!(!owner_gone("nonsense"));
+        #[cfg(unix)]
+        {
+            assert!(!owner_gone(&format!("{me}/1")));
+            assert!(owner_gone(&format!("{me}/{}", i32::MAX)));
+        }
     }
 }

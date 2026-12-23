@@ -285,13 +285,24 @@ pub async fn drain(
         }
     }))
     .await;
+    unfinished(results)?;
+    emit(events, DrainEvent::Done);
+    Ok(OpOutcome::new(format!(
+        "Drained node {node}: {} pod(s) evicted, {} skipped",
+        to_evict.len(),
+        skipped.len()
+    )))
+}
+
+/// The error of a drain in which not every pod is gone.
+fn unfinished(results: Vec<(String, Result<(), Stop>)>) -> Result<(), OpError> {
     let mut failed = Vec::new();
     let (mut evicted, mut pending) = (Vec::new(), Vec::new());
     let mut cancelled = false;
     for (key, res) in results {
         match res {
             Ok(()) => evicted.push(key),
-            Err(Stop::Failed(e)) => failed.push(format!("{key}: {e}")),
+            Err(Stop::Failed(e)) => failed.push((key, e)),
             Err(Stop::Cancelled { accepted }) => {
                 cancelled = true;
                 if accepted {
@@ -303,26 +314,22 @@ pub async fn drain(
         }
     }
     if cancelled {
-        pending.extend(
-            failed
-                .iter()
-                .filter_map(|f| f.split_once(": ").map(|(k, _)| k.to_owned())),
-        );
+        pending.extend(failed.into_iter().map(|(key, _)| key));
         return Err(OpError::DrainCancelled {
             cordoned: true,
             evicted,
             pending,
         });
     }
-    if !failed.is_empty() {
-        return Err(OpError::DrainIncomplete(failed));
+    if failed.is_empty() {
+        return Ok(());
     }
-    emit(events, DrainEvent::Done);
-    Ok(OpOutcome::new(format!(
-        "Drained node {node}: {} pod(s) evicted, {} skipped",
-        to_evict.len(),
-        skipped.len()
-    )))
+    Err(OpError::DrainIncomplete(
+        failed
+            .into_iter()
+            .map(|(key, e)| format!("{key}: {e}"))
+            .collect(),
+    ))
 }
 
 fn timed_out(deadline: Option<Instant>) -> bool {

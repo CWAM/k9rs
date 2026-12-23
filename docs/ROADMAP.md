@@ -159,7 +159,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
-  - *Partial:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends k9rs. Limited RBAC: single-kind tables fall back to the namespaces you may list (context default and favourites, or the ones you chose); mixed views, xray, Helm, pulses and metrics do not fall back yet. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
+  - *Partial:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends the plugin and reports the failed connection (tested on Linux only). Limited RBAC: single-kind tables fall back to the namespaces you may list (context default and favourites, or the ones you chose); mixed views, xray, Helm, pulses and metrics do not fall back yet. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
   - *Note:* `config import --update` shows what changed and asks before applying; `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are applied (see Phase 2).
 - [x] **Discovery:**
@@ -283,7 +283,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
-  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell is behind the k9s `nodeShell` feature gate. No `kubectl debug node` equivalent, and the node shell's RBAC needs are not shown in the UI.
+  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell and node debug (`shift-d` on a node, as `kubectl debug node`) are behind the k9s `nodeShell` feature gate; their pods have a 4 h deadline and leftovers are swept at the next start. Neither has run on a real cluster, and their RBAC needs are not shown in the UI.
 - [x] File copy between a pod and your machine with progress, over a native tar stream (#658): `t` or `:cp`. Links are skipped.
 - [x] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969): `:create [kind]`, `ctrl-n`, `:apply <file>`.
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).

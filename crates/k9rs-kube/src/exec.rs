@@ -41,7 +41,9 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Status;
 use kube::Client;
-use kube::api::{Api, AttachParams, AttachedProcess, DeleteParams, PostParams, TerminalSize};
+use kube::api::{
+    Api, AttachParams, AttachedProcess, DeleteParams, ListParams, PostParams, TerminalSize,
+};
 use tokio::io::{
     AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, SimplexStream, WriteHalf,
 };
@@ -533,6 +535,8 @@ pub struct HostPathMount {
 }
 
 /// Node shell pod settings (mirrors k9s `shellPod`).
+// Independent switches of a pod spec, not states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShellPodConfig {
     /// Pod name; defaults to `k9rs-shell-<pid>` so concurrent instances don't collide.
@@ -562,6 +566,17 @@ pub struct ShellPodConfig {
     /// Enter the host namespaces with `nsenter -t 1 -m -u -i -n -p` instead of
     /// chrooting nowhere: the shell then runs *on the node*. (k9s only mounts `/host`.)
     pub nsenter: bool,
+    /// Run the container privileged (node shell; not node debug).
+    pub privileged: bool,
+    /// Also share the node's IPC namespace.
+    pub host_ipc: bool,
+    /// Mount the node root at `/host` writable.
+    pub host_writable: bool,
+    /// The kubelet ends the pod after this long, whatever happens to us.
+    pub deadline: Duration,
+    /// Who created the pod, so that a later run can tell a leftover from a
+    /// session still in use (see [`delete_stale_node_shells`]).
+    pub owner: Option<String>,
     /// How long to wait for the pod to be running.
     pub ready_timeout: Duration,
     /// Poll interval while waiting.
@@ -590,18 +605,36 @@ impl Default for ShellPodConfig {
             tty: false,
             host_paths: Vec::new(),
             nsenter: false,
+            privileged: true,
+            host_ipc: false,
+            host_writable: false,
+            deadline: NODE_SHELL_DEADLINE,
+            owner: None,
             ready_timeout: Duration::from_secs(100),
             poll_interval: Duration::from_secs(2),
         }
     }
 }
 
-/// Build the privileged, host-PID/host-network helper pod pinned to `node`.
+/// Label of every pod k9rs creates for a node.
+pub const MANAGED_BY: (&str, &str) = ("app.kubernetes.io/managed-by", "k9rs");
+/// Annotation holding [`ShellPodConfig::owner`].
+pub const OWNER_ANNOTATION: &str = "k9rs.dev/owner";
+/// Name prefix of node shell pods.
+pub const NODE_SHELL_PREFIX: &str = "k9rs-shell-";
+/// Name prefix of node debug pods.
+pub const NODE_DEBUG_PREFIX: &str = "k9rs-debug-";
+/// Default lifetime limit of a node shell or node debug pod.
+pub const NODE_SHELL_DEADLINE: Duration = Duration::from_hours(4);
+
+/// Build the helper pod pinned to `node`: host PID and network namespaces, the
+/// node root at `/host`, and (unless [`ShellPodConfig::privileged`] is off) a
+/// privileged container.
 pub fn node_shell_pod_spec(node: &str, cfg: &ShellPodConfig) -> Pod {
     let mut mounts = vec![VolumeMount {
         name: "root-vol".into(),
         mount_path: "/host".into(),
-        read_only: Some(true),
+        read_only: (!cfg.host_writable).then_some(true),
         ..VolumeMount::default()
     }];
     let mut volumes = vec![Volume {
@@ -637,7 +670,15 @@ pub fn node_shell_pod_spec(node: &str, cfg: &ShellPodConfig) -> Pod {
         metadata: ObjectMeta {
             name: Some(cfg.name.clone()),
             namespace: Some(cfg.namespace.clone()),
-            labels: (!cfg.labels.is_empty()).then(|| cfg.labels.clone()),
+            labels: Some({
+                let mut labels = cfg.labels.clone();
+                labels.insert(MANAGED_BY.0.into(), MANAGED_BY.1.into());
+                labels
+            }),
+            annotations: cfg
+                .owner
+                .as_ref()
+                .map(|o| BTreeMap::from([(OWNER_ANNOTATION.into(), o.clone())])),
             ..ObjectMeta::default()
         },
         spec: Some(PodSpec {
@@ -645,6 +686,8 @@ pub fn node_shell_pod_spec(node: &str, cfg: &ShellPodConfig) -> Pod {
             restart_policy: Some("Never".into()),
             host_pid: Some(true),
             host_network: Some(true),
+            host_ipc: cfg.host_ipc.then_some(true),
+            active_deadline_seconds: i64::try_from(cfg.deadline.as_secs()).ok(),
             termination_grace_period_seconds: Some(0),
             image_pull_secrets: (!cfg.image_pull_secrets.is_empty()).then(|| {
                 cfg.image_pull_secrets
@@ -667,7 +710,7 @@ pub fn node_shell_pod_spec(node: &str, cfg: &ShellPodConfig) -> Pod {
                     limits: (!limits.is_empty()).then_some(limits),
                     ..ResourceRequirements::default()
                 }),
-                security_context: Some(SecurityContext {
+                security_context: cfg.privileged.then(|| SecurityContext {
                     privileged: Some(true),
                     ..SecurityContext::default()
                 }),
@@ -808,6 +851,66 @@ pub async fn create_node_shell(
             Err(e)
         }
     }
+}
+
+/// Is `pod`, one of ours by label, left over?
+fn is_stale(pod: &Pod, owner_gone: &impl Fn(&str) -> bool) -> bool {
+    let name = pod.metadata.name.as_deref().unwrap_or_default();
+    if !name.starts_with(NODE_SHELL_PREFIX) && !name.starts_with(NODE_DEBUG_PREFIX) {
+        return false;
+    }
+    let phase = pod.status.as_ref().and_then(|s| s.phase.as_deref());
+    if matches!(phase, Some("Succeeded" | "Failed")) {
+        return true;
+    }
+    let deadline = pod
+        .spec
+        .as_ref()
+        .and_then(|s| s.active_deadline_seconds)
+        .unwrap_or_else(|| i64::try_from(NODE_SHELL_DEADLINE.as_secs()).unwrap_or(i64::MAX));
+    let expired = pod.metadata.creation_timestamp.as_ref().is_some_and(|t| {
+        k8s_openapi::jiff::Timestamp::now()
+            .duration_since(t.0)
+            .as_secs()
+            > deadline
+    });
+    expired
+        || pod
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|a| a.get(OWNER_ANNOTATION))
+            .is_some_and(|o| owner_gone(o))
+}
+
+/// Delete node shell and node debug pods that an earlier run left in
+/// `namespace`: finished ones, ones past their deadline, and ones whose owner
+/// `owner_gone` says is no longer running. Returns their names.
+pub async fn delete_stale_node_shells(
+    client: &Client,
+    namespace: &str,
+    owner_gone: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, ExecError> {
+    let api: Api<Pod> = Api::namespaced(client.clone(), namespace);
+    let ours = ListParams::default().labels(&format!("{}={}", MANAGED_BY.0, MANAGED_BY.1));
+    let mut deleted = Vec::new();
+    for pod in api.list(&ours).await? {
+        if !is_stale(&pod, &owner_gone) {
+            continue;
+        }
+        let Some(name) = pod.metadata.name else {
+            continue;
+        };
+        match api
+            .delete(&name, &DeleteParams::default().grace_period(0))
+            .await
+        {
+            Ok(_) => deleted.push(name),
+            Err(kube::Error::Api(s)) if s.code == 404 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(deleted)
 }
 
 /// Delete the node shell pod (idempotent: a missing pod is fine).
@@ -1115,5 +1218,73 @@ mod tests {
         assert!(matches!(err, ExecError::ShellPod { .. }));
         let dels = server.matching(&http::Method::DELETE, "/api/v1/namespaces/default/pods/s");
         assert_eq!(dels.len(), 2, "stale cleanup + failure cleanup");
+    }
+
+    #[test]
+    fn node_pods_carry_a_deadline_an_owner_and_our_label() {
+        let cfg = ShellPodConfig {
+            owner: Some("host/7".into()),
+            deadline: Duration::from_mins(1),
+            ..ShellPodConfig::default()
+        };
+        let pod = node_shell_pod_spec("n1", &cfg);
+        let spec = pod.spec.as_ref().unwrap();
+        assert_eq!(spec.active_deadline_seconds, Some(60));
+        assert_eq!(pod.metadata.labels.unwrap()[MANAGED_BY.0], MANAGED_BY.1);
+        assert_eq!(
+            pod.metadata.annotations.unwrap()[OWNER_ANNOTATION],
+            "host/7"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_our_leftovers_are_swept() {
+        let (client, handle) = mock_client();
+        let now = k8s_openapi::jiff::Timestamp::now().to_string();
+        let pod = |name: &str, created: &str, owner: &str, phase: &str| {
+            serde_json::json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+                "name": name, "namespace": "default", "creationTimestamp": created,
+                "annotations": {OWNER_ANNOTATION: owner}},
+                "spec": {"containers": [], "activeDeadlineSeconds": 3600},
+                "status": {"phase": phase}})
+        };
+        let pods = vec![
+            pod("k9rs-shell-dead-owner", &now, "me/1", "Running"),
+            pod("k9rs-shell-in-use", &now, "other/2", "Running"),
+            pod(
+                "k9rs-debug-expired",
+                "2020-01-01T00:00:00Z",
+                "other/3",
+                "Running",
+            ),
+            pod("k9rs-shell-finished", &now, "other/4", "Failed"),
+            pod(
+                "someone-elses-pod",
+                "2020-01-01T00:00:00Z",
+                "me/1",
+                "Failed",
+            ),
+        ];
+        let server = FakeServer::spawn(handle, move |req| {
+            if req.method == http::Method::GET {
+                Reply::list(pods.clone(), "1")
+            } else {
+                Reply::ok(serde_json::json!({"kind": "Status", "apiVersion": "v1",
+                    "status": "Success"}))
+            }
+        });
+        let gone = delete_stale_node_shells(&client, "default", |o| o == "me/1")
+            .await
+            .unwrap();
+        assert_eq!(
+            gone,
+            [
+                "k9rs-shell-dead-owner",
+                "k9rs-debug-expired",
+                "k9rs-shell-finished"
+            ]
+        );
+        let list = &server.requests()[0];
+        assert!(list.query.contains("managed-by"), "{}", list.query);
     }
 }

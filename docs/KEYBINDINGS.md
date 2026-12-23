@@ -54,7 +54,8 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `ctrl-d` | delete ✎ | deletable kinds |
 | `ctrl-k` | kill ✎ | pods |
 | `s` | shell ✎ | pods, containers |
-| `s` | node shell ✎ (needs the `nodeShell` feature gate) | nodes |
+| `s` | node shell ✎ (needs the `nodeShell` feature gate; type the node name) | nodes |
+| `shift-d` | node debug ✎: a pod of the debug image on the node with its namespaces and `/host`, deleted afterwards (same gate and confirmation) | nodes |
 | `s` | scale ✎ | deployments, statefulsets, replicasets |
 | `s` | suspend or resume ✎ | cronjobs |
 | `a` | attach ✎ | pods, containers |

@@ -52,6 +52,7 @@ pub mod pulses;
 pub mod root;
 pub mod secret;
 pub mod shell;
+pub mod signals;
 pub mod startup;
 pub mod terminal_title;
 pub mod theme_setup;
