@@ -250,14 +250,30 @@ impl AppController {
         }
     }
 
-    /// Connection settings, with the terminal for credential plugins.
-    pub(super) fn connect_options(&self) -> ConnectOptions {
+    /// Connection settings of `context` (`None`: the current one), with the
+    /// terminal for credential plugins and the context's `proxy.address`.
+    ///
+    /// # Errors
+    /// The proxy address is not usable: connecting without it could reach the
+    /// cluster a way the user ruled out.
+    pub(super) fn connect_options(&self, context: Option<&str>) -> Result<ConnectOptions, String> {
         let suspend = self.svc.suspender();
         let gate: TerminalGate = Arc::new(move |job| suspend.run(job));
-        ConnectOptions {
+        let kubeconfigs = &self.cfg.kubeconfigs;
+        let name = context.or_else(|| kubeconfigs.current_context());
+        let proxy_url = match (self.cfg.config_dir.as_deref(), name) {
+            (Some(dir), Some(name)) => kubeconfigs
+                .context(name)
+                .map(|c| crate::user_config::proxy_url(dir, &c.cluster, name))
+                .transpose()?
+                .flatten(),
+            _ => None,
+        };
+        Ok(ConnectOptions {
             terminal: Some(gate),
+            proxy_url,
             ..self.cfg.connect.clone()
-        }
+        })
     }
 
     /// Read the kubeconfigs again and act on what changed.
@@ -320,7 +336,11 @@ impl AppController {
 
     /// Put new credentials under the running session; views stay as they are.
     async fn reload_credentials(&mut self) {
-        let opts = self.connect_options();
+        let context = self.live.as_ref().map(|l| l.context.clone());
+        let opts = match self.connect_options(context.as_deref()) {
+            Ok(o) => o,
+            Err(e) => return self.err(e),
+        };
         let Some(live) = &self.live else { return };
         match live
             .session

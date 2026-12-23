@@ -48,6 +48,9 @@ pub struct ConnectOptions {
     /// (MFA codes, passwords). `None`: plugins are never given a terminal,
     /// unless their `interactiveMode` is `Always`.
     pub terminal: Option<TerminalGate>,
+    /// HTTP or SOCKS5 proxy for the API server (`http://…`, `socks5://…`),
+    /// replacing the kubeconfig's `proxy-url` and the environment's.
+    pub proxy_url: Option<http::Uri>,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -56,6 +59,7 @@ impl std::fmt::Debug for ConnectOptions {
             .field("timeout", &self.timeout)
             .field("reflector", &self.reflector)
             .field("terminal", &self.terminal.is_some())
+            .field("proxy_url", &self.proxy_url.as_ref().map(http::Uri::host))
             .finish()
     }
 }
@@ -66,6 +70,7 @@ impl Default for ConnectOptions {
             timeout: Duration::from_secs(10),
             reflector: ReflectorConfig::default(),
             terminal: None,
+            proxy_url: None,
         }
     }
 }
@@ -328,6 +333,9 @@ async fn load_config(
     .await?
     .map_err(Error::Kubeconfig)?;
     config.connect_timeout = Some(opts.timeout);
+    if let Some(proxy) = &opts.proxy_url {
+        config.proxy_url = Some(proxy.clone());
+    }
     Ok(config)
 }
 
@@ -356,4 +364,25 @@ async fn with_timeout<T>(
     tokio::time::timeout(after, fut)
         .await
         .map_err(|_| Error::Timeout { what, after })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_proxy_option_wins_over_the_kubeconfig() {
+        let kubeconfig = Kubeconfig::from_yaml(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    \
+             server: https://c.example:6443\n    proxy-url: http://old:3128\nusers:\n- name: u\n  \
+             user: {}\ncontexts:\n- name: x\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        let mut opts = ConnectOptions::default();
+        let config = load_config(kubeconfig.clone(), "x", &opts).await.unwrap();
+        assert_eq!(config.proxy_url.unwrap(), "http://old:3128");
+        opts.proxy_url = Some("socks5://127.0.0.1:1080".parse().unwrap());
+        let config = load_config(kubeconfig, "x", &opts).await.unwrap();
+        assert_eq!(config.proxy_url.unwrap(), "socks5://127.0.0.1:1080");
+    }
 }

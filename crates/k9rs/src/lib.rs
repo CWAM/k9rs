@@ -54,6 +54,7 @@ pub mod shell;
 pub mod startup;
 pub mod terminal_title;
 pub mod theme_setup;
+pub mod user_config;
 pub mod xray;
 
 #[cfg(test)]

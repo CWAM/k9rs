@@ -514,8 +514,9 @@ impl AppController {
 
     async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
         self.act(Action::ConnState(ConnState::Connecting));
+        let options = self.connect_options(context)?;
         let session =
-            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &self.connect_options())
+            ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &options)
                 .await
                 .map_err(|e| e.to_string())?;
         self.attach(session, true).await
