@@ -13,8 +13,8 @@ use crate::release::Release;
 ///
 /// `global` and subchart tables are ordinary maps here. Helm's stored release
 /// has no subchart objects (`chart.dependencies` is not serialised), so
-/// `helm get values --all` has nothing else to merge: subchart defaults and
-/// `global` reach it through `chart.values` and the user's values.
+/// `helm get values --all` has nothing else to merge: it too sees only what is
+/// in `chart.values` and the user's values.
 pub fn coalesce(defaults: &Map<String, Value>, user: &Map<String, Value>) -> Map<String, Value> {
     let mut out = defaults.clone();
     for (k, v) in user {
