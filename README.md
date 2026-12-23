@@ -14,7 +14,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   metrics-server.
 - **k9s-style commands and filters:** `:pods kube-system`, `-l app=web`,
   `@context`, regex filters with smart case, `!` inverse, `-f` fuzzy.
-- **Drill-down, YAML and describe** with syntax highlighting, search, copy and
+- **Drill-down, YAML and describe**: highlighted YAML and `kubectl describe`
+  style descriptions for every kind (CRDs included), with search, copy and
   secret decoding.
 - **Logs** for pods and workloads: time windows, previous, timestamps, JSON mode,
   level filter, per-source muting, save.

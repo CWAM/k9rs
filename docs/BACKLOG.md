@@ -15,7 +15,6 @@ may have been fixed in passing; check before working on it.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
-- **`d` is not a describe:** it shows the YAML plus an events list (`controller.rs` `detail_text`). Build a kubectl-style describe (per-kind sections, generic fallback).
 - **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
 - **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
 - **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).

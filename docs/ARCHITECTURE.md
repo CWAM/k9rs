@@ -45,7 +45,8 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Resource tables, custom columns | `resources` (`descriptors/builtin.yaml`, `registry`) | `tui::table_view`, `bin::live` |
 | Commands, drill-down | — | `bin::command`, `bin::drill` |
 | Filtering | `filter` | `tui::prompt`, `tui::table_view` |
-| YAML, describe, highlighting | — | `tui::detail`, `tui::syntax`, `bin::controller` |
+| YAML, highlighting | — | `tui::detail`, `tui::syntax`, `bin::controller` |
+| Describe (TUI and MCP) | `kube::fetch::describe_related`, `resources::describe` | `tui::detail`, `bin::controller`, `mcp` |
 | Secret decode | — | `bin::secret` |
 | Actions (delete, scale, drain, …) | `resources::actions`, `kube::ops` | `bin::actions`, `tui::dialog` |
 | Edit | `kube::ops` | `bin::editor` |
@@ -152,7 +153,7 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   `:crd`, `:q`) are parsed once, in `k9rs::command`.
 * **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by
   selector, node → pods on the node, cronjob → owned jobs, namespace → switch
-  namespace, CRD → its resources. `y`/`d` open YAML / describe (object + events).
+  namespace, CRD → its resources. `y`/`d` open YAML / describe (`resources::describe`).
 * Keys a view does not bind come back to `Root`, which handles view keys
   (`y d l p x c q`) and sends the rest to the controller, where the action
   table (`resources::actions`) and plugins decide.
