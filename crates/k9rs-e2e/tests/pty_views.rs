@@ -157,7 +157,7 @@ fn override_plugins_take_built_in_keys_and_others_are_reported() {
         return;
     };
     s.term
-        .expect("plugin key is built in (set override: true): shy (d)");
+        .expect("plugin skipped, its key is built in: shy (d)");
     select_crashloop(&mut s);
     s.term.send("y");
     s.term.expect("override-ran crashloop");

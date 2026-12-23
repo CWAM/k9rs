@@ -194,7 +194,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let mut conflicts = Vec::new();
     for w in plugin_warnings {
         tracing::warn!("plugin: {w:?}");
-        let mut problem = Problem::new("plugins.yaml", format!("{w:?}"));
+        let mut problem = Problem::new("plugins.yaml", w.to_string());
         // Key conflicts get their own message below.
         problem.announced = matches!(w, PluginWarning::BuiltinConflict { .. });
         problems.push(problem);
@@ -360,7 +360,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     });
     if !conflicts.is_empty() {
         let _ = app.action_sender().send(k9rs_core::Action::Error(format!(
-            "plugin key is built in (set override: true): {}",
+            "plugin skipped, its key is built in: {} (add `override: true` to use it; see :warnings)",
             conflicts.join(", ")
         )));
     }

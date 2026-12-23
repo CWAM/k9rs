@@ -1,0 +1,258 @@
+# Publishing k9rs for the first time
+
+A guide for someone who has never released to a package manager. Do the
+one-off setup once; after that every release is the short checklist in
+[RELEASING.md](RELEASING.md).
+
+The big picture: **you publish one thing, a GitHub release**. cargo-dist builds
+it from a pushed tag. Every package manager then points at the files in that
+release (Homebrew, AUR, winget, `cargo binstall`) or rebuilds from the tagged
+source (Nix, crates.io, Docker).
+
+| Channel | Who runs it | Effort per release | Do it when |
+| --- | --- | --- | --- |
+| GitHub release + `curl \| sh` / PowerShell installers | CI (cargo-dist) | none | first release |
+| Homebrew, your own tap | CI (cargo-dist) | none | first release |
+| crates.io (`cargo install`) | you, or CI later | a few commands | first release |
+| `cargo binstall` | nobody: it reads crates.io + GitHub | none | free with crates.io |
+| AUR (`k9rs-bin`) | you | 5 minutes | when an Arch user asks, or right away |
+| Nix flake in this repo | you | update one hash | first release |
+| nixpkgs | nixpkgs maintainers after your PR | a PR, then a bot mostly | after a few releases |
+| winget | Microsoft after your PR | one command | first release or later |
+| Docker image | not set up in CI yet | one command | if people ask |
+| homebrew-core (`brew install k9rs` with no tap) | Homebrew maintainers | a PR | once the repo is popular enough |
+
+## 0. Before anything: where the code lives
+
+Every packaging file says `https://github.com/k9rs/k9rs`. That is a
+placeholder. Pick the real home first, because hashes and URLs depend on it:
+
+- **A GitHub organization `k9rs`** (free; github.com → your avatar → *Your
+  organizations* → *New organization*), so the URLs stay as they are. Or
+- **your own account**: replace `k9rs/k9rs` with `<you>/k9rs` everywhere
+  (`grep -rn "k9rs/k9rs\|k9rs/homebrew-tap" --exclude-dir=target .`), then run
+  `dist generate --mode ci` so `release.yml` picks up the new tap.
+
+Push the repository there. The release workflow is already in
+`.github/workflows/release.yml`; nothing else is needed for GitHub releases.
+
+## 1. Secrets, tokens and keys you will create
+
+A **token** is a password for a program. Instead of a CI job logging in as
+you, it sends a long random string that you created, gave only the rights it
+needs, and can revoke at any time. You will make these:
+
+| Name | Made at | Rights | Stored in | Used by |
+| --- | --- | --- | --- | --- |
+| `HOMEBREW_TAP_TOKEN` | GitHub → Settings → Developer settings → Personal access tokens | write to the **tap** repo only | Actions secret on the **k9rs** repo | the release workflow's `publish-homebrew-formula` job |
+| crates.io API token | crates.io → Account settings → API tokens | `publish-new`, `publish-update` | your machine (`cargo login`) | `cargo publish` |
+| AUR SSH key | `ssh-keygen` on your machine | push to AUR packages you maintain | `~/.ssh/aur` + your AUR profile | `git push` to the AUR |
+| GitHub token for winget (optional) | same place as the tap token | `public_repo` | passed to `wingetcreate --token` | opening the winget PR |
+
+Why does Homebrew need its own token? The release workflow already gets a
+built-in `GITHUB_TOKEN`, but GitHub limits that token to the repository the
+workflow runs in. The formula is committed to a **different** repository
+(`homebrew-tap`), so the job needs a token that can write there.
+
+Never paste a token into a file, an issue, a chat or a commit. If one leaks,
+revoke it on the site that issued it and make a new one.
+
+## 2. GitHub release (cargo-dist)
+
+Already configured in `[workspace.metadata.dist]` in the root `Cargo.toml`.
+To see what a release would contain without making one:
+
+```sh
+cargo install cargo-dist --version 0.34.0 --locked
+dist plan
+```
+
+The first real release is the checklist in RELEASING.md: bump the version,
+commit, `git tag v0.1.0`, `git push origin main v0.1.0`. Watch the *Actions*
+tab. When it is green, the *Releases* page has archives for Linux, macOS and
+Windows, checksums, `k9rs-installer.sh` and `k9rs-installer.ps1`.
+
+Tip: make the first tag a pre-release such as `v0.1.0-rc.1`. cargo-dist marks
+it as a pre-release on GitHub and does not publish it to Homebrew, so you can
+check the archives safely.
+
+## 3. Homebrew (your own tap)
+
+A *tap* is just a GitHub repository whose name starts with `homebrew-`. Users
+run `brew install k9rs/tap/k9rs`; brew clones `github.com/k9rs/homebrew-tap`
+and reads `Formula/k9rs.rb`. cargo-dist writes that file for you on each
+release.
+
+1. Create an empty public repository `homebrew-tap` under the same owner
+   (`k9rs/homebrew-tap`). Add a README; it must have at least one commit.
+2. Create the token. Fine-grained is safer:
+   GitHub → Settings → Developer settings → Personal access tokens →
+   *Fine-grained tokens* → *Generate new token*.
+   - Resource owner: the owner of the tap (the `k9rs` org, or you).
+   - Repository access: *Only select repositories* → `homebrew-tap`.
+   - Permissions → Repository → **Contents: Read and write**.
+   - Expiration: up to a year; put a reminder in your calendar to renew it.
+   (A classic token with the `repo` scope also works; it can write to every
+   repository you own, so prefer the fine-grained one.)
+   An org may need to allow fine-grained tokens first: org Settings →
+   *Personal access tokens*.
+3. In the **k9rs** repository: Settings → Secrets and variables → Actions →
+   *New repository secret*. Name `HOMEBREW_TAP_TOKEN`, value the token.
+   With the GitHub CLI: `gh secret set HOMEBREW_TAP_TOKEN -R k9rs/k9rs`.
+4. Release. The `publish-homebrew-formula` job commits `Formula/k9rs.rb`.
+5. Test: `brew install k9rs/tap/k9rs && k9rs --version`.
+
+### Later: homebrew-core
+
+Getting into the main Homebrew repository means `brew install k9rs` works with
+no tap. Homebrew only accepts projects that show interest beyond the author.
+Its current policy is at least 30 forks, 30 watchers or 75 stars, raised to 90
+forks, 90 watchers or 225 stars when the author submits it, and the repository
+must be at least 30 days old
+([Package Acceptance Policy](https://docs.brew.sh/Package-Acceptance-Policy)).
+homebrew-core builds from source, so its formula differs from the tap's
+(binary) one: use `brew create --rust <tarball url>`, follow the
+[Formula Cookbook](https://docs.brew.sh/Formula-Cookbook), and open a PR to
+`Homebrew/homebrew-core`. Often a user does this for you once the tool is popular.
+
+## 4. crates.io
+
+This gives `cargo install k9rs`, and it is what `cargo binstall k9rs` looks up.
+
+1. Sign in at <https://crates.io> with GitHub and verify your email
+   (Account settings). Publishing is refused without a verified email.
+2. Account settings → API tokens → *New token*. Scopes: `publish-new` and
+   `publish-update`. Crate pattern: `k9rs*`. Copy it once; it is not shown again.
+3. On your machine: `cargo login` and paste it. It is saved in
+   `~/.cargo/credentials.toml`.
+4. Check the crate names are free: `cargo search k9rs`. Names are first come,
+   first served, and a published version can never be deleted, only *yanked*
+   (hidden from new installs). So publish only what you mean to.
+5. `cargo publish --workspace --dry-run`, then `cargo publish --workspace`.
+   Cargo publishes the ten crates in dependency order and waits for each to
+   appear in the index before the next.
+
+The `k9rs-*` libraries are published because the binary depends on them; that
+is normal for a Rust workspace.
+
+### Later: publish from CI without a stored token
+
+crates.io supports *Trusted Publishing*: after the first manual publish, you
+tell crates.io (crate → Settings → Trusted Publishing) which repository and
+workflow may publish, and the workflow gets a short-lived token through
+`rust-lang/crates-io-auth-action`. No long-lived token is stored anywhere.
+This is worth doing once releases are routine; it needs a small extra
+publish job, which is not written yet.
+
+## 5. `cargo binstall`
+
+Nothing to do. `crates/k9rs/Cargo.toml` has `[package.metadata.binstall]`
+pointing at the cargo-dist archive names. Once k9rs is on crates.io and the
+GitHub release exists, `cargo binstall k9rs` downloads the prebuilt binary.
+
+## 6. AUR (Arch Linux)
+
+The AUR is a set of git repositories, one per package, each holding a
+`PKGBUILD` (a shell script describing how to install) and `.SRCINFO` (its
+metadata in a fixed format). `packaging/aur/PKGBUILD` is the `k9rs-bin`
+package: it installs the release binary.
+
+One-off setup:
+
+1. Make an account at <https://aur.archlinux.org> (*Register*).
+2. Make an SSH key just for the AUR: `ssh-keygen -t ed25519 -f ~/.ssh/aur`.
+   Paste `~/.ssh/aur.pub` into *My Account* → *SSH Public Key*.
+3. Add to `~/.ssh/config`:
+
+   ```
+   Host aur.archlinux.org
+     IdentityFile ~/.ssh/aur
+     User aur
+   ```
+
+Each release (you need an Arch environment for `makepkg`; on a Mac use
+`docker run --rm -it -v "$PWD":/pkg archlinux` and `pacman -Syu base-devel`,
+then run as a normal user, not root):
+
+```sh
+git clone ssh://aur@aur.archlinux.org/k9rs-bin.git   # empty the first time
+cp packaging/aur/PKGBUILD k9rs-bin/ && cd k9rs-bin
+# set pkgver=X.Y.Z, pkgrel=1
+updpkgsums                     # replaces SKIP with real sha256 sums
+makepkg -si                    # build and install it to test
+makepkg --printsrcinfo > .SRCINFO
+git add PKGBUILD .SRCINFO && git commit -m "Update to X.Y.Z" && git push
+```
+
+The first push creates the package. Users install it with an AUR helper:
+`paru -S k9rs-bin` or `yay -S k9rs-bin`.
+
+## 7. Nix
+
+Two separate things:
+
+- **The flake in this repo** (`packaging/nix/flake.nix`). Anyone with Nix can
+  run `nix run github:k9rs/k9rs?dir=packaging/nix`. You only keep its hashes
+  right. After tagging:
+  1. Set `version`.
+  2. Build once with `hash = lib.fakeHash;` and `cargoHash = lib.fakeHash;`.
+     Nix fails and prints the real hash (`got: sha256-…`); paste it in, and
+     repeat for the next hash. This "build, copy the hash it wanted" loop is
+     the normal Nix workflow.
+  3. `nix build ./packaging/nix && ./result/bin/k9rs --version`.
+  Nix runs on macOS: install it with the Determinate Systems installer or
+  from <https://nixos.org/download>.
+
+- **nixpkgs** (so `nix-shell -p k9rs` and NixOS users get it). That is a pull
+  request to `NixOS/nixpkgs`:
+  1. Fork nixpkgs. Add yourself to `maintainers/maintainer-list.nix` in a
+     commit of its own (`maintainers: add <you>`).
+  2. Add `pkgs/by-name/k9/k9rs/package.nix` using
+     `rustPlatform.buildRustPackage` (the derivation in our flake is the
+     starting point), fetching the tag with `fetchFromGitHub`. Use the same
+     fake-hash trick for `hash` and `cargoHash`.
+  3. `nix-build -A k9rs` from the nixpkgs checkout, then open the PR with the
+     title `k9rs: init at X.Y.Z` and fill in the template.
+  After it is merged, a bot (`r-ryantm`) opens update PRs for new releases;
+  you just approve them as maintainer.
+
+## 8. winget (Windows)
+
+winget packages are YAML manifests in the `microsoft/winget-pkgs` repository.
+Microsoft's bots validate and scan each PR, then it is merged.
+
+1. On a Windows machine (or a VM): `winget install wingetcreate`.
+2. First release: `wingetcreate new <url of k9rs-x86_64-pc-windows-msvc.zip>`
+   and answer the prompts (the files in `packaging/winget/` show the answers),
+   or copy those files, set `InstallerSha256`, and `wingetcreate submit`.
+3. Later releases: `wingetcreate update K9rs.K9rs --version X.Y.Z --urls <zip url> --submit --token <github token>`.
+4. The first PR asks you to sign Microsoft's contributor licence agreement (a
+   bot comment with a link). Bots then add labels; `Validation-Completed`
+   means it will be merged. Fix anything a bot flags within 10 days or the PR
+   is closed.
+
+Users then run `winget install K9rs.K9rs`.
+
+## 9. Docker
+
+`packaging/Dockerfile` builds a static binary into a distroless image. It is
+not published by CI yet. The free option is GitHub Container Registry:
+
+```sh
+echo "$GITHUB_TOKEN" | docker login ghcr.io -u <you> --password-stdin   # token with write:packages
+docker build -f packaging/Dockerfile -t ghcr.io/k9rs/k9rs:X.Y.Z .
+docker push ghcr.io/k9rs/k9rs:X.Y.Z
+```
+
+Then make the package public (GitHub → the org → *Packages* → k9rs →
+*Package settings*). A TUI in a container is a niche use (it needs your
+kubeconfig mounted), so this can wait until someone asks.
+
+## Order for the very first release
+
+1. Section 0: repo home. Section 1: create the tap repo and `HOMEBREW_TAP_TOKEN`.
+2. Tag `v0.1.0-rc.1`, check the GitHub release archives.
+3. Tag `v0.1.0`. CI makes the release and the Homebrew formula.
+4. crates.io (section 4). `cargo binstall` now works too.
+5. Nix flake hashes (section 7).
+6. AUR and winget whenever you have an Arch or Windows environment handy.

@@ -103,6 +103,50 @@ fn precedence<'a>(a: &'a PluginEntry, b: &'a PluginEntry) -> std::cmp::Ordering 
         .then_with(|| a.name.cmp(&b.name))
 }
 
+impl std::fmt::Display for PluginWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidShortcut { plugin, reason } => {
+                write!(
+                    f,
+                    "plugin {plugin:?} was not loaded: its shortCut can't be bound ({reason})"
+                )
+            }
+            Self::NonCanonicalShortcut {
+                plugin,
+                given,
+                canonical,
+            } => write!(
+                f,
+                "plugin {plugin:?}: shortCut {given:?} works, but k9s spells it {canonical:?}"
+            ),
+            Self::EmptyCommand { plugin } => {
+                write!(f, "plugin {plugin:?} was not loaded: it has no command")
+            }
+            Self::InvalidPlugin { plugin, reason } => {
+                write!(f, "plugin {plugin:?} was not loaded: {reason}")
+            }
+            Self::InvalidPipe { plugin, reason } => {
+                write!(f, "plugin {plugin:?}: a pipes entry was skipped ({reason})")
+            }
+            Self::NoScopes { plugin } => {
+                write!(f, "plugin {plugin:?} has no scopes, so no view offers it")
+            }
+            Self::BuiltinConflict { plugin, key } => write!(
+                f,
+                "plugin {plugin:?} was skipped: {key} is a built-in k9rs key. \
+                 Add `override: true` to the plugin to use it instead, \
+                 or give it another shortCut"
+            ),
+            Self::DuplicateKey { plugin, other, key } => write!(
+                f,
+                "plugin {plugin:?} is hidden where plugin {other:?} also uses {key}; \
+                 give one of them another shortCut"
+            ),
+        }
+    }
+}
+
 impl PluginSet {
     /// Load `plugins`, checking them against `builtin_keys` (k9s key names).
     ///
