@@ -4,7 +4,7 @@
 use k9rs_config::state::StateFile;
 use k9rs_core::{Action, Gvr, Scope};
 use k9rs_kube::MetricsTarget;
-use k9rs_tui::DialogValue;
+use k9rs_tui::{DialogValue, FieldKind, FieldSpec, InputDialog};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{AppController, Extra, Special, ViewKind, ViewState};
@@ -34,6 +34,8 @@ pub(super) struct PipeDone {
 pub(super) struct PipeState {
     /// The open prompt: its token and the view to read.
     asked: Option<(u64, SharedLog)>,
+    /// The open `jaq` prompt, likewise.
+    jaq: Option<(u64, SharedLog)>,
     history: Vec<String>,
     pub(super) done: (UnboundedSender<PipeDone>, UnboundedReceiver<PipeDone>),
 }
@@ -42,6 +44,7 @@ impl Default for PipeState {
     fn default() -> Self {
         Self {
             asked: None,
+            jaq: None,
             history: Vec::new(),
             done: unbounded_channel(),
         }
@@ -50,11 +53,15 @@ impl Default for PipeState {
 
 impl PipeState {
     pub(super) fn owns(&self, token: u64) -> bool {
-        self.asked.as_ref().is_some_and(|(t, _)| *t == token)
+        [&self.asked, &self.jaq]
+            .into_iter()
+            .flatten()
+            .any(|(t, _)| *t == token)
     }
 
     pub(super) fn forget(&mut self) {
         self.asked = None;
+        self.jaq = None;
     }
 }
 
@@ -191,6 +198,7 @@ impl AppController {
         };
         let token = PIPE_TOKENS + self.next_id;
         self.next_id += 1;
+        self.pipe.jaq = None;
         self.pipe.asked = Some((token, log));
         if let Some(path) = &self.cfg.state_path {
             match StateFile::load(path) {
@@ -204,8 +212,39 @@ impl AppController {
         });
     }
 
+    /// `E` in a log view, or `:jaq`.
+    pub(super) fn ask_jaq(&mut self) {
+        let Some(log) = self.top_log().cloned() else {
+            self.err("jaq works in a log view");
+            return;
+        };
+        let current = log.lock().jaq_expr().unwrap_or_default().to_owned();
+        let token = PIPE_TOKENS + self.next_id;
+        self.next_id += 1;
+        self.pipe.asked = None;
+        self.pipe.jaq = Some((token, log));
+        let field = FieldSpec::new("jaq", "expression", FieldKind::Text).default_value(current);
+        let form = InputDialog::new("jaq filter for JSON lines", vec![field]).with_lines(vec![
+            "e.g. select(.level == \"error\") | .msg (empty: off)".into(),
+        ]);
+        self.ui(UiCmd::Dialog {
+            token,
+            dialog: Box::new(form),
+        });
+    }
+
     /// The answer of the pipe prompt: run the command in the background.
     pub(super) fn pipe_answered(&mut self, value: Option<DialogValue>) {
+        if let Some((_, log)) = self.pipe.jaq.take() {
+            if let Some(expr) = value.as_ref().and_then(|v| v.field("jaq")) {
+                let result = log.lock().set_jaq(expr);
+                if let Err(e) = result {
+                    self.err(format!("jaq: {}", e.trim_start_matches("jaq: ")));
+                }
+                self.act(Action::Render);
+            }
+            return;
+        }
         let Some((_, log)) = self.pipe.asked.take() else {
             return;
         };

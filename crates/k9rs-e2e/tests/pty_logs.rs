@@ -98,3 +98,24 @@ fn the_source_list_mutes_and_an_interactive_pipe_gets_the_lines_and_is_remembere
     let state = read_when(&home.join("state/k9rs/state.yaml"), "pipe_history");
     assert!(state.contains("cat > "), "{state}");
 }
+
+#[test]
+fn a_jaq_expression_filters_json_lines_and_a_bad_one_is_reported() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":logs /json-logger demo\r");
+    s.term.expect("request handled");
+    s.term.send("E");
+    s.term.expect("jaq filter for JSON lines");
+    s.term
+        .send("select(.level == \"error\") | \"ERR \\(.status)\"\r");
+    s.term.expect("ERR 502");
+    s.term.expect_gone("request handled");
+    s.term.send("E");
+    s.term.expect("jaq filter for JSON lines");
+    s.term.send(" | nope\r");
+    s.term.expect("unknown filter `nope`");
+    // The working expression stays in force.
+    s.term.expect("ERR 502");
+}

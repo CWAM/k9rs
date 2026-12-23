@@ -110,6 +110,8 @@ pub enum Command {
     Capacity,
     /// `:pipe` (also the `|` key of the log view).
     Pipe,
+    /// `:jaq` (also the `E` key of the log view): filter JSON log lines.
+    Jaq,
     /// `:logs -l <selector>`, `:logs /<regex>`: the logs of several pods.
     Logs(LogsCmd),
     /// `:ctx [name]`.
@@ -310,6 +312,7 @@ pub fn parse(input: &str) -> Option<Command> {
         }
         "capacity" | "cap" => return Some(Command::Capacity),
         k9rs_tui::log_view::PIPE_COMMAND => return Some(Command::Pipe),
+        k9rs_tui::log_view::JAQ_COMMAND => return Some(Command::Jaq),
         "ctx" | "context" | "contexts" => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }

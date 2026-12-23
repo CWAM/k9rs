@@ -109,9 +109,18 @@ its ready pods and moves to another when that pod goes away. With
 | `w` | wrap |
 | `p` / `shift-p` | source prefix / source list (mute) |
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
+| `E` (or `:jaq`) | run a `jaq` (jq) expression on JSON lines; an empty one switches it off |
 | `/`, `n`, `N` | search |
 | `c` / `s` | clear / save |
 | `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`). `up` recalls earlier commands, which are kept in `state.yaml` (so do not type secrets into them) |
+
+The `jaq` expression replaces each JSON line with what it yields (strings as
+they are, other values as compact JSON); a line it yields nothing for is hidden,
+and so are lines that are not JSON. `s` still saves the raw lines; `|` pipes what
+is shown. To keep the view responsive, `def`, `range`, `repeat`, `while`,
+`until`, `recurse`, `combinations`, `input`, `env`, `halt`, `debug` and `stderr`
+are refused, lines over 32 KiB are not evaluated, at most 16 outputs are taken
+per line, and a slow expression is switched off.
 
 ## Other views
 
