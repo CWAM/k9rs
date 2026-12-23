@@ -234,6 +234,9 @@ struct ContainerPick {
 /// The first item of the container picker.
 pub const ALL_CONTAINERS: &str = "all containers";
 
+/// How long the on-disk discovery cache of a context is trusted.
+const DISCOVERY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Dialog tokens of the controller itself start here, far from the actions'.
 const PICKER_TOKENS: u64 = 1 << 63;
 
@@ -272,6 +275,8 @@ pub struct AppController {
     pick: Option<ContainerPick>,
     /// The log pipe's dialog and results.
     pipe: panels::PipeState,
+    /// The `:diff` in progress.
+    compare: extras::CompareState,
     /// Mutation guard.
     pub state: AppState,
     /// Runs actions and plugins.
@@ -335,6 +340,7 @@ impl AppController {
             filters: HashMap::new(),
             pick: None,
             pipe: panels::PipeState::default(),
+            compare: extras::CompareState::default(),
             state,
             svc,
             problems,
@@ -394,6 +400,7 @@ impl AppController {
                 },
                 Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
                 Some(done) = self.pipe.done.1.recv() => self.pipe_finished(done),
+                Some(done) = self.compare.done.1.recv() => self.compared(done),
             }
         }
     }
@@ -466,6 +473,8 @@ impl AppController {
                     if value == Some(DialogValue::Confirmed) {
                         self.set_read_only(false);
                     }
+                } else if self.compare.owns(token) {
+                    self.cancel_compare();
                 } else if self.pipe.owns(token) {
                     self.pipe_answered(value);
                 } else {
@@ -531,15 +540,7 @@ impl AppController {
             .context(&context)
             .map_or_else(|| context.clone(), |c| c.cluster);
         let discovery = match &self.cfg.cache_dir {
-            Some(dir) => {
-                Discovery::load_or_fetch(
-                    &client,
-                    dir,
-                    &context,
-                    std::time::Duration::from_secs(600),
-                )
-                .await
-            }
+            Some(dir) => Discovery::load_or_fetch(&client, dir, &context, DISCOVERY_TTL).await,
             None => Discovery::fetch(&client).await,
         }
         .map_err(|e| e.to_string())?;
@@ -788,7 +789,7 @@ impl AppController {
             Command::Ns(Some(ns)) => self.set_namespace(ns).await,
             Command::Resource(r) => self.resource_command(r).await,
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
-            Command::Diff(d) => self.open_diff(d).await,
+            Command::Diff(d) => self.open_diff(d),
             Command::History => self.push_history(),
             Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),
@@ -1306,6 +1307,7 @@ impl AppController {
         self.filters.clear();
         self.pick = None;
         self.pipe.forget();
+        self.cancel_compare();
         self.live = None;
         self.cfg.namespace = None;
         self.ui(UiCmd::ResetAll);

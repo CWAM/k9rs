@@ -10,7 +10,7 @@ may have been fixed in passing; check before working on it.
   - On Windows the stdin reader thread swallows the first key after a session.
   - A node-shell pod is left behind if k9rs is killed mid-session.
   - Restored forwards show an empty CONTAINER column.
-- **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
+- **Multi-namespace views:** `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
 - **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
@@ -43,7 +43,6 @@ may have been fixed in passing; check before working on it.
   - the ConfigMap storage driver;
   - subchart and `global` values merge for "all values";
   - a live-refreshing diff view.
-- **Cross-context `:diff`:** connect without blocking the controller.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
 - **Port-forward:** annotation auto-forwards (`k9scli.io/auto-port-forwards`); service, workload, restore and resize paths are untested in the app.
 - **Logs:**

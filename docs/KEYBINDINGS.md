@@ -180,7 +180,7 @@ and k9rs says so.
 | `:history` | visited views (`enter` jumps) |
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |
-| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
+| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects; another context is connected in the background (`esc` cancels); in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column |

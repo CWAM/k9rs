@@ -23,6 +23,7 @@ impl AppController {
             self.filters.clear();
             self.pick = None;
             self.pipe.forget();
+            self.cancel_compare();
             self.ui(UiCmd::ResetAll);
         }
         self.command(line).await;

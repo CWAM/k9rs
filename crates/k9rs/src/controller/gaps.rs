@@ -270,6 +270,7 @@ impl AppController {
             }
         };
         let old = self.cfg.kubeconfigs.clone();
+        self.forget_peers();
         // A file caught between truncation and writing reads as empty.
         if new.is_empty() {
             return;
