@@ -39,6 +39,7 @@ pub mod import_ui;
 pub mod jumps;
 pub mod kubeconfig_watch;
 pub mod live;
+pub mod live_diff;
 pub mod logs;
 pub mod msg;
 pub mod multi;

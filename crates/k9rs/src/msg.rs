@@ -132,6 +132,8 @@ pub enum UiCmd {
         text: String,
         /// One marker per line.
         gutter: crate::diff_view::Gutter,
+        /// Later content, for a live diff.
+        feed: Option<k9rs_tui::DetailFeed>,
     },
     /// Replace the top detail view by a diff.
     SetDiff {
@@ -139,6 +141,8 @@ pub enum UiCmd {
         text: String,
         /// One marker per line.
         gutter: crate::diff_view::Gutter,
+        /// Later content.
+        feed: k9rs_tui::DetailFeed,
     },
     /// Push an xray tree.
     PushTree(crate::xray::SharedTree),

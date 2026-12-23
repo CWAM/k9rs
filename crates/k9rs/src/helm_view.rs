@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
-use k9rs_core::{Action, ConnState, Delta, Gvr, Row};
+use k9rs_core::{Action, ConnState, Delta, Gvr, Row, Scope};
 use k9rs_helm::rows;
 use k9rs_helm::{
     DecodeCache, Driver, HelmAction, Release, ReleaseId, ReleaseIndex, ReleaseMeta, helm_cli_argv,
 };
-use k9rs_tui::{ConfirmDialog, KeyHint, TypeNameDialog};
+use k9rs_tui::{ConfirmDialog, DetailFeed, DetailUpdate, KeyHint, TypeNameDialog};
 use kube::Client;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -219,6 +219,100 @@ fn table_rows(data: &HelmData, page: &Page, view: &Gvr) -> Vec<Row> {
             row
         })
         .collect()
+}
+
+/// What a revision diff view follows.
+pub struct DiffSource {
+    /// Where the watches come from.
+    pub mgr: ReflectorManager,
+    /// API client.
+    pub client: Client,
+    /// Decoded payloads are shared with the table.
+    pub data: SharedHelm,
+    /// The release.
+    pub id: ReleaseId,
+    /// The revision to compare with its predecessor; `None`: the latest.
+    pub revision: Option<u32>,
+}
+
+/// The revision a diff shows and the one before it.
+fn diff_pair(
+    index: &ReleaseIndex,
+    id: &ReleaseId,
+    revision: Option<u32>,
+) -> Option<(ReleaseMeta, ReleaseMeta)> {
+    let new = match revision {
+        Some(rev) => index.revision(id, rev),
+        None => index.latest_of(id),
+    }?;
+    let old = index
+        .history(id)
+        .into_iter()
+        .rev()
+        .find(|m| m.revision < new.revision)?;
+    Some((old.clone(), new.clone()))
+}
+
+/// Keep a revision diff current: republish it when the release's records change.
+pub async fn follow_diff(source: DiffSource, feed: DetailFeed, tx: UnboundedSender<Action>) {
+    let namespace = Scope::Namespace(source.id.namespace.clone());
+    let selector = format!("owner=helm,name={}", source.id.name);
+    let mut storage = Storage::subscribe(&source.mgr, &namespace.into(), &selector);
+    let mut state = Feed::default();
+    let mut index = ReleaseIndex::new();
+    let mut dirty = false;
+    let mut tick = tokio::time::interval(FLUSH);
+    let mut shown = None;
+    loop {
+        tokio::select! {
+            ev = storage.recv() => {
+                let Some((driver, ev)) = ev else { break };
+                dirty |= state.apply(&mut index, driver, ev).0;
+            }
+            _ = tick.tick() => {
+                if !std::mem::take(&mut dirty) {
+                    continue;
+                }
+                let pair = diff_pair(&index, &source.id, source.revision);
+                if pair == shown {
+                    continue;
+                }
+                shown.clone_from(&pair);
+                let update = match pair {
+                    Some((old, new)) => diff_update(&source, &old, &new).await,
+                    None => Ok(DetailUpdate {
+                        title: None,
+                        text: "the revisions compared here are gone\n".to_owned(),
+                        gutter: Vec::new(),
+                    }),
+                };
+                match update {
+                    Ok(update) => {
+                        feed.publish(update);
+                        let _ = tx.send(Action::Render);
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Action::Error(e));
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn diff_update(
+    source: &DiffSource,
+    old: &ReleaseMeta,
+    new: &ReleaseMeta,
+) -> Result<DetailUpdate, String> {
+    let old = load(&source.client, &source.data, old).await?;
+    let new = load(&source.client, &source.data, new).await?;
+    let (title, text, gutter) = render(&new, &Content::Diff(old));
+    Ok(DetailUpdate {
+        title: Some(title),
+        text,
+        gutter: gutter.unwrap_or_default(),
+    })
 }
 
 /// Everything a helm table task needs.

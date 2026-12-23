@@ -8,7 +8,7 @@
 //! | [`session`] | [`ClusterSession`]: connect with timeouts, server version, default namespace, owns a [`ReflectorManager`] |
 //! | [`reflector`] | [`ReflectorManager`]: shared, ref-counted watches with snapshot-on-subscribe, grace period, cluster-wide → namespaced fallback, metadata-only mode |
 //! | [`discovery`] | [`Discovery`]: aggregated discovery, alias resolver, JSON cache, CRD/APIService change watcher |
-//! | [`events`] | [`watch_events`]: live events of one object |
+//! | [`events`] | [`watch_events`], [`watch_object`]: one object's events, one object |
 //! | [`fetch`] | [`fetch::get_object`], [`fetch::fetch_table`]: one-shot reads |
 //! | [`logs`] | [`LogStreamer`]: pod log streams with resume-on-disconnect and de-duplication |
 //! | [`metrics`] | [`MetricsClient`]: `metrics.k8s.io` polling while subscribed |
@@ -41,7 +41,7 @@ mod util;
 
 pub use discovery::{ApiResourceInfo, Discovery, DiscoveryChanged, DiscoveryWatcher};
 pub use error::{Error, Result};
-pub use events::watch_events;
+pub use events::{watch_events, watch_object};
 pub use exec::{
     ExecError, ExecSession, ExitStatus, NodeShell, ShellCommand, ShellPodConfig,
     attach_interactive, create_node_shell, delete_node_shell, exec_interactive,

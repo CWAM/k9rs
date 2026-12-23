@@ -1,7 +1,7 @@
 //! [`DetailView`]: a scrollable text viewer for YAML / describe output.
 
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use k9rs_core::Action;
 use ratatui::Frame;
@@ -38,6 +38,56 @@ pub trait Highlighter {
 
 const WHEEL_STEP: usize = 3;
 
+/// New content of a live [`DetailView`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailUpdate {
+    /// A new title, or `None` to keep it.
+    pub title: Option<String>,
+    /// The text.
+    pub text: String,
+    /// One `(marker, label)` per line (empty: no gutter).
+    pub gutter: Vec<(char, String)>,
+}
+
+#[derive(Debug, Default)]
+struct FeedSlot {
+    pending: Option<DetailUpdate>,
+    text: Option<String>,
+}
+
+/// Where a task publishes new content for a [`DetailView`] (see
+/// [`DetailView::with_feed`]). The view takes the newest update before it next
+/// draws, keeping its scroll position and search; after publishing, send
+/// [`Action::Render`].
+#[derive(Debug, Clone, Default)]
+pub struct DetailFeed(Arc<Mutex<FeedSlot>>);
+
+impl DetailFeed {
+    fn lock(&self) -> MutexGuard<'_, FeedSlot> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replace the content.
+    pub fn publish(&self, update: DetailUpdate) {
+        let mut slot = self.lock();
+        slot.text = Some(update.text.clone());
+        let title = slot.pending.take().and_then(|p| p.title);
+        slot.pending = Some(DetailUpdate {
+            title: update.title.clone().or(title),
+            ..update
+        });
+    }
+
+    /// The text published last, if any (what "copy" should copy).
+    pub fn text(&self) -> Option<String> {
+        self.lock().text.clone()
+    }
+
+    fn take(&self) -> Option<DetailUpdate> {
+        self.lock().pending.take()
+    }
+}
+
 /// Scrollable text with search (`SetFilter` is the query), `n`/`N` to move
 /// between matches and a wrap toggle.
 pub struct DetailView {
@@ -56,6 +106,7 @@ pub struct DetailView {
     keymap: Arc<Keymap>,
     matcher: KeyMatcher,
     height: usize,
+    feed: Option<DetailFeed>,
 }
 
 impl DetailView {
@@ -76,6 +127,7 @@ impl DetailView {
             keymap,
             matcher: KeyMatcher::new(),
             height: 0,
+            feed: None,
         }
     }
 
@@ -97,6 +149,28 @@ impl DetailView {
     pub fn with_gutter(mut self, gutter: Vec<(char, String)>) -> Self {
         self.gutter = gutter;
         self
+    }
+
+    /// Take later content from `feed`.
+    #[must_use]
+    pub fn with_feed(mut self, feed: DetailFeed) -> Self {
+        self.feed = Some(feed);
+        self
+    }
+
+    /// Apply what the feed published since the last look, without moving the
+    /// view: a search match further up or down does not pull it away.
+    fn apply_feed(&mut self) {
+        let Some(update) = self.feed.as_ref().and_then(DetailFeed::take) else {
+            return;
+        };
+        if let Some(title) = update.title {
+            self.title = title;
+        }
+        let scroll = self.scroll;
+        self.set_text(&update.text);
+        self.gutter = update.gutter;
+        self.scroll = scroll.min(self.max_scroll());
     }
 
     /// Replace the text (keeps the search query).
@@ -289,6 +363,7 @@ fn overlay(
 
 impl Component for DetailView {
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
+        self.apply_feed();
         match action {
             Action::SetFilter(q) => {
                 self.query.clone_from(q);
@@ -304,6 +379,7 @@ impl Component for DetailView {
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.apply_feed();
         self.height = usize::from(area.height);
         self.scroll = self.scroll.min(self.max_scroll());
         let end = (self.scroll + self.height).min(self.lines.len());
@@ -433,6 +509,30 @@ mod tests {
         v.handle_action(&Action::SetFilter("zzz".into()));
         press(&mut v, 'n');
         assert_eq!(v.current_match(), None);
+    }
+
+    #[test]
+    fn feed_updates_keep_the_scroll_position_and_search() {
+        let feed = DetailFeed::default();
+        let text = (0..20)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut v = DetailView::new("t", &text, Arc::new(Keymap::k9s())).with_feed(feed.clone());
+        let _ = render_to_string(20, 4, |f| v.draw(f, f.area()));
+        v.handle_action(&Action::SetFilter("line 1".into()));
+        v.scroll_by(8);
+        let at = v.scroll();
+        feed.publish(DetailUpdate {
+            title: Some("t (changed)".into()),
+            text: text.replace("line 9", "line nine"),
+            gutter: vec![('+', "me".into()); 20],
+        });
+        let out = render_to_string(20, 4, |f| v.draw(f, f.area()));
+        assert_eq!(v.scroll(), at);
+        assert!(out.contains("+ me line nine"), "{out}");
+        assert!(v.title().starts_with("t (changed) /line 1"));
+        assert_eq!(feed.text().map(|t| t.lines().count()), Some(20));
     }
 
     #[test]

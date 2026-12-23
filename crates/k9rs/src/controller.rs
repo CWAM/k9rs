@@ -474,6 +474,10 @@ impl AppController {
             }
             CtlMsg::CancelAction => self.svc.reset(),
             CtlMsg::ToggleManaged => {
+                if let Some(Extra::LastApplied(diff)) = self.views.last().map(|v| &v.extra) {
+                    diff.toggle_owners();
+                    return;
+                }
                 self.show_managed = !self.show_managed;
                 self.clear_diff();
                 self.refresh_detail();

@@ -43,7 +43,7 @@ pub mod widgets;
 pub use app::App;
 pub use color::ColorMode;
 pub use component::{Component, KeyHint, Selection};
-pub use detail::{DetailView, Highlighter};
+pub use detail::{DetailFeed, DetailUpdate, DetailView, Highlighter};
 pub use dialog::{
     ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog,
     PickerDialog, TypeNameDialog,

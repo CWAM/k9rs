@@ -79,8 +79,8 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
 | `x` | decode or encode a secret |
-| `shift-d` | diff against last-applied, and back |
-| `m` | show managed fields |
+| `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line |
+| `m` | show managed fields; in the diff: hide or show the field managers |
 | `a` | all values (Helm values) |
 
 ## Logs

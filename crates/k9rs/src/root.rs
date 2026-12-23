@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
+use k9rs_tui::DetailFeed;
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::{Context, Preset, normalize};
@@ -65,6 +66,8 @@ struct ViewMeta {
     title: String,
     /// Text of a detail view (what `c` copies).
     text: Option<String>,
+    /// Live detail views: where later content (and what to copy) comes from.
+    feed: Option<DetailFeed>,
     /// Keys taken over by `override: true` plugins.
     overrides: Vec<Key>,
     /// Saved filters of a table's kind.
@@ -79,6 +82,7 @@ impl ViewMeta {
             hints: Vec::new(),
             title: String::new(),
             text: None,
+            feed: None,
             overrides: Vec::new(),
             saved: Vec::new(),
         }
@@ -263,7 +267,7 @@ impl Root {
     }
 
     /// The shell owns the view; replace it in place (keeps depth).
-    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>) {
+    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>, feed: Option<DetailFeed>) {
         let title = self
             .views
             .last()
@@ -276,9 +280,13 @@ impl Root {
         if let Some(g) = gutter {
             v = v.with_gutter(g);
         }
+        if let Some(f) = &feed {
+            v = v.with_feed(f.clone());
+        }
         self.shell.push(Box::new(v));
         if let Some(m) = self.views.last_mut() {
             m.text = Some(text);
+            m.feed = feed;
         }
     }
 
@@ -328,16 +336,23 @@ impl Root {
                 }
                 UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
                 UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
-                UiCmd::SetDetailText(text) => self.replace_detail(text, None),
-                UiCmd::SetDiff { text, gutter } => self.replace_detail(text, Some(gutter)),
+                UiCmd::SetDetailText(text) => self.replace_detail(text, None, None),
+                UiCmd::SetDiff { text, gutter, feed } => {
+                    self.replace_detail(text, Some(gutter), Some(feed));
+                }
                 UiCmd::PushDiff {
                     title,
                     text,
                     gutter,
+                    feed,
                 } => {
-                    let v = self.detail_view(&title, &text).with_gutter(gutter);
+                    let mut v = self.detail_view(&title, &text).with_gutter(gutter);
+                    if let Some(f) = &feed {
+                        v = v.with_feed(f.clone());
+                    }
                     let meta = ViewMeta {
                         title,
+                        feed,
                         text: Some(text),
                         ..ViewMeta::new(Kind::Detail)
                     };
@@ -680,7 +695,12 @@ impl Root {
                 Vec::new()
             }
             (Kind::Detail, KeyCode::Char('c')) => {
-                let text = self.views.last().and_then(|v| v.text.clone());
+                let text = self.views.last().and_then(|v| {
+                    v.feed
+                        .as_ref()
+                        .and_then(DetailFeed::text)
+                        .or(v.text.clone())
+                });
                 match text {
                     Some(t) => self.copy("view", &t),
                     None => Vec::new(),

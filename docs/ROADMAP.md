@@ -278,7 +278,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
   - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
-  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. No gutter for managed-field owners; the view is not live.
+  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as does the Helm revision diff; `:diff` is a snapshot.
 - [ ] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512).
 
 **Workflows**
