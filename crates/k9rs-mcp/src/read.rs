@@ -14,7 +14,7 @@ use k9rs_kube::{
 use k9rs_resources::{
     Descriptor, MetricsSample, MetricsSet, OwnerGraph, RenderCtx, ServerTable, TreeNode, diff,
 };
-use k9rs_resources::{node_usage, pod_usage};
+use k9rs_resources::{describe, node_usage, pod_usage};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -423,18 +423,19 @@ pub(crate) async fn describe(s: &McpServer, a: ObjectArgs) -> Result<String, Too
     let c = s.cluster().await?;
     let kind = c.resolve(&a.kind).await?;
     let ns = kind.namespace_of(a.namespace.as_deref(), c.session.default_namespace())?;
-    let mut obj = c.object(&kind, ns, &a.name).await?;
-    sanitize(&mut obj, &kind.gvr, false);
-    let events = match events(c, ns, Some(&kind.info.kind), Some(&a.name)).await {
-        Ok(items) if items.is_empty() => "none".to_owned(),
-        Ok(items) => event_table(s, items, false, 30)?,
-        // The object is still worth returning.
-        Err(e) => format!("unavailable: {e}"),
-    };
+    // Not sanitized: the describer never writes Secret values, and it needs the
+    // real data to report their sizes.
+    let obj = c.object(&kind, ns, &a.name).await?;
+    let mut related =
+        fetch::describe_related(c.client(), &kind.gvr, Some(&kind.info.kind), &obj).await;
+    let older = related.events.len().saturating_sub(30);
+    related.events.drain(..older);
+    let now = Timestamp::now();
     // Events first: they survive if a large object is truncated.
     Ok(format!(
-        "# Events\n{events}\n\n# Object\n{}",
-        to_yaml(&obj)?
+        "{}\n{}",
+        describe::describe_events(&related, now),
+        describe::describe_object(&kind.gvr, &obj, &related, now)
     ))
 }
 

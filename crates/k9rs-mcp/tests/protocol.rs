@@ -401,7 +401,9 @@ async fn get_describe_events_logs() {
         .ok("describe", json!({"kind": "pod", "name": "crashloop"}))
         .await;
     assert!(described.contains("BackOff"), "{described}");
-    assert!(described.contains("kind: Pod"), "{described}");
+    for want in ["Events:", "Containers:", "Restart Count:  17"] {
+        assert!(described.contains(want), "{want}: {described}");
+    }
 
     let events = c
         .json("get_events", json!({"involved_object": "po/crashloop"}))

@@ -186,7 +186,7 @@ pub(crate) fn definitions(opts: &ServerOptions) -> Vec<Tool> {
         ),
         tool(
             "describe",
-            "An object together with its related events",
+            "A kubectl-describe style summary of one object with its events",
             &[kind(), name(), ns()],
             &["kind", "name"],
         ),
