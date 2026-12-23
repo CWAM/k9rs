@@ -67,3 +67,65 @@ fn a_remapped_key_triggers_its_action() {
     s.term.send(":warnings\r");
     s.term.expect("`ctrl-k` is already `kill`");
 }
+
+#[test]
+fn the_k9s_keys() {
+    let dumps = std::sync::Arc::new(std::sync::Mutex::new(std::path::PathBuf::new()));
+    let seen = dumps.clone();
+    let Some(mut s) = Session::start_with(Options::default(), &[], move |home: &Path| {
+        *seen.lock().expect("lock") = home.join("state").join("k9rs").join("screen-dumps");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    // ctrl-z: only the unhealthy pods, and back.
+    s.term.send("\x1a");
+    s.term.expect("[faults only]");
+    s.term.expect_gone("db-0");
+    s.term.send("\x1a");
+    s.term.expect("db-0");
+    // ctrl-e and ctrl-g.
+    s.term.send("\x05");
+    s.term.expect_gone("Context:");
+    s.term.send("\x05");
+    s.term.expect("Context:");
+    // ctrl-a opens the aliases and closes them.
+    s.term.send("\x01");
+    s.term.expect("ALIASES");
+    s.term.send("\x01");
+    s.term.expect_gone("ALIASES");
+    s.term.send("?");
+    s.term.expect("open a resource list");
+    s.term.send("?");
+    s.term.expect_gone("open a resource list");
+    // `-` goes to the previous view and back.
+    s.term.send(":deploy\r");
+    s.term.expect("UP-TO-DATE");
+    s.term.send("-");
+    s.term.expect("RESTARTS");
+    s.term.send("-");
+    s.term.expect("UP-TO-DATE");
+    // ctrl-s saves the table.
+    s.term.send("\x13");
+    s.term.expect("saved ");
+    let root = dumps.lock().expect("lock").clone();
+    let dir = root.join("k9rs-fake").join("k9rs-fake");
+    let file = std::fs::read_dir(&dir)
+        .expect("dump dir")
+        .filter_map(Result::ok)
+        .next()
+        .expect("a dump")
+        .path();
+    let name = file
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(
+        name.starts_with("deployments-default-") && name.ends_with(".csv"),
+        "{name}"
+    );
+    let csv = std::fs::read_to_string(&file).expect("csv");
+    assert!(csv.starts_with("NAME,") && csv.contains("\nweb,"), "{csv}");
+}

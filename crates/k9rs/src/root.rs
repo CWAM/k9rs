@@ -1278,4 +1278,47 @@ mod tests {
             "key and value share a colour: {colours:?}"
         );
     }
+
+    #[test]
+    fn a_double_click_opens_the_row() {
+        let (ctl_tx, mut rx) = unbounded_channel();
+        let (ui_tx, ui_rx) = unbounded_channel();
+        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), true);
+        let gvr = Gvr::new("k9rs.view", "1", "pods");
+        ui_tx.send(UiCmd::ResetAll).unwrap();
+        ui_tx
+            .send(UiCmd::PushTable {
+                gvr: gvr.clone(),
+                title: "pods".into(),
+            })
+            .unwrap();
+        root.handle_action(&Action::Render);
+        root.handle_action(&Action::SetColumns(
+            gvr.clone(),
+            vec![ColumnSpec::text("NAME")],
+        ));
+        let row = Row {
+            key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
+            cells: vec![CellValue::Text("web".into())],
+            health: Health::Ok,
+            labels: std::collections::BTreeMap::default(),
+        };
+        root.handle_action(&Action::TableDelta(gvr, Delta::reset(vec![row])));
+        let text = k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));
+        let line = text.lines().position(|l| l.contains("web")).expect("row");
+        let click = Action::Mouse(MouseAction::Click {
+            col: 4,
+            row: u16::try_from(line).unwrap(),
+        });
+        root.handle_action(&click);
+        assert!(ctl_msgs(&mut rx).is_empty(), "one click only selects");
+        root.handle_action(&click);
+        assert!(ctl_msgs(&mut rx).iter().any(|m| matches!(
+            m,
+            CtlMsg::Select {
+                intent: Intent::Drill,
+                ..
+            }
+        )));
+    }
 }

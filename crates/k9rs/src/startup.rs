@@ -180,7 +180,6 @@ pub async fn run(cli: Cli) -> Result<()> {
         fps: cli.fps,
         default_view: cli.command.clone(),
         kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
-        ..CliOverrides::default()
     });
 
     let config_dir = paths::config_dir_in(&env);
