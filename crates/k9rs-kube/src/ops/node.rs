@@ -8,10 +8,14 @@ use kube::api::{Api, DeleteParams, EvictParams, ListParams, Patch, PatchParams};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use super::{OpError, OpOutcome, OpResult, api_for};
 
 const MIRROR_POD: &str = "kubernetes.io/config.mirror";
+/// How long a cancelled drain waits for the answer to an eviction already sent,
+/// so that it can say whether the pod was evicted.
+const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 /// Mark a node unschedulable.
 pub async fn cordon(client: &Client, node: &str) -> OpResult {
@@ -184,18 +188,32 @@ fn emit(tx: Option<&UnboundedSender<DrainEvent>>, ev: DrainEvent) {
 /// 4. Waits until each evicted pod is gone (or replaced under the same name).
 ///
 /// Mirror pods and, with `ignore_daemonsets`, DaemonSet pods are skipped.
+///
+/// Cancelling `cancel` stops retries and waiting and fails with
+/// [`OpError::DrainCancelled`], which says which evictions the server had
+/// accepted. Those cannot be undone, and the node stays cordoned.
 /// Progress is reported on `events` (send errors are ignored).
 pub async fn drain(
     client: &Client,
     node: &str,
     opts: &DrainOpts,
+    cancel: &CancellationToken,
     events: Option<&UnboundedSender<DrainEvent>>,
 ) -> OpResult {
     let what = format!("node {node}");
-    let pods = api_for(client, &Gvr::pods(), None)
-        .list(&ListParams::default().fields(&format!("spec.nodeName={node}")))
-        .await
-        .map_err(|e| OpError::from_kube(e, &format!("pods on {what}")))?;
+    let nothing_done = |pending| OpError::DrainCancelled {
+        cordoned: false,
+        evicted: Vec::new(),
+        pending,
+    };
+    let pods_api = api_for(client, &Gvr::pods(), None);
+    let selector = ListParams::default().fields(&format!("spec.nodeName={node}"));
+    let pods = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return Err(nothing_done(Vec::new())),
+        r = pods_api.list(&selector) => r,
+    };
+    let pods = pods.map_err(|e| OpError::from_kube(e, &format!("pods on {what}")))?;
 
     let mut to_evict = Vec::new();
     let mut skipped = Vec::new();
@@ -211,6 +229,14 @@ pub async fn drain(
     }
     if !blocked.is_empty() {
         return Err(OpError::DrainBlocked(blocked));
+    }
+    if cancel.is_cancelled() {
+        return Err(nothing_done(
+            to_evict
+                .iter()
+                .map(|(ns, name, _)| format!("{ns}/{name}"))
+                .collect(),
+        ));
     }
 
     cordon(client, node).await?;
@@ -233,26 +259,61 @@ pub async fn drain(
     }
 
     let deadline = opts.timeout.map(|t| Instant::now() + t);
-    let results = futures::future::join_all(to_evict.iter().map(|(ns, name, pod)| async move {
-        let key = format!("{ns}/{name}");
-        let uid = pod
-            .pointer("/metadata/uid")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let res = evict_one(client, ns, name, uid.as_deref(), opts, deadline, events).await;
-        if let Err(e) = &res {
-            emit(
-                events,
-                DrainEvent::Failed {
-                    pod: key.clone(),
-                    error: e.to_string(),
-                },
-            );
+    let drain = Drain {
+        client,
+        opts,
+        deadline,
+        cancel,
+        events,
+    };
+    let results = futures::future::join_all(to_evict.iter().map(|(ns, name, pod)| {
+        let drain = &drain;
+        async move {
+            let key = format!("{ns}/{name}");
+            let uid = pod.pointer("/metadata/uid").and_then(Value::as_str);
+            let res = drain.evict_one(ns, name, uid).await;
+            if let Err(Stop::Failed(e)) = &res {
+                emit(
+                    events,
+                    DrainEvent::Failed {
+                        pod: key.clone(),
+                        error: e.to_string(),
+                    },
+                );
+            }
+            (key, res)
         }
-        res.map_err(|e| format!("{key}: {e}"))
     }))
     .await;
-    let failed: Vec<String> = results.into_iter().filter_map(Result::err).collect();
+    let mut failed = Vec::new();
+    let (mut evicted, mut pending) = (Vec::new(), Vec::new());
+    let mut cancelled = false;
+    for (key, res) in results {
+        match res {
+            Ok(()) => evicted.push(key),
+            Err(Stop::Failed(e)) => failed.push(format!("{key}: {e}")),
+            Err(Stop::Cancelled { accepted }) => {
+                cancelled = true;
+                if accepted {
+                    evicted.push(key);
+                } else {
+                    pending.push(key);
+                }
+            }
+        }
+    }
+    if cancelled {
+        pending.extend(
+            failed
+                .iter()
+                .filter_map(|f| f.split_once(": ").map(|(k, _)| k.to_owned())),
+        );
+        return Err(OpError::DrainCancelled {
+            cordoned: true,
+            evicted,
+            pending,
+        });
+    }
     if !failed.is_empty() {
         return Err(OpError::DrainIncomplete(failed));
     }
@@ -268,69 +329,127 @@ fn timed_out(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| Instant::now() >= d)
 }
 
-async fn evict_one(
-    client: &Client,
-    ns: &str,
-    name: &str,
-    uid: Option<&str>,
-    opts: &DrainOpts,
+/// Why one pod did not finish.
+enum Stop {
+    Failed(OpError),
+    /// Cancelled; `accepted` if the server had taken the eviction.
+    Cancelled {
+        accepted: bool,
+    },
+}
+
+/// What the per-pod evictions of one drain share.
+struct Drain<'a> {
+    client: &'a Client,
+    opts: &'a DrainOpts,
     deadline: Option<Instant>,
-    events: Option<&UnboundedSender<DrainEvent>>,
-) -> Result<(), OpError> {
-    let key = format!("{ns}/{name}");
-    let pods: Api<k8s_openapi::api::core::v1::Pod> = Api::namespaced(client.clone(), ns);
-    let ep = EvictParams {
-        delete_options: opts.grace_period.map(|g| DeleteParams {
-            grace_period_seconds: Some(g),
-            ..DeleteParams::default()
-        }),
-        ..EvictParams::default()
-    };
-    let timeout_err = || OpError::Timeout {
-        what: format!("evicting {key}"),
-        after: opts.timeout.unwrap_or_default(),
-    };
+    cancel: &'a CancellationToken,
+    events: Option<&'a UnboundedSender<DrainEvent>>,
+}
 
-    emit(events, DrainEvent::Evicting(key.clone()));
-    loop {
-        match pods.evict(name, &ep).await {
-            Ok(_) => break,
-            // Already gone.
-            Err(kube::Error::Api(s)) if s.code == 404 => {
-                emit(events, DrainEvent::Gone(key));
-                return Ok(());
-            }
-            Err(e) if OpError::is_too_many_requests(&e) => {
-                if timed_out(deadline) {
-                    return Err(timeout_err());
+impl Drain<'_> {
+    /// Sleep before the next attempt; `false` when cancelled meanwhile.
+    async fn pause(&self) -> bool {
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => false,
+            () = tokio::time::sleep(self.opts.retry_interval) => true,
+        }
+    }
+
+    async fn evict_one(&self, ns: &str, name: &str, uid: Option<&str>) -> Result<(), Stop> {
+        let key = format!("{ns}/{name}");
+        let pods: Api<k8s_openapi::api::core::v1::Pod> = Api::namespaced(self.client.clone(), ns);
+        let ep = EvictParams {
+            delete_options: self.opts.grace_period.map(|g| DeleteParams {
+                grace_period_seconds: Some(g),
+                ..DeleteParams::default()
+            }),
+            ..EvictParams::default()
+        };
+        let not_accepted = Stop::Cancelled { accepted: false };
+
+        if self.cancel.is_cancelled() {
+            return Err(not_accepted);
+        }
+        emit(self.events, DrainEvent::Evicting(key.clone()));
+        loop {
+            // An eviction already on the wire is not abandoned at once: its
+            // answer decides what the report says about this pod.
+            let request = pods.evict(name, &ep);
+            tokio::pin!(request);
+            let answer = tokio::select! {
+                r = &mut request => r,
+                () = self.cancel.cancelled() => {
+                    match tokio::time::timeout(CANCEL_GRACE, &mut request).await {
+                        Ok(r) => r,
+                        Err(_) => return Err(not_accepted),
+                    }
                 }
-                emit(events, DrainEvent::Retrying(key.clone()));
-                tokio::time::sleep(opts.retry_interval).await;
+            };
+            match answer {
+                Ok(_) => break,
+                // Already gone.
+                Err(kube::Error::Api(s)) if s.code == 404 => {
+                    emit(self.events, DrainEvent::Gone(key));
+                    return Ok(());
+                }
+                Err(e) if OpError::is_too_many_requests(&e) => {
+                    if timed_out(self.deadline) {
+                        return Err(Stop::Failed(OpError::Timeout {
+                            what: format!("evicting {key}"),
+                            after: self.opts.timeout.unwrap_or_default(),
+                        }));
+                    }
+                    emit(self.events, DrainEvent::Retrying(key.clone()));
+                    if !self.pause().await {
+                        return Err(not_accepted);
+                    }
+                }
+                Err(e) => return Err(Stop::Failed(OpError::from_kube(e, &key))),
             }
-            Err(e) => return Err(OpError::from_kube(e, &key)),
         }
+        emit(self.events, DrainEvent::Evicted(key.clone()));
+        self.wait_gone(ns, name, uid, &key).await?;
+        emit(self.events, DrainEvent::Gone(key));
+        Ok(())
     }
-    emit(events, DrainEvent::Evicted(key.clone()));
 
-    // Wait for the pod to disappear.
-    let api = api_for(client, &Gvr::pods(), Some(ns));
-    loop {
-        match api.get(name).await {
-            Err(kube::Error::Api(s)) if s.code == 404 => break,
-            Ok(current) if uid.is_some() && current.metadata.uid.as_deref() != uid => break,
-            Ok(_) => {}
-            Err(e) => return Err(OpError::from_kube(e, &key)),
+    /// Wait for an evicted pod to disappear.
+    async fn wait_gone(
+        &self,
+        ns: &str,
+        name: &str,
+        uid: Option<&str>,
+        key: &str,
+    ) -> Result<(), Stop> {
+        let api = api_for(self.client, &Gvr::pods(), Some(ns));
+        let cancelled = || Stop::Cancelled { accepted: true };
+        loop {
+            let got = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return Err(cancelled()),
+                r = api.get(name) => r,
+            };
+            match got {
+                Err(kube::Error::Api(s)) if s.code == 404 => return Ok(()),
+                Ok(current) if uid.is_some() && current.metadata.uid.as_deref() != uid => {
+                    return Ok(());
+                }
+                Ok(_) => {}
+                Err(e) => return Err(Stop::Failed(OpError::from_kube(e, key))),
+            }
+            if timed_out(self.deadline) {
+                return Err(Stop::Failed(OpError::Timeout {
+                    what: format!("waiting for {key} to terminate"),
+                    after: self.opts.timeout.unwrap_or_default(),
+                }));
+            }
+            if !self.pause().await {
+                return Err(cancelled());
+            }
         }
-        if timed_out(deadline) {
-            return Err(OpError::Timeout {
-                what: format!("waiting for {key} to terminate"),
-                after: opts.timeout.unwrap_or_default(),
-            });
-        }
-        tokio::time::sleep(opts.retry_interval).await;
     }
-    emit(events, DrainEvent::Gone(key));
-    Ok(())
 }
 
 #[cfg(test)]

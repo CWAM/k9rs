@@ -107,6 +107,16 @@ pub enum OpError {
     /// A drain ran but some pods were not evicted; one entry per pod.
     #[error("drain incomplete: {}", .0.join("; "))]
     DrainIncomplete(Vec<String>),
+    /// A drain was cancelled by the user. Accepted evictions stay.
+    #[error("{}", fmt_cancelled(*.cordoned, .evicted, .pending))]
+    DrainCancelled {
+        /// The node had already been cordoned (it stays so).
+        cordoned: bool,
+        /// Pods (`namespace/name`) whose eviction the server had accepted.
+        evicted: Vec<String>,
+        /// Pods that were not evicted.
+        pending: Vec<String>,
+    },
     /// A wait exceeded its deadline.
     #[error("{what} timed out after {after:?}")]
     Timeout {
@@ -118,6 +128,25 @@ pub enum OpError {
     /// Any other API or transport failure.
     #[error("{0}")]
     Api(String),
+}
+
+fn fmt_cancelled(cordoned: bool, evicted: &[String], pending: &[String]) -> String {
+    let list = |v: &[String]| match v {
+        [] => String::new(),
+        _ => format!(" ({})", v.join(", ")),
+    };
+    let node = if cordoned {
+        "the node stays cordoned"
+    } else {
+        "the node was not changed"
+    };
+    format!(
+        "drain cancelled: {} pod(s) evicted{}; {} not evicted{}; {node}",
+        evicted.len(),
+        list(evicted),
+        pending.len(),
+        list(pending),
+    )
 }
 
 fn fmt_conflicts(conflicts: &[FieldConflict]) -> String {

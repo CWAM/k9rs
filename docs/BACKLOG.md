@@ -55,7 +55,6 @@ may have been fixed in passing; check before working on it.
 - **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
 - **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
 - **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
-- **Drain:** a cancel handle.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**

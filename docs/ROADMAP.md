@@ -221,7 +221,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - scale and restart; set image (#603); ReplicaSet rollback
   - CronJob trigger and suspend; node cordon and drain; kill
   - quick scale (#12); bracketed paste can't trigger actions (#4292)
-  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments, replicasets), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete; a drain cannot be cancelled cleanly. Set image is offered on pods and workloads.
+  - *Partial:* delete (propagation, force), kill, scale, restart, rollback (deployments, replicasets), trigger, suspend, cordon and drain (typed-name confirm) work. Typed confirmation is used for drain and node shell, not for every dangerous delete. A running drain shows a progress dialog; Esc cancels it and reports what was evicted. Set image is offered on pods and workloads.
 - [ ] **Port-forward manager:**
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)

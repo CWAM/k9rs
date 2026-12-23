@@ -63,7 +63,7 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
-| `r` | drain ✎ (type the name to confirm) | nodes |
+| `r` | drain ✎ (type the name to confirm; `esc` in the progress dialog cancels and reports what was evicted) | nodes |
 | `ctrl-l` | rollback ✎ | deployments, replicasets |
 | `i` | set image ✎ | pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs |
 | `t` | trigger ✎ | cronjobs |
