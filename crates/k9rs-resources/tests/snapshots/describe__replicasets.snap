@@ -1,0 +1,25 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:           web-7d9
+Namespace:      shop
+Selector:       app=web
+Labels:         <none>
+Annotations:    <none>
+Controlled By:  Deployment/web
+Replicas:       3 current / 3 desired
+Ready:          2
+Pod Template:
+  Labels:  app=web
+  Containers:
+    nginx:
+      Image:        nginx:1.27
+      Port:         <none>
+      Host Port:    <none>
+      Environment:  <none>
+      Mounts:       <none>
+  Volumes:          <none>
+  Node-Selectors:   <none>
+  Tolerations:      <none>
+Events:  <none>

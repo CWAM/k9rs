@@ -1,0 +1,30 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:         blue
+Namespace:    shop
+Labels:       <none>
+Annotations:  <none>
+API Version:  example.com/v1
+Kind:         Widget
+Metadata:
+  Generation:  2
+  Uid:         u-1
+Spec:
+  Empty:    <none>
+  Host IP:  10.0.0.1
+  Parts:
+    Name:         cog
+    Teeth Count:  12
+    Name:         axle
+  Script:
+line one
+line two
+  Size:  3
+  Tags:  a
+         b
+Status:
+  Observed Generation:  2
+  Phase:                Ready
+Events:  <none>

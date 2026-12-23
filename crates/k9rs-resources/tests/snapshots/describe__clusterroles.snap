@@ -1,0 +1,15 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:         viewer
+Labels:       <none>
+Annotations:  <none>
+PolicyRule:
+  Resources         Non-Resource URLs  Resource Names  Verbs
+  ---------         -----------------  --------------  -----
+                    [/healthz]         []              [get]
+  deployments.apps  []                 [web]           [get]
+  pods              []                 []              [get list]
+  pods/log          []                 []              [get list]
+Events:  <none>

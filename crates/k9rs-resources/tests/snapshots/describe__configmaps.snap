@@ -1,0 +1,26 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:         web-conf
+Namespace:    shop
+Labels:       <none>
+Annotations:  <none>
+
+Data
+====
+mode: (4 bytes)
+----
+fast
+
+nginx.conf: (23 bytes)
+----
+server {
+	listen 80;
+}
+
+
+BinaryData
+====
+logo:  5 bytes
+Events:  <none>

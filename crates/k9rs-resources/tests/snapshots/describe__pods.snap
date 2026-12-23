@@ -1,0 +1,97 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:             web-1
+Namespace:        shop
+Priority:         0
+Service Account:  web
+Node:             worker-1/192.168.0.2
+Start Time:       Thu, 01 Jan 2026 10:00:05 +0000
+Labels:           app=web
+                  tier=front
+Annotations:      team: blue
+Status:           Running
+IP:               10.0.0.7
+IPs:
+  IP:           10.0.0.7
+Controlled By:  ReplicaSet/web
+Init Containers:
+  migrate:
+    Container ID:  containerd://111
+    Image:         migrate:2
+    Image ID:      sha256:aaa
+    Port:          <none>
+    Host Port:     <none>
+    Command:
+      sh
+      -c
+      migrate up
+    State:          Terminated
+      Reason:       Completed
+      Exit Code:    0
+      Started:      Thu, 01 Jan 2026 10:00:10 +0000
+      Finished:     Thu, 01 Jan 2026 10:00:20 +0000
+    Ready:          True
+    Restart Count:  0
+    Environment:    <none>
+    Mounts:         <none>
+Containers:
+  nginx:
+    Container ID:  containerd://222
+    Image:         nginx:1.27
+    Image ID:      sha256:bbb
+    Ports:         80/TCP (http), 443/TCP
+    Host Ports:    0/TCP, 0/TCP
+    Args:
+      -g
+      daemon off;
+    State:          Waiting
+      Reason:       CrashLoopBackOff
+      Message:      back-off 5m0s
+    Last State:     Terminated
+      Reason:       OOMKilled
+      Exit Code:    137
+      Started:      Fri, 02 Jan 2026 09:00:00 +0000
+      Finished:     Fri, 02 Jan 2026 09:01:00 +0000
+    Ready:          False
+    Restart Count:  4
+    Limits:
+      memory:  256Mi
+    Requests:
+      cpu:      100m
+      memory:   128Mi
+    Liveness:   http-get http://:80/healthz delay=0s timeout=1s period=5s #success=1 #failure=3
+    Readiness:  exec [cat /ready] delay=0s timeout=1s period=10s #success=1 #failure=3
+    Environment Variables from:
+      web-env      ConfigMap  Optional: false
+      web-secrets  Secret with prefix 'S_'  Optional: false
+    Environment:
+      MODE:      production
+      PASSWORD:  <set to the key 'password' in secret 'db'>  Optional: false
+      POD_IP:     (v1:status.podIP)
+    Mounts:
+      /etc/nginx from conf (ro)
+      /data from data (rw,path="web")
+Conditions:
+  Type          Status
+  ----          ------
+  Ready         False
+  PodScheduled  True
+Volumes:
+  conf:
+    Type:   ConfigMap (a volume populated by a ConfigMap)
+    Items:  nginx.conf
+    Name:   web-conf
+  data:
+    Type:        PersistentVolumeClaim (a reference to a PersistentVolumeClaim in the same namespace)
+    Claim Name:  web-data
+QoS Class:       Burstable
+Node-Selectors:  disk=ssd
+Tolerations:     node.kubernetes.io/not-ready:NoExecute op=Exists for 300s
+                 dedicated=web:NoSchedule
+Events:
+  Type     Reason   Age                 From     Message
+  ----     ------   ---                 ----     -------
+  Warning  BackOff  3m (x12 over 120m)  kubelet  Back-off restarting failed container
+  Warning  Pulled   3m                  kubelet  Back-off restarting failed container

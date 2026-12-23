@@ -1,0 +1,32 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:                          nightly
+Namespace:                     shop
+Labels:                        <none>
+Annotations:                   <none>
+Schedule:                      0 3 * * *
+Time Zone:                     <unset>
+Concurrency Policy:            Allow
+Suspend:                       false
+Successful Job History Limit:  3
+Failed Job History Limit:      1
+Starting Deadline Seconds:     <unset>
+Parallelism:                   <unset>
+Completions:                   <unset>
+Pod Template:
+  Labels:  <none>
+  Containers:
+    backup:
+      Image:         backup:1
+      Port:          <none>
+      Host Port:     <none>
+      Environment:   <none>
+      Mounts:        <none>
+  Volumes:           <none>
+  Node-Selectors:    <none>
+  Tolerations:       <none>
+Last Schedule Time:  Fri, 02 Jan 2026 03:00:00 +0000
+Active Jobs:         nightly-1
+Events:  <none>

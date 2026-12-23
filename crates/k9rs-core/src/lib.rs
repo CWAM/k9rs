@@ -11,7 +11,8 @@
 //! | [`quantity`] | [`Quantity`] Kubernetes quantity (nano-unit `i128`, k9s formatters) |
 //! | [`value`] | [`CellValue`] typed table cell with a total order |
 //! | [`table`] | [`ColumnSpec`], [`Row`], [`Health`], [`Delta`] |
-//! | [`event`] | [`WatchEvent`] raw per-subscription stream, [`ConnState`] |
+//! | [`event`] | [`WatchEvent`] raw per-subscription stream, [`ConnState`], [`event_time`] |
+//! | [`related`] | [`Related`] objects shown along with one object by `describe` |
 //! | [`action`] | [`Action`] terminal-agnostic TEA messages |
 //! | [`error`] | [`Error`] |
 //!
@@ -25,15 +26,17 @@ pub mod event;
 pub mod gvr;
 pub mod object;
 pub mod quantity;
+pub mod related;
 pub mod table;
 pub mod value;
 
 pub use action::{Action, Key, KeyCode, MouseAction};
 pub use error::Error;
-pub use event::{ConnState, WatchEvent};
+pub use event::{ConnState, WatchEvent, event_time};
 pub use gvr::{Gvr, Scope};
 pub use object::ObjectKey;
 pub use quantity::Quantity;
+pub use related::Related;
 pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, sort_rows};
 pub use value::CellValue;
 

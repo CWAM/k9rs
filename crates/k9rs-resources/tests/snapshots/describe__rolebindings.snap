@@ -1,0 +1,17 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:         viewers
+Namespace:    shop
+Labels:       <none>
+Annotations:  <none>
+Role:
+  Kind:  ClusterRole
+  Name:  viewer
+Subjects:
+  Kind            Name  Namespace
+  ----            ----  ---------
+  ServiceAccount  web   shop
+  User            alex
+Events:  <none>

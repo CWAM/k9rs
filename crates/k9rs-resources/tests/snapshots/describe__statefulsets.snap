@@ -1,0 +1,33 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:               db
+Namespace:          shop
+CreationTimestamp:  Thu, 01 Jan 2026 10:00:00 +0000
+Selector:           app=db
+Labels:             <none>
+Annotations:        <none>
+Replicas:           2 desired | 2 total
+Ready:              2
+Service Name:       db
+Update Strategy:    RollingUpdate
+  Partition:        1
+Pod Template:
+  Labels:  app=db
+  Containers:
+    pg:
+      Image:        postgres:17
+      Port:         <none>
+      Host Port:    <none>
+      Environment:  <none>
+      Mounts:       <none>
+  Volumes:          <none>
+  Node-Selectors:   <none>
+  Tolerations:      <none>
+Volume Claims:
+  Name:          data
+  StorageClass:  fast
+  Capacity:      10Gi
+  Access Modes:  [ReadWriteOnce]
+Events:  <none>

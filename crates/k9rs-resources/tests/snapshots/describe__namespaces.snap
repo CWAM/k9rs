@@ -1,0 +1,22 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:         shop
+Labels:       env=prod
+Annotations:  <none>
+Status:       Active
+
+Resource Quotas
+  Name:     q
+  Resource  Used  Hard
+  --------  ----  ----
+  cpu             4
+  pods      3     10
+
+Resource Limits
+  Type       Resource  Min  Max  Default Request  Default Limit  Max Limit/Request Ratio
+  ----       --------  ---  ---  ---------------  -------------  -----------------------
+  Container  cpu       -    -    100m             500m           -
+  Container  memory    -    1Gi  -                -              -
+Events:  <none>

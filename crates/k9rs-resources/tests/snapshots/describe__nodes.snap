@@ -1,0 +1,44 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:               worker-1
+Roles:              worker
+Labels:             kubernetes.io/hostname=worker-1
+                    node-role.kubernetes.io/worker=
+Annotations:        <none>
+CreationTimestamp:  Mon, 01 Dec 2025 00:00:00 +0000
+Taints:             dedicated=web:NoSchedule
+Unschedulable:      false
+Conditions:
+  Type   Status  LastHeartbeatTime                LastTransitionTime               Reason        Message
+  ----   ------  -----------------                ------------------               ------        -------
+  Ready  True    Fri, 02 Jan 2026 11:59:00 +0000  Mon, 01 Dec 2025 00:01:00 +0000  KubeletReady  kubelet is posting ready status
+Addresses:
+  InternalIP:  192.168.0.2
+  Hostname:    worker-1
+Capacity:
+  cpu:     4
+  memory:  16Gi
+  pods:    110
+Allocatable:
+  cpu:     4
+  memory:  16Gi
+  pods:    110
+System Info:
+  Kernel Version:     6.8.0
+  OS Image:           Ubuntu 24.04
+  Architecture:       arm64
+  Kubelet Version:    v1.34.0
+PodCIDR:              10.244.1.0/24
+Non-terminated Pods:  (1 in total)
+  Namespace           Name   CPU Requests  CPU Limits  Memory Requests  Memory Limits  Age
+  ---------           ----   ------------  ----------  ---------------  -------------  ---
+  shop                web-1  500m (12%)    1 (25%)     1Gi (6%)         0 (0%)         24h
+Allocated resources:
+  (Total limits may be over 100 percent, i.e., overcommitted.)
+  Resource  Requests    Limits
+  --------  --------    ------
+  cpu       500m (12%)  1 (25%)
+  memory    1Gi (6%)    0 (0%)
+Events:  <none>

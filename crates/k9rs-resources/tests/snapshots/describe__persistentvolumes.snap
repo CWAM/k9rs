@@ -1,0 +1,22 @@
+---
+source: crates/k9rs-resources/tests/describe.rs
+expression: text
+---
+Name:            pv-1
+Labels:          <none>
+Annotations:     <none>
+Finalizers:      []
+StorageClass:    fast
+Status:          Bound
+Claim:           shop/web-data
+Reclaim Policy:  Delete
+Access Modes:    ReadWriteOnce
+VolumeMode:      Filesystem
+Capacity:        10Gi
+Node Affinity:   <none>
+Message:
+Source:
+  Type:           CSI (a Container Storage Interface volume)
+  Driver:         disk.example.com
+  Volume Handle:  vol-123
+Events:  <none>
