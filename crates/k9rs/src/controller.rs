@@ -13,7 +13,7 @@ use k9rs_core::{
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget,
+    MetricsClient, MetricsConfig, MetricsTarget, PermissionWatcher,
 };
 use k9rs_resources::{DataSource, strip_managed_fields};
 use k9rs_resources::{Descriptor, Registry};
@@ -150,6 +150,7 @@ struct Live {
     discovery: Arc<Discovery>,
     metrics: MetricsClient,
     access: Arc<AccessCache>,
+    permissions: Option<PermissionWatcher>,
     context: String,
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
@@ -283,7 +284,9 @@ pub struct AppController {
     /// Token of the open "turn read-only off?" dialog.
     read_only_confirm: Option<u64>,
     /// The next table shows less than asked for, because of RBAC.
-    limited: bool,
+    restriction: Option<nav::Restriction>,
+    /// What RBAC allowed when each table was opened, by view GVR.
+    restrictions: std::collections::HashMap<Gvr, nav::Restriction>,
     /// Watches the kubeconfig files.
     kubeconfig_watcher: Option<KubeconfigWatcher>,
     /// When credentials were last re-requested.
@@ -340,7 +343,8 @@ impl AppController {
             problems,
             context_read_only: None,
             read_only_confirm: None,
-            limited: false,
+            restriction: None,
+            restrictions: std::collections::HashMap::new(),
             kubeconfig_watcher: None,
             last_reauth: None,
             marks: watch::Sender::new(Arc::default()),
@@ -368,9 +372,17 @@ impl AppController {
     /// Process messages until the channel closes.
     pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
         loop {
-            let (watcher, auth) = match self.live.as_mut() {
-                Some(l) => (l.watcher.as_mut(), l.auth.as_mut()),
-                None => (None, None),
+            let (watcher, auth, permissions) = match self.live.as_mut() {
+                Some(l) => (l.watcher.as_mut(), l.auth.as_mut(), l.permissions.as_mut()),
+                None => (None, None, None),
+            };
+            let permitted = async {
+                if let Some(p) = permissions
+                    && p.changed().await
+                {
+                    return;
+                }
+                std::future::pending::<()>().await;
             };
             let changed = async {
                 match watcher {
@@ -388,6 +400,7 @@ impl AppController {
             };
             tokio::select! {
                 () = auth_failed => self.reauthenticate().await,
+                () = permitted => self.on_permissions_changed().await,
                 m = rx.recv() => match m {
                     Some(m) => self.handle(m).await,
                     None => break,
@@ -556,6 +569,13 @@ impl AppController {
         );
         let client_for_forwards = client.clone();
         let access = Arc::new(AccessCache::new(client));
+        let permissions = watch.then(|| {
+            k9rs_kube::watch_permissions(
+                session.reflectors(),
+                access.clone(),
+                k9rs_kube::rbac::UNWATCHED_TTL,
+            )
+        });
         // Active namespace: CLI > persisted > context default.
         if self.cfg.namespace.is_none() {
             let ns = self
@@ -612,6 +632,7 @@ impl AppController {
             discovery: Arc::new(discovery),
             metrics,
             access,
+            permissions,
             context,
             cluster: key,
             watcher,
@@ -978,7 +999,12 @@ impl AppController {
             (None, Scope::Namespace(n)) if namespaced => format!("{}({n})", kind_label(&gvr)),
             _ => kind_label(&gvr),
         };
-        let title = if std::mem::take(&mut self.limited) {
+        let restriction = self.restriction.take();
+        let limited = restriction.as_ref().is_some_and(|r| r.limited);
+        if let Some(r) = restriction {
+            self.restrictions.insert(vg.clone(), r);
+        }
+        let title = if limited {
             format!("{title} {}", crate::degraded::TITLE_MARK)
         } else {
             title

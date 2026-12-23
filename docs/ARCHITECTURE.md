@@ -186,7 +186,7 @@ actions, which are queued rather than handled recursively.
 | `state.yaml` reading and writing | `k9rs_config::state::StateFile` |
 | Label selectors: parsing, matching, JSON object ↔ string | `k9rs_filter::{LabelSelector, selector_string, equality_selector, labels_of}` |
 | GET of JSON documents; event lists by involved object | `k9rs_kube::fetch::{get_json, list_events}` |
-| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors) |
+| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors; `watch_permissions` drops answers when RBAC changes) |
 | `metrics.k8s.io` quantities → usage samples | `k9rs_resources::{pod_usage, node_usage}` |
 | Hiding `managedFields` from a reader | `k9rs_resources::strip_managed_fields` |
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |

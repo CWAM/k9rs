@@ -65,6 +65,21 @@ pub(super) fn watch(
     Watch::new(subs)
 }
 
+/// What was asked of a table and what RBAC let it show.
+#[derive(Debug, Clone)]
+pub(super) struct Restriction {
+    /// The namespaces asked for.
+    pub asked: Namespaces,
+    /// The namespaces listed.
+    pub listed: Namespaces,
+    /// Whether everything asked for may be listed.
+    pub permitted: bool,
+    /// The listed namespaces are a fallback for the asked ones.
+    pub limited: bool,
+    /// What to tell the user.
+    pub message: Option<String>,
+}
+
 impl AppController {
     /// The namespace selection commands apply to.
     pub(super) fn active(&self) -> Namespaces {

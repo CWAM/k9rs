@@ -110,6 +110,7 @@ pub struct FakeApi {
     streams: http::StreamLog,
     counts: http::CountLog,
     files: files::SharedFs,
+    deny: http::DenyRules,
 }
 
 impl FakeApi {
@@ -122,12 +123,13 @@ impl FakeApi {
         let streams = http::StreamLog::default();
         let counts = http::CountLog::default();
         let files = files::SharedFs::default();
+        let deny: http::DenyRules = Arc::new(std::sync::RwLock::new(opts.deny.clone()));
         let shared = Arc::new(http::Shared {
             files: files.clone(),
             counts: counts.clone(),
             streams: streams.clone(),
             store: store.clone(),
-            deny: opts.deny.clone(),
+            deny: deny.clone(),
             log_interval: opts.log_interval,
         });
         let app = axum::Router::new()
@@ -149,6 +151,7 @@ impl FakeApi {
                 streams,
                 counts,
                 files,
+                deny,
             },
         ))
     }
@@ -206,6 +209,16 @@ impl FakeApi {
         files::lock(&self.files)
             .without_tar
             .insert(container.to_owned());
+    }
+
+    /// Replace the `--deny` rules, as when someone edits a role binding.
+    /// Watches already open carry on, as on a real API server.
+    pub fn set_deny(&self, rules: &[&str]) {
+        let mut deny = self
+            .deny
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *deny = rules.iter().map(|r| (*r).to_owned()).collect();
     }
 
     /// The object store, for mutating state while a test runs.

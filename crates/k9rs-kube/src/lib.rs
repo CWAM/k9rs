@@ -60,7 +60,7 @@ pub use portforward::{
     ForwardError, ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget,
     PortForwardConfig, PortForwardManager, PortForwardSpec, ReconnectPolicy, SavedForward,
 };
-pub use rbac::AccessCache;
+pub use rbac::{AccessCache, PermissionWatcher, watch_permissions};
 pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedEvent, SharedSubscription};
 pub use session::{ClusterSession, ConnectOptions, ServerVersion, Subscription, TerminalGate};
 pub use swap::ClientSwapper;

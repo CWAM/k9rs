@@ -34,6 +34,9 @@ pub struct RequestCount {
     pub watch: u64,
 }
 
+/// The `verb[:resource[:namespace]]` rules in force; tests may change them.
+pub type DenyRules = std::sync::Arc<std::sync::RwLock<Vec<String>>>;
+
 /// State shared by all handlers.
 pub struct Shared {
     pub files: crate::files::SharedFs,
@@ -42,7 +45,7 @@ pub struct Shared {
     /// The object store.
     pub store: Arc<Store>,
     /// Denied verbs (`*` = all); enforced and reported by access reviews.
-    pub deny: Vec<String>,
+    pub deny: DenyRules,
     /// Interval between lines of a followed log.
     pub log_interval: Duration,
     /// How many list and watch requests were served.
@@ -167,7 +170,12 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
         } if group.is_empty() && plural == "pods" => (ns, name, sub),
         _ => return err(&ApiError::not_found(format!("path {path}"))),
     };
-    if denies(&sh.deny, "create", &format!("pods/{sub}"), Some(&ns)) {
+    if denies(
+        &rules(&sh.deny),
+        "create",
+        &format!("pods/{sub}"),
+        Some(&ns),
+    ) {
         return err(&ApiError::forbidden(format!("pods/{sub} is forbidden")));
     }
     let (_, pods) = sh.store.list("", "pods", Some(&ns));
@@ -259,6 +267,11 @@ pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
     ctx.dispatch(&parts.method, parts.uri.path())
 }
 
+fn rules(deny: &DenyRules) -> std::sync::RwLockReadGuard<'_, Vec<String>> {
+    deny.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Is a request refused by the `--deny` rules `verb[:resource[:namespace]]`?
 ///
 /// `*` matches anything. A rule naming only a verb (and resource) covers every
@@ -294,7 +307,7 @@ struct Ctx<'a> {
 
 impl Ctx<'_> {
     fn denied(&self, verb: &str, resource: &str, ns: Option<&str>) -> bool {
-        denies(&self.sh.deny, verb, resource, ns)
+        denies(&rules(&self.sh.deny), verb, resource, ns)
     }
 
     fn body_json(&self) -> Result<Value, ApiError> {
@@ -359,7 +372,10 @@ impl Ctx<'_> {
 
     fn aggregated(&self) -> Option<&'static str> {
         // A broken group only shows in the per-group-version documents.
-        if self.sh.deny.iter().any(|d| d.starts_with("discover:")) {
+        if rules(&self.sh.deny)
+            .iter()
+            .any(|d| d.starts_with("discover:"))
+        {
             return None;
         }
         self.accept.contains("as=APIGroupDiscoveryList").then(|| {
@@ -999,7 +1015,7 @@ impl Ctx<'_> {
                 .pointer("/spec/namespace")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let verbs: Vec<&str> = if self.sh.deny.is_empty() {
+            let verbs: Vec<&str> = if rules(&self.sh.deny).is_empty() {
                 vec!["*"]
             } else {
                 [

@@ -280,3 +280,26 @@ async fn shared_receiver_hands_out_the_stored_objects() {
         assert!(stored.iter().any(|s| Arc::ptr_eq(s, o)), "a copy of {o}");
     }
 }
+
+#[tokio::test]
+async fn rbac_that_cannot_be_watched_expires_answers_and_reports_periodically() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |req| {
+        if req.path.ends_with("/selfsubjectaccessreviews") {
+            return Reply::Json(
+                201,
+                json!({"apiVersion":"authorization.k8s.io/v1","kind":"SelfSubjectAccessReview",
+                    "metadata":{},"spec":{},"status":{"allowed":true}}),
+            );
+        }
+        Reply::forbidden()
+    });
+    let mgr = ReflectorManager::new(client.clone(), ReflectorConfig::default());
+    let access = Arc::new(k9rs_kube::AccessCache::new(client));
+    let every = Duration::from_millis(50);
+    let mut watcher = k9rs_kube::watch_permissions(&mgr, access, every);
+    for _ in 0..2 {
+        let reported = tokio::time::timeout(Duration::from_secs(5), watcher.changed()).await;
+        assert_eq!(reported, Ok(true));
+    }
+}
