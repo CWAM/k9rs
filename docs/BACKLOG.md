@@ -55,7 +55,7 @@ may have been fixed in passing; check before working on it.
 - **Editor:** keep the draft on a cancelled or rejected edit.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
-  - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not); the reflector does not coalesce queued upserts for lagging subscribers;
+  - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not);
   - no column picker; config files not re-checked while running, no miette snippet in the UI; RBAC-denied actions are refused when pressed, not greyed out;
   - workload port-forward not offered; no label/regex multi-pod log selection; no `jaq` expressions in JSON logs;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
@@ -114,7 +114,7 @@ See `docs/redundancy-report.md`. Open owners to decide:
 
 - **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
 - **e2e RBAC test will fail:** `k9rs-e2e/tests/rbac.rs` expects `Reconnecting`, but a 403 now gives `ConnState::Failed("forbidden: …")`. Fix the assertion and the module doc.
-- **fakeapi:** no controllers (deleted pods aren't recreated); list paging only without selectors; a watch never sends DELETED when an object stops matching its selector.
+- **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **`scale.rs` regression guard** (`k9rs-e2e/tests/scale.rs:60`) is not run by CI or xtask.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

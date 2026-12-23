@@ -303,3 +303,70 @@ async fn rbac_that_cannot_be_watched_expires_answers_and_reports_periodically() 
         assert_eq!(reported, Ok(true));
     }
 }
+
+#[tokio::test]
+async fn a_lagging_shared_subscriber_gets_one_upsert_per_object_with_the_latest_version() {
+    use k9rs_kube::SharedEvent;
+    let (mgr, handle) = manager(30_000);
+    let watches = Mutex::new(0);
+    let _server = FakeServer::spawn(handle, move |req| {
+        if !req.is_watch() {
+            return Reply::list(vec![pod("a", "p1", "1"), pod("a", "p2", "2")], "10");
+        }
+        // The changes happen once; later watches stay silent.
+        let mut n = watches.lock().unwrap();
+        *n += 1;
+        if *n > 1 {
+            return Reply::Hang;
+        }
+        Reply::Watch(vec![
+            watch_event("MODIFIED", pod("a", "p1", "11")),
+            watch_event("MODIFIED", pod("a", "p1", "12")),
+            // Deleted and created again: announced again, after the deletion.
+            watch_event("MODIFIED", pod("a", "p2", "13")),
+            watch_event("DELETED", pod("a", "p2", "14")),
+            watch_event("ADDED", pod("a", "p2", "15")),
+            watch_event("MODIFIED", pod("a", "p1", "16")),
+            watch_event("ADDED", pod("a", "last", "17")),
+        ])
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    while sub.recv_shared().await != Some(SharedEvent::InitDone) {}
+    // Do not read until the reflector has taken in every change.
+    let stored = || mgr.snapshot(&Gvr::pods(), &Scope::AllNamespaces);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while stored().is_none_or(|s| s.len() < 3) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut seen = Vec::new();
+    while let Ok(Some(ev)) =
+        tokio::time::timeout(Duration::from_millis(200), sub.recv_shared()).await
+    {
+        let (kind, obj) = match &ev {
+            SharedEvent::Apply(o) => ("apply", o.as_ref()),
+            SharedEvent::Delete(o) => ("delete", o),
+            SharedEvent::Status(_) => continue,
+            other => panic!("unexpected {other:?}"),
+        };
+        let text = |p: &str| obj.pointer(p).and_then(|v| v.as_str()).unwrap().to_owned();
+        seen.push(format!(
+            "{kind} {} {}",
+            text("/metadata/name"),
+            text("/metadata/resourceVersion")
+        ));
+    }
+    assert_eq!(
+        seen,
+        [
+            "apply p1 16",
+            "apply p2 15",
+            "delete p2 14",
+            "apply p2 15",
+            "apply last 17",
+        ]
+    );
+}
