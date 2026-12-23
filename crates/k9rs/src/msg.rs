@@ -4,6 +4,8 @@ use k9rs_core::{Gvr, Key, ObjectKey};
 use k9rs_tui::chrome::Rbac;
 use k9rs_tui::{Dialog, DialogValue, KeyHint, Selection};
 
+use crate::keys::Press;
+
 /// What the user wants done with the selected row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -65,6 +67,8 @@ pub enum CtlMsg {
     Back,
     /// `]`: forward in the history.
     Forward,
+    /// `-`: back to the view shown before this one, and back again.
+    LastView,
     /// `ctrl-p`: open the command palette.
     Palette {
         /// Footer hints of the current view (its actions and plugins).
@@ -87,8 +91,8 @@ pub enum CtlMsg {
     /// A key the top table did not consume: the controller looks it up in the
     /// action table and the plugins of the view.
     Key {
-        /// The key.
-        key: Key,
+        /// The key and what it may reach.
+        press: Press,
         /// What the view had selected when it was pressed.
         selection: Selection,
     },
@@ -120,6 +124,8 @@ pub enum UiCmd {
     },
     /// Push a streaming log view.
     PushLog(crate::logs::SharedLog),
+    /// Open the `:` prompt with this text typed (a command that needs arguments).
+    OpenPrompt(String),
     /// Push the `:pulses` view.
     PushPulses(crate::pulses::SharedPulses),
     /// Push the `:capacity` view.

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http::Method;
-use k9rs::actions::{InlineSuspend, Runtime, builtin_keys};
+use k9rs::actions::{InlineSuspend, Runtime};
 use k9rs::controller::{AppController, ControllerConfig};
 use k9rs::msg::CtlMsg;
 use k9rs::plugin_exec::{Captured, Runner};
@@ -460,7 +460,7 @@ impl Runner for FakeRunner {
 
 fn with_plugins(h: &mut Harness, yaml: &str) -> Arc<FakeRunner> {
     let plugins: Plugins = serde_saphyr::from_str(yaml).unwrap();
-    let keys = builtin_keys();
+    let keys = k9rs::keys::Keys::default().builtin_keys();
     let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
     let (set, warnings) = PluginSet::from_config(&plugins, &keys);
     assert!(warnings.is_empty(), "{warnings:?}");

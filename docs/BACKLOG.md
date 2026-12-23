@@ -12,16 +12,14 @@ may have been fixed in passing; check before working on it.
   - Restored forwards show an empty CONTAINER column.
 - **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
-- **Remapping built-in keys:** only plugins and hot keys with `override: true` can take a built-in key; there is no `keymap.yaml` to move a built-in action to another key.
-- **Hot keys:** the k9s per-context `hotkeys.yaml` is not read, and hot keys are not listed in the footer.
+- **Hot keys:** the k9s per-context `hotkeys.yaml` is not read.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 - **`d` is not a describe:** it shows the YAML plus an events list (`controller.rs` `detail_text`). Build a kubectl-style describe (per-kind sections, generic fallback).
 - **Command grammar:** `/filter` swallows the rest of the line, so `:pod ns /re -l app=x @ctx` ignores the selector and context; `:help` shows that order.
 - **Command aliases:** a k9s alias with arguments, or an alias of an alias, gives "unknown resource" (`controller.rs` alias resolution).
 - **PF column** on pods is always empty (`fn: port_forward` returns Missing; no overlay).
-- **k9s config silently ignored** (parsed, never read, no warning): per-context `proxy.address`; views `sortColumn`; `noExitOnCtrlC`; `thresholds`; `screenDumpDir` (log save path, #343); `apiServerTimeout`; `maxConnRetry`; `liveViewAutoRefresh`; `logger.columnLock`, `logger.logBufferSize`; `ui.crumbsless`, `splashless`, `noIcons`, `reactive`, `logo`, `invert`, `defaultsToFullScreen`, `useFullGVRTitle`; `gpuVendors`; `skipLatestRevCheck`; `disablePodCounting`; context `logo` and `view.active` (last view not restored). `CliOverrides.{skin,crumbsless,fps,keymap}` have no CLI flag. Wire each or warn that it is not supported.
+- **k9s config silently ignored** (parsed, never read, no warning): per-context `proxy.address`; views `sortColumn`; `noExitOnCtrlC`; `thresholds`; `screenDumpDir` (log save path, #343); `apiServerTimeout`; `maxConnRetry`; `liveViewAutoRefresh`; `logger.columnLock`, `logger.logBufferSize`; `splashless`, `noIcons`, `reactive`, `logo`, `invert`, `defaultsToFullScreen`, `useFullGVRTitle`; `gpuVendors`; `skipLatestRevCheck`; `disablePodCounting`; context `logo` and `view.active` (last view not restored). Wire each or warn that it is not supported.
 - **OIDC:** kube is built without `oidc`, so `auth-provider: oidc` tokens are never refreshed (exec plugins such as kubelogin are fine).
-- **Missing k9s keys:** `?` help, `ctrl-a` aliases, `-` last command, `ctrl-s` save table, `ctrl-z`/`ctrl-e`/`ctrl-g` toggles; mouse double-click (#4377). No `--keymap` flag; no emacs preset though principle 1 promises one.
 - **Command palette** offers only history, aliases, pf, help and quit; tab completion lacks `create`, `apply`, `cp`.
 
 ## Performance (see `docs/performance.md`)

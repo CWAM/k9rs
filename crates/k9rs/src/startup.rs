@@ -18,7 +18,7 @@ use k9rs_tui::keymap::Preset;
 use k9rs_tui::{App, ColorMode, terminal};
 use std::io::Write as _;
 
-use crate::actions::{self, Runtime, TuiSuspend};
+use crate::actions::{Runtime, TuiSuspend};
 use crate::cli::{Cli, ImportArgs};
 use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
@@ -26,6 +26,7 @@ use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ControllerConfig};
 use crate::hotkeys::Hotkeys;
 use crate::import_ui::{Decision, ImportPreview, Outcome};
+use crate::keys::Keys;
 use crate::msg::CtlMsg;
 use crate::root::Root;
 use crate::shell::ExecSettings;
@@ -187,7 +188,25 @@ pub async fn run(cli: Cli) -> Result<()> {
             loaded.value
         })
         .unwrap_or_default();
-    let mut taken = actions::builtin_keys();
+    let preset = match config.k9rs.keymap.as_str() {
+        "vim" => Preset::Vim,
+        "emacs" => Preset::Emacs,
+        "" | "default" | "k9s" => Preset::K9s,
+        other => {
+            problems.push(Problem::new(
+                "config.yaml",
+                format!("unknown k9rs.keymap {other:?} (k9s, vim or emacs); using the k9s keys"),
+            ));
+            Preset::K9s
+        }
+    };
+    let (keys, key_problems) = Keys::load(preset, &files.keymap);
+    for p in key_problems {
+        tracing::warn!("keymap: {p}");
+        problems.push(Problem::new("keymap.yaml", p));
+    }
+    let keys = std::sync::Arc::new(keys);
+    let taken = keys.builtin_keys();
     let builtin: Vec<&str> = taken.iter().map(String::as_str).collect();
     let (plugin_set, plugin_warnings) =
         k9rs_plugin::PluginSet::from_config(&files.plugins, &builtin);
@@ -202,6 +221,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             conflicts.push(format!("{plugin} ({key})"));
         }
     }
+    let mut taken = keys.all_view_keys();
     taken.extend(files.plugins.plugins.values().map(|p| p.short_cut.clone()));
     let (hotkeys, hotkey_problems) = Hotkeys::new(&files.hotkeys, &taken);
     for p in &hotkey_problems {
@@ -212,14 +232,6 @@ pub async fn run(cli: Cli) -> Result<()> {
         problems.push(problem);
     }
     let hotkeys = std::sync::Arc::new(hotkeys);
-    let preset = match config.k9rs.keymap.as_str() {
-        "vim" => Preset::Vim,
-        "" | "default" | "k9s" => Preset::K9s,
-        other => {
-            tracing::warn!("unknown k9rs.keymap {other:?}; using the k9s keys");
-            Preset::K9s
-        }
-    };
     let mut registry = Registry::builtin();
     for w in registry.merge_user_views(&user_views(&files)) {
         tracing::warn!("{w}");
@@ -333,10 +345,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         .with_chrome(ChromeOptions {
             headless: config.ui.headless,
             logoless: config.ui.logoless,
+            crumbsless: config.ui.crumbsless,
         })
         .with_terminal_title(title)
         .with_read_only(config.read_only)
-        .with_preset(preset)
+        .with_keys(keys.clone())
+        .with_screen_dumps(paths::screen_dump_root_in(&env))
         .with_hotkeys(hotkeys)
         .with_clipboard(Box::new(SystemClipboard::from_env(Box::new(
             std::io::stdout(),
@@ -356,6 +370,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             stdout,
         )),
         plugins: std::sync::Arc::new(plugin_set),
+        keys,
         ..Runtime::default()
     });
     if !conflicts.is_empty() {

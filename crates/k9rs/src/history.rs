@@ -76,6 +76,8 @@ impl Location {
 pub struct History {
     entries: Vec<Location>,
     pos: usize,
+    /// The place shown before the current one (`-`, like `cd -`).
+    previous: Option<Location>,
 }
 
 impl History {
@@ -88,6 +90,7 @@ impl History {
             cur.active = loc.active;
             return;
         }
+        self.previous = self.current().cloned();
         if !self.entries.is_empty() {
             self.entries.truncate(self.pos + 1);
         }
@@ -102,7 +105,10 @@ impl History {
     /// that is where the history came from, else record it.
     pub fn returned(&mut self, loc: Location) {
         match self.pos.checked_sub(1).and_then(|i| self.entries.get(i)) {
-            Some(prev) if prev.same_place(&loc) => self.pos -= 1,
+            Some(prev) if prev.same_place(&loc) => {
+                self.previous = self.current().cloned();
+                self.pos -= 1;
+            }
             _ => self.record(loc),
         }
     }
@@ -120,6 +126,9 @@ impl History {
     /// Move to entry `index` (oldest first) and return it.
     pub fn jump(&mut self, index: usize) -> Option<Location> {
         let loc = self.entries.get(index)?.clone();
+        if index != self.pos {
+            self.previous = self.current().cloned();
+        }
         self.pos = index;
         Some(loc)
     }
@@ -132,6 +141,16 @@ impl History {
     /// One step forward.
     pub fn forward(&mut self) -> Option<Location> {
         self.jump(self.pos + 1)
+    }
+
+    /// Switch to the place shown before this one. Calling it again comes back.
+    /// When that place left the list, it is returned for the caller to record.
+    pub fn last(&mut self) -> Option<Location> {
+        let previous = self.previous.clone()?;
+        match self.entries.iter().rposition(|l| l.same_place(&previous)) {
+            Some(i) => self.jump(i),
+            None => Some(previous),
+        }
     }
 
     /// The current entry.
@@ -187,6 +206,24 @@ mod tests {
         h.record(loc("d"));
         assert_eq!(titles(&h), ["a(all)", "b(all)", "d(all)"]);
         assert!(h.forward().is_none());
+    }
+
+    #[test]
+    fn last_switches_between_two_places() {
+        let mut h = History::default();
+        assert!(h.last().is_none());
+        for r in ["a", "b", "c"] {
+            h.record(loc(r));
+        }
+        assert_eq!(h.last(), Some(loc("b")));
+        assert_eq!(h.last(), Some(loc("c")));
+        h.jump(0);
+        assert_eq!(h.last(), Some(loc("c")));
+        // A place that was truncated away is still returned.
+        h.jump(0);
+        h.record(loc("d"));
+        h.back();
+        assert_eq!(h.last(), Some(loc("d")));
     }
 
     #[test]

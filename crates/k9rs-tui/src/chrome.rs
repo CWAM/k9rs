@@ -51,6 +51,8 @@ pub struct ChromeOptions {
     pub headless: bool,
     /// Hide the logo (`--logoless`).
     pub logoless: bool,
+    /// Hide the breadcrumbs (`--crumbsless`).
+    pub crumbsless: bool,
 }
 
 /// The two-row logo drawn at the right of the header.

@@ -150,6 +150,18 @@ pub fn state_dir_in(env: &Env) -> Option<PathBuf> {
         .or_else(|| env.xdg_state_home().map(|d| d.join("k9rs")))
 }
 
+/// Where saved tables go: `<state>/screen-dumps` (k9s' `screenDumpDir`
+/// default). Files of one context are in [`screen_dump_dir`] below it.
+pub fn screen_dump_root_in(env: &Env) -> Option<PathBuf> {
+    state_dir_in(env).map(|d| d.join("screen-dumps"))
+}
+
+/// `<root>/<cluster>/<context>`, as k9s lays out its screen dumps.
+pub fn screen_dump_dir(root: &Path, cluster: &str, context: &str) -> PathBuf {
+    root.join(sanitize_name(cluster))
+        .join(sanitize_name(context))
+}
+
 /// Sub-directory of the config dir holding per-context files, as in k9s.
 pub const CLUSTERS_DIR: &str = "clusters";
 

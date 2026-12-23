@@ -38,7 +38,12 @@ pub struct Shell {
     filter_active: bool,
     options: ChromeOptions,
     extra_hints: Vec<KeyHint>,
+    relabel: Option<Relabel>,
 }
+
+/// Rewrites the key of a built-in footer hint (user key bindings); `None`
+/// drops the hint.
+pub type Relabel = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 impl Shell {
     /// A shell with no views yet; push at least one before drawing.
@@ -53,6 +58,7 @@ impl Shell {
             filter_active: false,
             options: ChromeOptions::default(),
             extra_hints: Vec::new(),
+            relabel: None,
         }
     }
 
@@ -67,6 +73,26 @@ impl Shell {
     /// Footer hints appended after the top view's own (action keys, plugin keys).
     pub fn set_extra_hints(&mut self, hints: Vec<KeyHint>) {
         self.extra_hints = hints;
+    }
+
+    /// Show the views' and the shell's own hints through `relabel`.
+    pub fn set_relabel(&mut self, relabel: Relabel) {
+        self.relabel = Some(relabel);
+    }
+
+    /// Show or hide the header (k9s `ctrl-e`).
+    pub fn toggle_header(&mut self) {
+        self.options.headless = !self.options.headless;
+    }
+
+    /// Show or hide the breadcrumbs (k9s `ctrl-g`).
+    pub fn toggle_crumbs(&mut self) {
+        self.options.crumbsless = !self.options.crumbsless;
+    }
+
+    /// Open the `:` prompt with `text` already typed.
+    pub fn open_command(&mut self, text: &str) {
+        self.prompt.open(PromptMode::Command, text);
     }
 
     /// Drop every view, keeping the header, prompt completions and flash line.
@@ -215,9 +241,10 @@ impl Component for Shell {
         } else {
             Header::HEIGHT
         };
+        let crumbs_height = u16::from(!self.options.crumbsless);
         let [header, crumbs, body, status, footer] = Layout::vertical([
             Constraint::Length(header_height),
-            Constraint::Length(1),
+            Constraint::Length(crumbs_height),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -226,7 +253,9 @@ impl Component for Shell {
         if header_height > 0 {
             self.header.draw(frame, header, &self.theme);
         }
-        draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
+        if crumbs_height > 0 {
+            draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
+        }
         let block = frame_block(&self.stack.title(), &self.theme);
         let inner = block.inner(body);
         frame.render_widget(block, body);
@@ -239,12 +268,22 @@ impl Component for Shell {
         // View-specific action and plugin keys first: they are what the footer
         // drops last on narrow terminals.
         let mut hints = self.extra_hints.clone();
-        hints.extend(self.stack.hints());
-        hints.extend([
+        let mut own = self.stack.hints();
+        own.extend([
             KeyHint::new(first_key(&self.keymap, ids::COMMAND), "cmd"),
             KeyHint::new(first_key(&self.keymap, ids::FILTER), "filter"),
             KeyHint::new(first_key(&self.keymap, ids::BACK), "back"),
         ]);
+        if let Some(relabel) = &self.relabel {
+            own.retain_mut(|h| match relabel(&h.key) {
+                Some(key) => {
+                    *h = KeyHint::new(key, std::mem::take(&mut h.desc));
+                    true
+                }
+                None => false,
+            });
+        }
+        hints.extend(own);
         draw_footer(frame, footer, &hints, &self.theme);
     }
 
@@ -263,6 +302,10 @@ impl Component for Shell {
 
     fn title(&self) -> String {
         self.stack.title()
+    }
+
+    fn export_csv(&self) -> Option<String> {
+        self.stack.export_csv()
     }
 
     fn selection(&self) -> Option<Selection> {

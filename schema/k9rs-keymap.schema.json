@@ -1,0 +1,124 @@
+{
+  "$defs": {
+    "KeyList": {
+      "anyOf": [
+        {
+          "description": "`delete: ctrl-x`",
+          "type": "string"
+        },
+        {
+          "description": "`delete: [ctrl-x, x]`",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "One key or a list of keys. `[]` (or `null`) unbinds the action."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`keymap.yaml` (k9rs only): move or unbind built-in actions. Keys are\n`ctrl-d`, `shift-f`, `alt-x`, `g g`, …; action ids are listed in\n`docs/KEYBINDINGS.md`.",
+  "properties": {
+    "detail": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "YAML, describe and other text views.",
+      "type": "object"
+    },
+    "global": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "Keys that work everywhere. An action of a narrower scope listed here\nis moved in every scope that has it.",
+      "type": "object"
+    },
+    "logs": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "Log views.",
+      "type": "object"
+    },
+    "panels": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "`:pulses` and `:capacity`.",
+      "type": "object"
+    },
+    "table": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "Resource tables.",
+      "type": "object"
+    },
+    "unbind": {
+      "default": [],
+      "description": "Actions to take off every key, in every scope.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "xray": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/KeyList"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "default": {},
+      "description": "The `:xray` tree.",
+      "type": "object"
+    }
+  },
+  "title": "KeymapFile",
+  "type": "object"
+}

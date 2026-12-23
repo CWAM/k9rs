@@ -147,6 +147,21 @@ impl AppController {
         }
     }
 
+    /// `-`: the view shown before this one (k9s "last view").
+    pub(super) async fn history_last(&mut self) {
+        let on_place = self.views.last().is_some_and(|v| v.loc.is_some());
+        let Some(h) = self.history() else { return };
+        let loc = if on_place {
+            h.last()
+        } else {
+            h.current().cloned()
+        };
+        match loc {
+            Some(loc) => self.go(loc).await,
+            None => self.act(Action::Status("no previous view".into())),
+        }
+    }
+
     pub(super) async fn history_forward(&mut self) {
         match self.history().and_then(History::forward) {
             Some(loc) => self.go(loc).await,

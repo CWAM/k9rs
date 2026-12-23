@@ -237,8 +237,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are not read.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
   - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
-- [ ] **Remappable keys** with a keymap trie and `k9s` and `vim` presets (#625, #1318).
-  - *Partial:* the keymap trie and `k9s`/`vim` presets exist in `k9rs-tui`, and `k9rs.keymap: vim` selects the latter. No other remapping yet.
+- [x] **Remappable keys** with a keymap trie and `k9s`, `vim` and `emacs` presets (#625, #1318): `keymap.yaml`, `--keymap`.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
   - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.

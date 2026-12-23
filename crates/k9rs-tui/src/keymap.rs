@@ -55,6 +55,8 @@ pub mod ids {
     pub const COLUMN_NEXT: &str = "table.column_next";
     /// Hide or show completed pods.
     pub const HIDE_COMPLETED: &str = "table.hide_completed";
+    /// Show only rows that are not healthy (k9s `ctrl-z`).
+    pub const FAULTS: &str = "table.faults";
     /// Drill down into the selected row.
     pub const ENTER: &str = "table.enter";
     /// Open the `:` command prompt.
@@ -210,6 +212,9 @@ pub enum Preset {
     K9s,
     /// k9s plus vim-style `g g`, `ctrl-d`/`ctrl-u`.
     Vim,
+    /// k9s with emacs movement and search. The tries are the k9s ones: what
+    /// emacs moves are whole actions, which the application's key table owns.
+    Emacs,
 }
 
 /// Which kind of view a keymap is for. Some keys mean different things per view
@@ -235,6 +240,7 @@ const TABLE_ONLY: &[&str] = &[
     ids::COLUMN_PREV,
     ids::COLUMN_NEXT,
     ids::HIDE_COMPLETED,
+    ids::FAULTS,
     ids::ENTER,
 ];
 const DETAIL_ONLY: &[&str] = &[ids::SEARCH_NEXT, ids::SEARCH_PREV];
@@ -303,6 +309,7 @@ fn preset_bindings(preset: Preset, ctx: Context) -> Vec<(&'static str, Vec<&'sta
         (UP, vec!["up", "k"]),
         (DOWN, vec!["down", "j"]),
         (HIDE_COMPLETED, vec!["shift-h"]),
+        (ids::FAULTS, vec!["ctrl-z"]),
         (LEFT, vec!["left", "h"]),
         (RIGHT, vec!["right", "l"]),
         (TOP, vec!["g", "home"]),
@@ -587,7 +594,7 @@ mod tests {
 
     #[test]
     fn presets_are_conflict_free() {
-        for p in [Preset::K9s, Preset::Vim] {
+        for p in [Preset::K9s, Preset::Vim, Preset::Emacs] {
             for ctx in [Context::Table, Context::Detail] {
                 let bindings: BTreeMap<_, _> = preset_bindings(p, ctx)
                     .into_iter()

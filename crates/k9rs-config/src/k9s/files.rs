@@ -276,6 +276,96 @@ pub struct HotKey {
     pub keep_history: bool,
 }
 
+/// `keymap.yaml` (k9rs only): move or unbind built-in actions. Keys are
+/// `ctrl-d`, `shift-f`, `alt-x`, `g g`, …; action ids are listed in
+/// `docs/KEYBINDINGS.md`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct KeymapFile {
+    /// Keys that work everywhere. An action of a narrower scope listed here
+    /// is moved in every scope that has it.
+    pub global: BTreeMap<String, Option<KeyList>>,
+    /// Resource tables.
+    pub table: BTreeMap<String, Option<KeyList>>,
+    /// YAML, describe and other text views.
+    pub detail: BTreeMap<String, Option<KeyList>>,
+    /// Log views.
+    pub logs: BTreeMap<String, Option<KeyList>>,
+    /// The `:xray` tree.
+    pub xray: BTreeMap<String, Option<KeyList>>,
+    /// `:pulses` and `:capacity`.
+    pub panels: BTreeMap<String, Option<KeyList>>,
+    /// Actions to take off every key, in every scope.
+    pub unbind: Vec<String>,
+}
+
+/// One key or a list of keys. `[]` (or `null`) unbinds the action.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum KeyList {
+    /// `delete: ctrl-x`
+    One(String),
+    /// `delete: [ctrl-x, x]`
+    Many(Vec<String>),
+}
+
+impl KeyList {
+    /// The keys as written.
+    #[must_use]
+    pub fn keys(&self) -> &[String] {
+        match self {
+            Self::One(k) => std::slice::from_ref(k),
+            Self::Many(k) => k,
+        }
+    }
+}
+
+/// A key as written: the digit keys need no quotes.
+struct KeyText(String);
+
+impl<'de> Deserialize<'de> for KeyText {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match KeyList::deserialize(d)? {
+            KeyList::One(k) => Ok(Self(k)),
+            KeyList::Many(_) => Err(de::Error::custom("expected one key")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyList {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = KeyList;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a key or a list of keys")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<KeyList, E> {
+                Ok(KeyList::One(v.to_owned()))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<KeyList, E> {
+                Ok(KeyList::One(v.to_string()))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<KeyList, E> {
+                Ok(KeyList::One(v.to_string()))
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<KeyList, A::Error> {
+                let mut keys = Vec::new();
+                while let Some(KeyText(k)) = seq.next_element()? {
+                    keys.push(k);
+                }
+                Ok(KeyList::Many(keys))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
 /// `views.yaml`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]

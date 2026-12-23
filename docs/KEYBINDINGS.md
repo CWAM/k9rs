@@ -1,11 +1,11 @@
 # Keys and commands
 
-Sources: the action table (`crates/k9rs-resources/src/actions.rs`), the keymap
-(`crates/k9rs-tui/src/keymap.rs`) and the view key handlers. An action appears
-only on kinds that support it; the footer shows what applies. `shift-x` means
-typing `X`. Built-in keys cannot be moved, except that `k9rs.keymap: vim` in `config.yaml`
-makes the top of a list `g g`, and plugins and hot keys with `override: true`
-may take a built-in key.
+Sources: the action table (`crates/k9rs-resources/src/actions.rs`), the key
+table (`crates/k9rs/src/keys.rs`, `crates/k9rs-tui/src/keymap.rs`) and the view
+key handlers. An action appears only on kinds that support it; the footer shows
+what applies. `shift-x` means typing `X`. The keys below are the defaults: the
+[preset](#presets) and [`keymap.yaml`](#remapping-keys-keymapyaml) move them,
+and the footer and `?` show the keys in effect.
 
 ## Everywhere
 
@@ -17,6 +17,10 @@ may take a built-in key.
 | `q` | go back; quit at the top view |
 | `ctrl-c` | quit |
 | `ctrl-p` | command palette (`ctrl-k` is taken by kill) |
+| `?` | help; again closes it |
+| `ctrl-a` | aliases; again closes them |
+| `-` | the previous view; again comes back (k9s, like `cd -`) |
+| `ctrl-e` / `ctrl-g` | hide or show the header / breadcrumbs |
 | `[` / `]` | back / forward in the view history, per context (as k9s) |
 
 ## Tables
@@ -32,7 +36,9 @@ may take a built-in key.
 | `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
 | `shift-o` | sort by the selected column (k9s); again flips the direction |
 | `shift-left`, `shift-right` | move the selected column, wrapping (k9s); wide columns only when shown |
-| `enter` | drill down |
+| `enter`, double click | drill down (mouse: `ui.enableMouse`) |
+| `ctrl-s` | save the table (the rows shown, all columns) as CSV to `<state dir>/screen-dumps/<cluster>/<context>/` |
+| `ctrl-z` | show only rows that are not healthy, and back |
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
@@ -120,7 +126,8 @@ hotKeys:
 ```
 
 A key that is built in or a plugin's is not bound without `override: true`;
-this is reported at start. `ctrl-c` cannot be taken. `$NAME`, `$NAMESPACE`,
+this is reported at start. `ctrl-c` cannot be taken. The footer lists the hot
+keys. `$NAME`, `$NAMESPACE`,
 `$CONTEXT` and `$CLUSTER` in the command stand for the selected row and the
 connection. Bound hot keys are listed in `:help`.
 
@@ -152,6 +159,55 @@ jumps:
 
 Templates support `{{ .a.b }}` and `{{ index .a.b "key" }}`. For kinds without
 a built-in view the selectors see object metadata only.
+
+## Presets
+
+`--keymap k9s|vim|emacs` (or `k9rs.keymap` in `config.yaml`, or `K9RS_KEYMAP`).
+
+| Preset | Differs from the tables above |
+|---|---|
+| `k9s` (default) | |
+| `vim` | the top of a list is `g g` |
+| `emacs` | `ctrl-n`/`ctrl-p` also move; `ctrl-s` also searches; the palette is `alt-x`, create is `alt-n`, save table is `alt-s` (`ctrl-f`/`ctrl-b` page, as everywhere) |
+
+## Remapping keys (`keymap.yaml`)
+
+`keymap.yaml` in the k9rs config directory moves any built-in action. Its schema
+is [`schema/k9rs-keymap.schema.json`](../schema/k9rs-keymap.schema.json).
+
+```yaml
+global:                       # everywhere
+  prompt.command: ';'
+table:                        # resource tables
+  delete: ctrl-x
+  logs: [shift-z, l]
+  nav.top: g g                # sequences: movement, mark and sort actions only
+logs:
+  logs.follow: shift-f
+unbind: [kill]                # off every key; `kill: []` does it in one section
+```
+
+The new keys replace the old ones, which become free for plugins and hot keys.
+Sections are `global`, `table`, `detail`, `logs`, `xray` and `panels`
+(`:pulses`, `:capacity`); an action listed under `global` that belongs to
+narrower sections is moved in all of them. Keys are written `x`, `shift-x`,
+`ctrl-x`, `alt-x`, `f5`, `space`, `enter`, `esc`, `tab`, `up`, `pageup`, ….
+
+An entry with an unknown action, a key that cannot be read or a key another
+action has on the same view is left at its default, and `:warnings` says how to
+fix it. To swap two keys, move both. `ctrl-c` always quits. Keys typed into
+prompts and dialogs are not remappable.
+
+| Section | Action ids |
+|---|---|
+| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
+| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
+| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
+| `table` | `table.events`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
+| `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy` |
+| `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
+| `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.collapse`, `table.enter` |
+| `panels` | `nav.*`, `table.enter`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 
 ## Settings and flags that change behaviour
 

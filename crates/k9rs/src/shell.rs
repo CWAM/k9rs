@@ -27,6 +27,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::actions::{Io, Runtime, ViewCtx, single_key, suspended};
+use crate::keys::{Keys as KeyBindings, Scope};
 use crate::logs::DEFAULT_CONTAINER;
 use crate::pf;
 use crate::theme_setup;
@@ -151,9 +152,14 @@ pub async fn on_key(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Select
 }
 
 /// Footer hints the action table does not produce.
-pub fn extra_hints(ctx: &ViewCtx) -> Vec<KeyHint> {
-    if ctx.plain && ctx.gvr == Gvr::nodes() && !ctx.read_only && node_shell_enabled(ctx) {
-        return vec![KeyHint::new("s", "node shell")];
+pub fn extra_hints(ctx: &ViewCtx, keys: &KeyBindings) -> Vec<KeyHint> {
+    if ctx.plain
+        && ctx.gvr == Gvr::nodes()
+        && !ctx.read_only
+        && node_shell_enabled(ctx)
+        && let Some(key) = keys.first(Scope::Table, "shell")
+    {
+        return vec![KeyHint::new(key, "node shell")];
     }
     Vec::new()
 }

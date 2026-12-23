@@ -13,8 +13,8 @@ pub use context::{
     ContextConfig, ContextConfigFile, FeatureGates, NamespaceConfig, ProxyConfig, ViewConfig,
 };
 pub use files::{
-    Aliases, HotKey, HotKeys, Jump, Jumps, Plugin, PluginInput, PluginInputType, Plugins, Scalar,
-    ViewSetting, Views,
+    Aliases, HotKey, HotKeys, Jump, Jumps, KeyList, KeymapFile, Plugin, PluginInput,
+    PluginInputType, Plugins, Scalar, ViewSetting, Views,
 };
 pub use settings::{K9sFile, K9sSettings};
 pub use skin::{Skin, SkinFile, parse_skin};

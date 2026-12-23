@@ -1,10 +1,11 @@
 //! Controller glue for the helm, xray and diff views (a child module so it can
 //! reach the controller's state without widening its API).
 
+use crate::keys::Press;
 use crate::multi::{Namespaces, Watch};
 use std::sync::Arc;
 
-use k9rs_core::{Gvr, Key, KeyCode, ObjectKey, Scope};
+use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::ClusterSession;
 use k9rs_tui::{Selection, TreeView};
@@ -290,16 +291,23 @@ impl AppController {
     }
 
     /// Keys of helm tables and `shift-x`. `true` when consumed.
-    pub(super) async fn extra_key(&mut self, key: Key, sel: &Selection) -> bool {
+    pub(super) async fn extra_key(&mut self, press: &Press, sel: &Selection) -> bool {
+        let key = press.key;
         let Some(top) = self.views.last() else {
             return false;
         };
         if matches!(top.extra, Extra::Helm { .. }) {
             // Anything else (number keys: namespaces) stays with the table.
-            let bound = matches!(
-                (key.ctrl, key.code),
-                (false, KeyCode::Char('v' | 'm' | 'n' | 'D' | 'r')) | (true, KeyCode::Char('d'))
-            );
+            let id = match (key.ctrl, key.code) {
+                (false, KeyCode::Char('v')) => "helm.values",
+                (false, KeyCode::Char('m')) => "helm.manifest",
+                (false, KeyCode::Char('n')) => "helm.notes",
+                (false, KeyCode::Char('D')) => "helm.diff",
+                (false, KeyCode::Char('r')) => "helm.rollback",
+                (true, KeyCode::Char('d')) => "delete",
+                _ => "",
+            };
+            let bound = !id.is_empty() && press.allows(id);
             let Some(row) = sel.key.as_ref().map(ToString::to_string) else {
                 return bound;
             };
@@ -317,7 +325,12 @@ impl AppController {
             return bound;
         }
         let plain_table = top.special == Special::None && top.containers_of.is_none();
-        if plain_table && !key.ctrl && !key.alt && key.code == KeyCode::Char('X') {
+        if plain_table
+            && press.allows("table.xray")
+            && !key.ctrl
+            && !key.alt
+            && key.code == KeyCode::Char('X')
+        {
             if let Some(k) = &sel.key {
                 let gvr = top.gvr.clone();
                 let scope = k.namespace.clone().map_or(Scope::Cluster, Scope::Namespace);

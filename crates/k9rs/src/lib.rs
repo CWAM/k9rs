@@ -37,6 +37,7 @@ pub mod history;
 pub mod hotkeys;
 pub mod import_ui;
 pub mod jumps;
+pub mod keys;
 pub mod kubeconfig_watch;
 pub mod live;
 pub mod logs;
