@@ -111,7 +111,7 @@ its ready pods and moves to another when that pod goes away. With
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
 | `/`, `n`, `N` | search |
 | `c` / `s` | clear / save |
-| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`) |
+| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`). `up` recalls earlier commands, which are kept in `state.yaml` (so do not type secrets into them) |
 
 ## Other views
 

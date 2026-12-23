@@ -1,6 +1,7 @@
 //! Controller glue for `:pulses`, `:capacity` and the log pipe (a child module
 //! so it can reach the controller's state without widening its API).
 
+use k9rs_config::state::StateFile;
 use k9rs_core::{Action, Gvr, Scope};
 use k9rs_kube::MetricsTarget;
 use k9rs_tui::DialogValue;
@@ -191,6 +192,12 @@ impl AppController {
         let token = PIPE_TOKENS + self.next_id;
         self.next_id += 1;
         self.pipe.asked = Some((token, log));
+        if let Some(path) = &self.cfg.state_path {
+            match StateFile::load(path) {
+                Ok(state) => self.pipe.history = state.pipe_history,
+                Err(e) => tracing::warn!("cannot read the pipe history: {}", e.summary()),
+            }
+        }
         self.ui(UiCmd::Dialog {
             token,
             dialog: Box::new(PipeDialog::new(self.pipe.history.clone())),
@@ -205,11 +212,14 @@ impl AppController {
         let Some(request) = PipeRequest::from_value(value.as_ref()) else {
             return;
         };
-        let history = &mut self.pipe.history;
-        history.retain(|c| *c != request.command);
-        history.push(request.command.clone());
-        if history.len() > pipe::HISTORY {
-            history.remove(0);
+        pipe::remember(&mut self.pipe.history, &request.command);
+        if let Some(path) = &self.cfg.state_path {
+            let saved = StateFile::update(path, |state| {
+                pipe::remember(&mut state.pipe_history, &request.command);
+            });
+            if let Err(e) = saved {
+                tracing::warn!(error = %e, "cannot save the pipe history");
+            }
         }
         let argv = match request.argv() {
             Ok(a) => a,

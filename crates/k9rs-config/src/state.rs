@@ -27,6 +27,9 @@ pub struct StateFile {
     /// Filters saved with `ctrl-s`, per resource (plural), oldest first.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, Vec<String>>,
+    /// Commands the log pipe has run, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pipe_history: Vec<String>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

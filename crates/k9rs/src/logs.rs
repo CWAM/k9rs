@@ -477,6 +477,9 @@ impl Component for SharedLogView {
     fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
         self.0.lock().handle_mouse(event)
     }
+    fn owns_escape(&self) -> bool {
+        self.0.lock().owns_escape()
+    }
     fn title(&self) -> String {
         self.0.lock().title()
     }

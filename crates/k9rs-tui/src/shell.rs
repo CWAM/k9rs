@@ -133,7 +133,7 @@ impl Shell {
                     self.filter_active = true;
                     return vec![Action::Render];
                 }
-                ids::BACK if key.code == KeyCode::Esc => {
+                ids::BACK if key.code == KeyCode::Esc && !self.stack.owns_escape() => {
                     // A view may have been opened with a filter already set.
                     let filtered = self.stack.selection().is_some_and(|s| !s.filter.is_empty());
                     if self.filter_active || filtered {

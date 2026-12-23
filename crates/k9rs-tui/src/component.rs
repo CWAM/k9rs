@@ -71,6 +71,12 @@ pub trait Component {
         Vec::new()
     }
 
+    /// `true` while Esc closes something inside the view (an overlay), so the
+    /// shell must not treat it as "back".
+    fn owns_escape(&self) -> bool {
+        false
+    }
+
     /// The selection of a table-like view; `None` for views without rows.
     fn selection(&self) -> Option<Selection> {
         None

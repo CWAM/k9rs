@@ -1117,6 +1117,10 @@ impl Component for LogView {
         vec![Action::Render]
     }
 
+    fn owns_escape(&self) -> bool {
+        self.sources_open.is_some()
+    }
+
     fn title(&self) -> String {
         format!("logs {}", self.cfg.title)
     }
