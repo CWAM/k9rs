@@ -24,6 +24,7 @@ use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
 use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ControllerConfig};
+use crate::drafts::Drafts;
 use crate::hotkeys::Hotkeys;
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::msg::CtlMsg;
@@ -253,6 +254,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .is_some_and(|v| matches!(v, "1" | "true"));
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
+    let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
     ccfg.aliases = files
         .aliases
         .aliases
@@ -356,6 +358,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             stdout,
         )),
         plugins: std::sync::Arc::new(plugin_set),
+        drafts,
         ..Runtime::default()
     });
     if !conflicts.is_empty() {

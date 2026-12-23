@@ -8,8 +8,10 @@
 //! * invalid YAML (or a server validation error): the editor reopens with the
 //!   error prepended as `# ` comment lines; saving without changes aborts;
 //! * field conflicts: a picker offers *force* / *re-edit* / *cancel*;
-//! * the object changed meanwhile ([`OpError::Stale`]): offer to re-edit the
-//!   fresh object.
+//! * the object changed meanwhile ([`OpError::Stale`]): offer to carry the
+//!   changes over to the fresh object;
+//! * anything typed that is not applied is kept as a draft ([`crate::drafts`])
+//!   and offered at the next edit of the object.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -17,12 +19,13 @@ use std::path::Path;
 use k9rs_core::Gvr;
 use k9rs_kube::ops::{ApplyOpts, FieldConflict, OpError, edit_apply, edit_prepare};
 use k9rs_plugin::split_words;
-use k9rs_tui::{DialogValue, PickerDialog};
+use k9rs_tui::{ConfirmDialog, DialogValue, PickerDialog};
 use kube::Client;
 use serde_json::Value;
 
 use crate::actions::{Io, Runtime, suspended};
 use crate::cluster;
+use crate::drafts::{self, Draft, Slot};
 
 /// The editor command line: `$KUBE_EDITOR`, then `$EDITOR`, then `vi`.
 /// `get` reads an environment variable (injected so tests need no globals).
@@ -72,10 +75,16 @@ pub fn with_banner(error: &str, text: &str) -> String {
     out
 }
 
-/// Run the editor on `text` and return the edited text.
-///
-/// `Ok(None)` means the editor failed (non-zero exit): the edit is discarded.
-pub(crate) async fn run_editor(rt: &Runtime, text: &str) -> Result<Option<String>, String> {
+/// What the editor left behind.
+pub(crate) struct Edited {
+    /// The file's content.
+    pub text: String,
+    /// The editor exited successfully.
+    pub ok: bool,
+}
+
+/// Run the editor on `text`.
+pub(crate) async fn run_editor(rt: &Runtime, text: &str) -> Result<Edited, String> {
     let mut file = tempfile::Builder::new()
         .prefix("k9rs-edit-")
         .suffix(".yaml")
@@ -94,12 +103,23 @@ pub(crate) async fn run_editor(rt: &Runtime, text: &str) -> Result<Option<String
     .await
     .ok_or("the terminal could not be suspended")?
     .map_err(|e| format!("cannot start the editor: {e}"))?;
-    if !status.success() {
-        return Ok(None);
-    }
     std::fs::read_to_string(file.path())
-        .map(Some)
+        .map(|text| Edited {
+            text,
+            ok: status.success(),
+        })
         .map_err(|e| format!("cannot read the edited file: {e}"))
+}
+
+/// Ask before sending a draft that was reopened and not changed: quitting the
+/// editor without saving must not apply it.
+pub(crate) async fn confirm_draft(io: &Io, verb: &str) -> bool {
+    io.ask(ConfirmDialog::new(
+        "Unchanged draft",
+        vec![format!("{verb} the draft as it is?")],
+    ))
+    .await
+    .is_some()
 }
 
 fn conflict_lines(c: &[FieldConflict]) -> Vec<String> {
@@ -115,6 +135,7 @@ fn conflict_lines(c: &[FieldConflict]) -> Vec<String> {
 }
 
 /// The whole edit flow for `obj` (see the module docs). Reports through `io`.
+/// Whatever the user typed and did not reach the cluster is kept in `slot`.
 pub async fn edit_object(
     client: &Client,
     rt: &Runtime,
@@ -122,105 +143,189 @@ pub async fn edit_object(
     gvr: &Gvr,
     ns: Option<&str>,
     obj: Value,
+    slot: &Slot,
 ) {
-    let mut original = edit_prepare(&obj);
-    let mut working = original.clone();
-    let mut last_rejected: Option<String> = None;
-    loop {
-        let edited = match run_editor(rt, &working).await {
-            Ok(Some(t)) => t,
-            Ok(None) => return io.error("the editor exited with an error; edit discarded"),
-            Err(e) => return io.error(e),
+    let name = obj
+        .pointer("/metadata/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let what = match ns {
+        Some(ns) => format!("{} {ns}/{name}", gvr.resource),
+        None => format!("{} {name}", gvr.resource),
+    };
+    let Some(draft) = slot.offer(io, &what).await else {
+        return io.status("edit cancelled; the draft is kept");
+    };
+    let mut session = Session {
+        original: edit_prepare(&obj),
+        working: String::new(),
+        reopened: false,
+        draft: None,
+    };
+    session.working.clone_from(&session.original);
+    if let Some(draft) = draft {
+        session.reopen(draft);
+    }
+    match session.run(client, rt, io, gvr, ns, &name).await {
+        End::Done(text) => {
+            slot.remove();
+            io.status(text);
+        }
+        End::Status(text) => io.status(slot.keep(text, session.draft.as_ref())),
+        End::Error(text) => io.error(slot.keep(text, session.draft.as_ref())),
+    }
+}
+
+/// How an edit ended.
+enum End {
+    /// Applied, or there is nothing to keep.
+    Done(String),
+    Status(String),
+    Error(String),
+}
+
+struct Session {
+    /// What changes are measured against.
+    original: String,
+    /// What the editor opens with.
+    working: String,
+    /// `working` is a draft the user has not seen again yet.
+    reopened: bool,
+    /// The user's latest text, if it differs from where they started.
+    draft: Option<Draft>,
+}
+
+impl Session {
+    /// Carry a draft's changes over to the object as it is now.
+    fn reopen(&mut self, draft: Draft) {
+        self.reopened = true;
+        self.draft = Some(draft.clone());
+        let base = draft.base.unwrap_or_else(|| self.original.clone());
+        let parse = |t: &str| serde_saphyr::from_str::<Value>(t).ok();
+        let rebased = match (parse(&base), parse(&draft.text), parse(&self.original)) {
+            // Nothing changed meanwhile: keep the text, comments and all.
+            (Some(b), _, Some(now)) if b == now => Some(draft.text.clone()),
+            (Some(b), Some(mine), Some(now)) => {
+                serde_saphyr::to_string(&drafts::rebase(&b, &mine, &now)).ok()
+            }
+            _ => None,
         };
-        let cleaned = strip_banner(&edited);
-        if cleaned.trim().is_empty() {
-            return io.status("edit cancelled: the file is empty");
+        if let Some(text) = rebased {
+            self.working = text;
+        } else {
+            // Not YAML: the server will say if the object moved on.
+            self.original = base;
+            self.working = draft.text;
         }
-        if cleaned.trim() == original.trim() {
-            return io.status("no changes");
-        }
-        if last_rejected.as_deref() == Some(cleaned.trim()) {
-            return io.status("edit cancelled: no changes since the last error");
-        }
-        match edit_apply(client, gvr, ns, &original, &cleaned, &ApplyOpts::default()).await {
-            Ok(out) => {
-                let text = if out.message.starts_with("No changes") {
-                    "no changes".to_owned()
-                } else {
-                    out.message
+    }
+
+    async fn run(
+        &mut self,
+        client: &Client,
+        rt: &Runtime,
+        io: &Io,
+        gvr: &Gvr,
+        ns: Option<&str>,
+        name: &str,
+    ) -> End {
+        let mut last_rejected: Option<String> = None;
+        loop {
+            let edited = match run_editor(rt, &self.working).await {
+                Ok(e) => e,
+                Err(e) => return End::Error(e),
+            };
+            let cleaned = strip_banner(&edited.text);
+            let unchanged_draft = self.reopened && cleaned.trim() == self.working.trim();
+            if !cleaned.trim().is_empty() && cleaned.trim() != self.original.trim() {
+                self.draft = Some(Draft {
+                    text: cleaned.clone(),
+                    base: Some(self.original.clone()),
+                });
+            }
+            if !edited.ok {
+                return End::Error("the editor exited with an error; nothing applied".into());
+            }
+            if cleaned.trim().is_empty() {
+                return End::Status("edit cancelled: the file is empty".into());
+            }
+            if cleaned.trim() == self.original.trim() {
+                return End::Done("no changes".into());
+            }
+            if last_rejected.as_deref() == Some(cleaned.trim()) {
+                return End::Status("edit cancelled: no changes since the last error".into());
+            }
+            if unchanged_draft && !confirm_draft(io, "Apply").await {
+                return End::Status("edit cancelled".into());
+            }
+            self.reopened = false;
+            let apply = |force_conflicts| {
+                let opts = ApplyOpts {
+                    force_conflicts,
+                    ..ApplyOpts::default()
                 };
-                return io.status(text);
-            }
-            Err(OpError::Invalid(msg)) => {
-                last_rejected = Some(cleaned.trim().to_owned());
-                working = with_banner(&msg, &cleaned);
-            }
-            Err(OpError::FieldConflicts(conflicts)) => {
-                let picker = PickerDialog::new(
-                    "Field conflicts",
-                    vec![
-                        "Force: take over these fields".into(),
-                        "Re-edit".into(),
-                        "Cancel".into(),
-                    ],
-                )
-                .with_lines(conflict_lines(&conflicts))
-                .with_selected(1);
-                match io.ask(picker).await {
-                    Some(DialogValue::Picked(0)) => {
+                let (original, cleaned) = (&self.original, &cleaned);
+                async move { edit_apply(client, gvr, ns, original, cleaned, &opts).await }
+            };
+            match apply(false).await {
+                Ok(out) if out.message.starts_with("No changes") => {
+                    return End::Done("no changes".into());
+                }
+                Ok(out) => return End::Done(out.message),
+                Err(OpError::Invalid(msg)) => {
+                    last_rejected = Some(cleaned.trim().to_owned());
+                    self.working = with_banner(&msg, &cleaned);
+                }
+                Err(OpError::FieldConflicts(conflicts)) => {
+                    let picker = PickerDialog::new(
+                        "Field conflicts",
+                        vec![
+                            "Force: take over these fields".into(),
+                            "Re-edit".into(),
+                            "Cancel".into(),
+                        ],
+                    )
+                    .with_lines(conflict_lines(&conflicts))
+                    .with_selected(1);
+                    match io.ask(picker).await {
                         // Apply again without reopening the editor.
-                        match edit_apply(
-                            client,
-                            gvr,
-                            ns,
-                            &original,
-                            &cleaned,
-                            &ApplyOpts {
-                                force_conflicts: true,
-                                ..ApplyOpts::default()
-                            },
-                        )
-                        .await
-                        {
-                            Ok(out) => return io.status(out.message),
-                            Err(e) => return io.error(e.to_string()),
-                        }
+                        Some(DialogValue::Picked(0)) => match apply(true).await {
+                            Ok(out) => return End::Done(out.message),
+                            Err(e) => return End::Error(e.to_string()),
+                        },
+                        Some(DialogValue::Picked(1)) => self.working = cleaned,
+                        _ => return End::Status("edit cancelled".into()),
                     }
-                    Some(DialogValue::Picked(1)) => working = cleaned,
-                    _ => return io.status("edit cancelled"),
                 }
-            }
-            Err(OpError::Stale(msg)) => {
-                let picker = PickerDialog::new(
-                    "Object changed",
-                    vec![
-                        "Re-edit the current object (my edits are dropped)".into(),
-                        "Cancel".into(),
-                    ],
-                )
-                .with_lines(vec![
-                    "The object was modified while you edited it.".into(),
-                    crate::actions::one_line(&msg),
-                ]);
-                match io.ask(picker).await {
-                    Some(DialogValue::Picked(0)) => {
-                        let name = obj
-                            .pointer("/metadata/name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default();
-                        match cluster::fetch_object(client, gvr, ns, name).await {
-                            Ok(fresh) => {
-                                original = edit_prepare(&fresh);
-                                working = original.clone();
-                                last_rejected = None;
+                Err(OpError::Stale(msg)) => {
+                    let picker = PickerDialog::new(
+                        "Object changed",
+                        vec![
+                            "Re-edit the current object with my changes".into(),
+                            "Cancel".into(),
+                        ],
+                    )
+                    .with_lines(vec![
+                        "The object was modified while you edited it.".into(),
+                        crate::actions::one_line(&msg),
+                    ]);
+                    if io.ask(picker).await != Some(DialogValue::Picked(0)) {
+                        return End::Status("edit cancelled".into());
+                    }
+                    match cluster::fetch_object(client, gvr, ns, name).await {
+                        Ok(fresh) => {
+                            self.original = edit_prepare(&fresh);
+                            self.working.clone_from(&self.original);
+                            if let Some(draft) = self.draft.clone() {
+                                self.reopen(draft);
                             }
-                            Err(e) => return io.error(e),
+                            last_rejected = None;
                         }
+                        Err(e) => return End::Error(e),
                     }
-                    _ => return io.status("edit cancelled"),
                 }
+                Err(e) => return End::Error(e.to_string()),
             }
-            Err(e) => return io.error(e.to_string()),
         }
     }
 }

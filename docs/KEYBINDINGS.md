@@ -50,7 +50,7 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `d` | describe | any |
 | `x` | decode | secrets |
 | `l` / `p` | logs / previous logs | pods, containers, workloads |
-| `e` | edit ✎ | editable kinds |
+| `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
 | `ctrl-d` | delete ✎ | deletable kinds |
 | `ctrl-k` | kill ✎ | pods |
 | `s` | shell ✎ | pods, containers |
@@ -61,6 +61,9 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
 | `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
 | `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
+
+Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n` and plugins.
+A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm; `esc` in the progress dialog cancels and reports what was evicted) | nodes |

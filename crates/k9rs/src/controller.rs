@@ -812,10 +812,7 @@ impl AppController {
             Namespaces::One(Scope::Namespace(n)) => n,
             _ => live.session.default_namespace().to_owned(),
         };
-        let current = self
-            .view_ctx()
-            .filter(|c| c.plain && c.descriptor.is_some())
-            .map(|c| c.gvr);
+        let current = self.view_ctx().filter(|c| c.plain).map(|c| c.gvr);
         let env = crate::create::CmdEnv {
             client: live.session.client().clone(),
             discovery: live.discovery.clone(),
@@ -823,6 +820,7 @@ impl AppController {
             read_only: self.state.read_only,
             namespace,
             current,
+            context: live.context.clone(),
         };
         let (io, rt) = self.svc.flow();
         crate::create::command(env, rt, io, verb, args);
@@ -1082,6 +1080,7 @@ impl AppController {
             scope_ns: top.scope_ns.clone(),
             store: top.store.clone(),
             client: live.session.client().clone(),
+            discovery: live.discovery.clone(),
             access: live.access.clone(),
             read_only: self.state.read_only,
             singular: info.map(|i| i.singular.clone()).unwrap_or_default(),

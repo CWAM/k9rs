@@ -27,11 +27,12 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
 use k9rs_core::{Action, Gvr, Key, ObjectKey};
-use k9rs_kube::AccessCache;
 use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResult, Propagation};
+use k9rs_kube::{AccessCache, Discovery};
 use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
 use k9rs_resources::Descriptor;
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
+use k9rs_resources::descriptor::Capability;
 use k9rs_tui::keymap::{Preset, ids, normalize};
 use k9rs_tui::{
     ConfirmDialog, Dialog, DialogValue, FieldKind, FieldSpec, InputDialog, KeyHint, KeySpec,
@@ -43,6 +44,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
+use crate::cluster;
+use crate::drafts::Drafts;
 use crate::live::Store;
 use crate::msg::UiCmd;
 use crate::plugin_exec::{self, Runner, SystemRunner};
@@ -149,6 +152,8 @@ pub struct Runtime {
     pub editor: String,
     /// Loaded plugins.
     pub plugins: Arc<PluginSet>,
+    /// Where edits that did not reach the cluster are kept.
+    pub drafts: Drafts,
     /// Plugins that already got their one-time warning.
     pub warned: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -160,6 +165,7 @@ impl Default for Runtime {
             runner: Arc::new(SystemRunner),
             editor: crate::editor::resolve_editor(|k| std::env::var(k).ok()),
             plugins: Arc::new(PluginSet::default()),
+            drafts: Drafts::default(),
             warned: Arc::default(),
         }
     }
@@ -405,6 +411,8 @@ pub struct ViewCtx {
     pub store: Arc<Mutex<Store>>,
     /// API client.
     pub client: Client,
+    /// The kinds the cluster serves.
+    pub discovery: Arc<Discovery>,
     /// RBAC cache.
     pub access: Arc<AccessCache>,
     /// `--readonly`.
@@ -425,6 +433,22 @@ pub struct ViewCtx {
 }
 
 impl ViewCtx {
+    /// What actions are offered by: the kind's descriptor, or for a resource
+    /// table without one (the server renders its columns) the generic actions
+    /// that need none.
+    fn action_descriptor(&self) -> Option<Arc<Descriptor>> {
+        if let Some(d) = &self.descriptor {
+            return Some(d.clone());
+        }
+        if !self.plain {
+            return None;
+        }
+        let namespaced = self.discovery.get(&self.gvr).is_none_or(|i| i.namespaced);
+        let mut generic = Descriptor::new(self.gvr.clone(), namespaced, Vec::new());
+        generic.capabilities = vec![Capability::Yaml, Capability::Edit, Capability::Delete];
+        Some(Arc::new(generic))
+    }
+
     fn object(&self, ns: Option<&str>, name: &str) -> Option<Arc<Value>> {
         let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         st.get(&(ns.map(str::to_owned), name.to_owned())).cloned()
@@ -645,7 +669,7 @@ impl ActionService {
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
     pub fn on_key(&self, ctx: ViewCtx, key: Key, sel: Selection) {
         let (io, rt) = (self.io.for_flow(), self.rt.clone());
-        if sel.key.is_some() && ctx.descriptor.is_some() && could_be_bound(&rt, key) {
+        if sel.key.is_some() && ctx.action_descriptor().is_some() && could_be_bound(&rt, key) {
             // Sent from here, before any waiting, so no later key slips through.
             io.hold_keys();
         }
@@ -657,7 +681,7 @@ impl ActionService {
 
     /// The keys of the `override: true` plugins of `ctx`'s view.
     pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Key> {
-        if ctx.descriptor.is_none() {
+        if ctx.action_descriptor().is_none() {
             return Vec::new();
         }
         let gvr = scope_gvr(ctx);
@@ -687,7 +711,7 @@ impl ActionService {
         let (io, rt) = (self.io.clone(), self.rt.clone());
         tokio::spawn(async move {
             let mut hints = Vec::new();
-            if let Some(desc) = ctx.descriptor.clone() {
+            if let Some(desc) = ctx.action_descriptor() {
                 let acts = ctx.actions(&desc, ctx.scope_ctx_ns(), ctx.read_only).await;
                 hints = hints_for(&ctx, &rt, &acts);
             }
@@ -753,7 +777,7 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, key: Key, sel: &Selectio
     if crate::shell::on_key(ctx, rt, io, key, sel).await {
         return;
     }
-    let Some(desc) = &ctx.descriptor else {
+    let Some(desc) = &ctx.action_descriptor() else {
         return;
     };
     let ns = ctx
@@ -913,24 +937,34 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
                 crate::cp::dialog(&env, io, ns, pod, container).await;
             }
         }
-        "edit" => {
-            let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {
-                return io.error(format!("{} is gone", first.label()));
-            };
-            crate::editor::edit_object(
-                &ctx.client,
-                rt,
-                io,
-                &ctx.gvr,
-                first.ns.as_deref(),
-                (*obj).clone(),
-            )
-            .await;
-        }
+        "edit" => edit(ctx, rt, io, first).await,
         // Opened by the root as `CtlMsg::Select`; nothing to run here.
         "yaml" | "describe" | "decode" | "logs" | "logs_previous" => {}
         _ => io.status(format!("{} is not implemented yet", def.label)),
     }
+}
+
+async fn edit(ctx: &ViewCtx, rt: &Runtime, io: &Io, t: &Target) {
+    let ns = t.ns.as_deref();
+    // A table without a descriptor holds only what its rows show.
+    let obj = if ctx.descriptor.is_none() {
+        match cluster::fetch_object(&ctx.client, &ctx.gvr, ns, &t.name).await {
+            Ok(o) => o,
+            Err(e) => return io.error(e),
+        }
+    } else if let Some(o) = ctx.object(ns, &t.name) {
+        (*o).clone()
+    } else {
+        return io.error(format!("{} is gone", t.label()));
+    };
+    let slot = rt.drafts.slot(&[
+        ctx.cluster.context.as_deref().unwrap_or_default(),
+        "edit",
+        &ctx.gvr.to_string(),
+        ns.unwrap_or_default(),
+        &t.name,
+    ]);
+    crate::editor::edit_object(&ctx.client, rt, io, &ctx.gvr, ns, obj, &slot).await;
 }
 
 /// Resources whose deletion needs the name typed back.

@@ -12,7 +12,8 @@ use kube::Client;
 
 use crate::actions::{Io, Runtime, ViewCtx};
 use crate::cp;
-use crate::editor::{run_editor, strip_banner, with_banner};
+use crate::drafts::Draft;
+use crate::editor::{confirm_draft, run_editor, strip_banner, with_banner};
 
 /// What the controller knows when a workflow command is typed.
 pub struct CmdEnv {
@@ -28,6 +29,8 @@ pub struct CmdEnv {
     pub namespace: String,
     /// The kind of the table on screen, if it is a resource table.
     pub current: Option<Gvr>,
+    /// The kubeconfig context (drafts are kept per context).
+    pub context: String,
 }
 
 /// Run `:create`, `:apply` or `:cp` in the background.
@@ -117,13 +120,9 @@ pub async fn from_table(ctx: &ViewCtx, rt: &Runtime, io: &Io) {
     if ctx.read_only {
         return io.error("read-only mode: create is disabled");
     }
-    let discovery = match Discovery::fetch(&ctx.client).await {
-        Ok(d) => Arc::new(d),
-        Err(e) => return io.error(format!("discovery: {e}")),
-    };
     let env = CmdEnv {
         client: ctx.client.clone(),
-        discovery,
+        discovery: ctx.discovery.clone(),
         access: ctx.access.clone(),
         read_only: ctx.read_only,
         namespace: ctx
@@ -131,11 +130,13 @@ pub async fn from_table(ctx: &ViewCtx, rt: &Runtime, io: &Io) {
             .clone()
             .unwrap_or_else(|| ctx.client.default_namespace().to_owned()),
         current: Some(ctx.gvr.clone()),
+        context: ctx.cluster.context.clone().unwrap_or_default(),
     };
     create(&env, rt, io, &ctx.gvr).await;
 }
 
 /// Edit a template of `gvr` and apply it, reopening the editor on rejection.
+/// Text that did not create anything is kept as a draft.
 async fn create(env: &CmdEnv, rt: &Runtime, io: &Io, gvr: &Gvr) {
     let Some(info) = env.discovery.get(gvr) else {
         return io.error(format!("the cluster does not serve {}", gvr.resource));
@@ -147,37 +148,77 @@ async fn create(env: &CmdEnv, rt: &Runtime, io: &Io, gvr: &Gvr) {
     let api_version = gvr.api_version();
     let original = template(&api_version, &info.kind, &env.namespace)
         .unwrap_or_else(|| skeleton(&api_version, &info.kind, ns));
-    let mut working = format!(
-        "# Save to create the {}; quit unchanged to cancel.\n{original}",
-        info.kind
-    );
+    let slot = rt.drafts.slot(&[
+        &env.context,
+        "create",
+        &gvr.to_string(),
+        ns.unwrap_or_default(),
+    ]);
+    let Some(draft) = slot.offer(io, &format!("a new {}", info.kind)).await else {
+        return io.status("create cancelled; the draft is kept");
+    };
+    let mut reopened = draft.is_some();
+    let mut kept = draft;
+    let mut working = match &kept {
+        Some(d) => d.text.clone(),
+        None => format!(
+            "# Save to create the {}; quit unchanged to cancel.\n{original}",
+            info.kind
+        ),
+    };
     let mut last: Option<String> = None;
-    loop {
+    let (failed, message) = loop {
         if io.stale() {
-            return;
+            break (false, "create cancelled".to_owned());
         }
         // The editor takes the keyboard.
         io.idle();
         let edited = match run_editor(rt, &working).await {
-            Ok(Some(t)) => strip_banner(&t),
-            Ok(None) => return io.error("the editor exited with an error; nothing created"),
-            Err(e) => return io.error(e),
+            Ok(e) => e,
+            Err(e) => break (true, e),
         };
-        let text = edited.trim();
-        if text.is_empty() || text == original.trim() || last.as_deref() == Some(text) {
-            return io.status("create cancelled");
+        let stripped = strip_banner(&edited.text);
+        let text = stripped.trim();
+        let unchanged_draft = reopened && text == strip_banner(&working).trim();
+        if !text.is_empty() && text != original.trim() {
+            kept = Some(Draft {
+                text: stripped.clone(),
+                base: None,
+            });
         }
+        if !edited.ok {
+            break (
+                true,
+                "the editor exited with an error; nothing created".into(),
+            );
+        }
+        if text.is_empty() || text == original.trim() || last.as_deref() == Some(text) {
+            break (false, "create cancelled".into());
+        }
+        if unchanged_draft && !confirm_draft(io, "Create").await {
+            break (false, "create cancelled".into());
+        }
+        reopened = false;
         if io.stale() {
-            return;
+            break (false, "create cancelled".into());
         }
         let resolve = resolver(&env.discovery);
-        match apply_manifest(&env.client, &edited, &env.namespace, resolve).await {
-            Ok(done) => return io.status(done.join("; ")),
+        match apply_manifest(&env.client, &stripped, &env.namespace, resolve).await {
+            Ok(done) => {
+                slot.remove();
+                return io.status(done.join("; "));
+            }
             Err(e @ (OpError::Invalid(_) | OpError::NotFound(_) | OpError::FieldConflicts(_))) => {
                 last = Some(text.to_owned());
-                working = with_banner(&e.to_string(), &edited);
+                working = with_banner(&e.to_string(), &stripped);
             }
-            Err(e) => return io.error(e.to_string()),
+            Err(e) => break (true, e.to_string()),
         }
+    };
+    let message = slot.keep(message, kept.as_ref());
+    if failed {
+        io.error(message);
+    } else {
+        io.status(message);
     }
 }

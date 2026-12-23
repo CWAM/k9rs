@@ -28,6 +28,7 @@ pub mod create;
 pub mod debug;
 pub mod degraded;
 pub mod diff_view;
+pub mod drafts;
 pub mod drill;
 pub mod editor;
 pub mod events_tab;

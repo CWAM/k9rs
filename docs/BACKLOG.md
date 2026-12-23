@@ -52,8 +52,6 @@ may have been fixed in passing; check before working on it.
 - **Pulses:** the pods tile should open a phase-filtered list.
 - **Debug containers:** `k9rs.debug.image` is read straight from `config.yaml` (the loader warns about an unknown field until `K9rsSection` has it); no node debug.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
-- **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
-- **Editor:** keep the draft on a cancelled or rejected edit.
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
   - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
