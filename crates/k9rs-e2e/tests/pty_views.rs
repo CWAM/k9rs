@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use k9rs_e2e::pty::Session;
 use k9rs_fakeapi::Options;
-use serde_json::json;
 
 /// Write `text` to `<config dir>/<path>`.
 fn config(home: &Path, path: &str, text: &str) {
@@ -119,29 +118,36 @@ fn logs_of_a_multi_container_pod_offer_a_picker() {
 }
 
 #[test]
-fn m_in_describe_keeps_the_events() {
+fn d_on_a_pod_describes_it_and_m_keeps_the_events() {
     let Some(mut s) = Session::start_ready() else {
         return;
     };
-    let pods = s.api.store().find("", "v1", "pods").expect("pods resource");
-    s.api
-        .store()
-        .update(&pods, Some("default"), "crashloop", |p| {
-            p["metadata"]["managedFields"] = json!([{"manager": "zz-manager"}]);
-            Ok(())
-        })
-        .expect("update");
     select_crashloop(&mut s);
     s.term.send("d");
-    s.term.expect("apiVersion:");
+    let screen = s.term.expect("Containers:");
+    assert!(screen.contains("Service Account:"), "{screen}");
     s.term.send("G");
+    s.term.expect("Events:");
     s.term.expect("Back-off restarting");
+    // Toggling managed fields re-renders the view; nothing is lost.
     s.term.send("m");
-    // Managed fields are now shown (top), and the events are still there (bottom).
-    s.term.send("g");
-    s.term.expect("zz-manager");
-    s.term.send("G");
     s.term.expect("Back-off restarting");
+    s.term.send("g");
+    s.term.expect("Containers:");
+}
+
+#[test]
+fn d_on_a_custom_resource_uses_the_generic_describer() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":widgets\r");
+    s.term.expect("sprocket");
+    s.term.send("d");
+    let screen = s.term.expect("Spec:");
+    for want in ["API Version:", "Color:  blue", "Events:"] {
+        assert!(screen.contains(want), "missing {want:?} in:\n{screen}");
+    }
 }
 
 #[test]
@@ -165,7 +171,7 @@ fn override_plugins_take_built_in_keys_and_others_are_reported() {
     s.term.expect_gone("override-ran");
     // Without `override` the built-in wins.
     s.term.send("d");
-    s.term.expect("apiVersion:");
+    s.term.expect("Containers:");
 }
 
 #[test]

@@ -256,7 +256,10 @@ impl Root {
     fn detail_view(&self, title: &str, text: &str) -> DetailView {
         let mut v =
             DetailView::new(title, text, self.detail_map.clone()).with_theme(self.theme.clone());
-        if let Some(h) = SyntaxHighlighter::new(Language::detect(text), &self.theme) {
+        // Descriptions are plain text: a YAML highlighter would misread them.
+        if !title.starts_with("describe ")
+            && let Some(h) = SyntaxHighlighter::new(Language::detect(text), &self.theme)
+        {
             v = v.with_highlighter(Box::new(h));
         }
         v

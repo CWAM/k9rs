@@ -1,5 +1,5 @@
 //! Thin adapters over [`k9rs_kube::fetch`] for the controller: Table fetch,
-//! single object GET, event lists. All errors are strings fit for the status line.
+//! single object GET. All errors are strings fit for the status line.
 
 use k9rs_core::{Gvr, Scope};
 use k9rs_kube::fetch;
@@ -54,19 +54,6 @@ pub async fn fetch_object(
     name: &str,
 ) -> Result<Value, String> {
     fetch::get_object(client, gvr, namespace, name)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Events whose `involvedObject` is `name` (of `kind`, when known), oldest first.
-pub async fn fetch_events(
-    client: &Client,
-    kind: Option<&str>,
-    namespace: Option<&str>,
-    name: &str,
-) -> Result<Vec<Value>, String> {
-    let kind = kind.filter(|k| !k.is_empty());
-    fetch::list_events(client, namespace, kind, Some(name))
         .await
         .map_err(|e| e.to_string())
 }
