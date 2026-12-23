@@ -23,6 +23,9 @@ struct Args {
     /// Periodically create, update and delete pods in `default`.
     #[arg(long)]
     churn: bool,
+    /// Recreate deleted pods of a `ReplicaSet`.
+    #[arg(long)]
+    controllers: bool,
     /// Churn interval in milliseconds.
     #[arg(long, default_value_t = 1500)]
     churn_interval_ms: u64,
@@ -49,6 +52,7 @@ async fn main() -> std::io::Result<()> {
         churn: args
             .churn
             .then(|| Duration::from_millis(args.churn_interval_ms)),
+        controllers: args.controllers,
         deny: args.deny,
         extra_fixtures: extra,
         ..Options::default()

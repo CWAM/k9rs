@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::registry::Res;
 use crate::select::{FieldSelector, Selector};
-use crate::store::{ApiError, Key, Store, WatchStart};
+use crate::store::{ApiError, EvKind, Event, Key, Store, WatchStart};
 use crate::{patch, stream, synth, table};
 
 /// Request URIs of the streams that were opened.
@@ -265,6 +265,34 @@ pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
         body,
     };
     ctx.dispatch(&parts.method, parts.uri.path())
+}
+
+/// One event of a watch response.
+fn line(kind: &str, object: &Value, partial: bool) -> Bytes {
+    let object = if partial {
+        table::partial(object)
+    } else {
+        object.clone()
+    };
+    let mut s = json!({"type": kind, "object": object}).to_string();
+    s.push('\n');
+    Bytes::from(s)
+}
+
+/// What a change looks like to a watch with selectors: an object that stops
+/// matching is deleted from its point of view, one that starts matching is added.
+fn change_line(e: &Event, selected: &impl Fn(&Value) -> bool, partial: bool) -> Option<Bytes> {
+    let now = selected(&e.obj);
+    let before = e.old.as_ref().filter(|o| selected(o));
+    match (e.kind, before) {
+        (EvKind::Modified, Some(old)) if !now => {
+            let mut gone = old.clone();
+            gone["metadata"]["resourceVersion"] = json!(e.rv.to_string());
+            Some(line(EvKind::Deleted.as_str(), &gone, partial))
+        }
+        (EvKind::Modified, None) if now => Some(line(EvKind::Added.as_str(), &e.obj, partial)),
+        _ => now.then(|| line(e.kind.as_str(), &e.obj, partial)),
+    }
 }
 
 fn rules(deny: &DenyRules) -> std::sync::RwLockReadGuard<'_, Vec<String>> {
@@ -676,22 +704,21 @@ impl Ctx<'_> {
         )
     }
 
-    /// The requested page of a stored resource, when the list can be paginated:
-    /// a `limit` is given and there are no selectors (which would filter after
-    /// paging). Returns the items and the `continue` token.
+    /// The requested page of a stored resource, when a `limit` is given.
+    /// Selectors apply before the limit. Returns the items and the `continue`
+    /// token.
     fn page(&self, res: &Res, ns: Option<&str>) -> Option<(u64, Vec<Value>, Option<String>)> {
         let limit: usize = self.q.get("limit")?.parse().ok().filter(|n| *n > 0)?;
-        if !res.stored
-            || self.q.contains_key("labelSelector")
-            || self.q.contains_key("fieldSelector")
-        {
+        if !res.stored {
             return None;
         }
         let after = self.q.get("continue").and_then(|t| t.split_once('/'));
-        let (rv, items, next) = self
-            .sh
-            .store
-            .list_page(&res.group, &res.plural, ns, after, limit);
+        let (ls, fs) = self.selectors();
+        let keep = |o: &Value| ls.matches(o) && fs.matches(o);
+        let (rv, items, next) =
+            self.sh
+                .store
+                .list_page(&res.group, &res.plural, ns, after, limit, keep);
         Some((rv, items, next.map(|(ns, name)| format!("{ns}/{name}"))))
     }
 
@@ -1078,23 +1105,10 @@ impl Ctx<'_> {
         let api_version = res.api_version();
         let kind = res.kind.clone();
 
-        let wanted = move |k: &Key, o: &Value| {
-            k.group == group
-                && k.plural == plural
-                && ns.as_ref().is_none_or(|n| &k.ns == n)
-                && ls.matches(o)
-                && fs.matches(o)
+        let in_scope = move |k: &Key| {
+            k.group == group && k.plural == plural && ns.as_ref().is_none_or(|n| &k.ns == n)
         };
-        let line = move |t: &str, o: &Value| -> Result<Bytes, Infallible> {
-            let o = if partial {
-                table::partial(o)
-            } else {
-                o.clone()
-            };
-            let mut s = json!({"type": t, "object": o}).to_string();
-            s.push('\n');
-            Ok(Bytes::from(s))
-        };
+        let selected = move |o: &Value| ls.matches(o) && fs.matches(o);
         let bookmark = move |rv: u64, end: bool| -> Result<Bytes, Infallible> {
             let mut meta = json!({"resourceVersion": rv.to_string()});
             if end {
@@ -1118,8 +1132,8 @@ impl Ctx<'_> {
                 WatchStart::Snapshot { rv, items, rx } => {
                     last_rv = rv;
                     for (k, o) in &items {
-                        if wanted(k, o) {
-                            yield line("ADDED", o);
+                        if in_scope(k) && selected(o) {
+                            yield Ok(line("ADDED", o, partial));
                         }
                     }
                     if initial {
@@ -1131,8 +1145,10 @@ impl Ctx<'_> {
                     last_rv = since.unwrap_or(0);
                     for e in &events {
                         last_rv = e.rv;
-                        if wanted(&e.key, &e.obj) {
-                            yield line(e.kind.as_str(), &e.obj);
+                        if in_scope(&e.key)
+                            && let Some(line) = change_line(e, &selected, partial)
+                        {
+                            yield Ok(line);
                         }
                     }
                     rx
@@ -1147,8 +1163,10 @@ impl Ctx<'_> {
                     ev = rx.recv() => match ev {
                         Ok(e) => {
                             last_rv = e.rv;
-                            if wanted(&e.key, &e.obj) {
-                                yield line(e.kind.as_str(), &e.obj);
+                            if in_scope(&e.key)
+                                && let Some(line) = change_line(&e, &selected, partial)
+                            {
+                                yield Ok(line);
                             }
                         }
                         // Lagged or closed: end the stream, the client re-lists.

@@ -16,12 +16,12 @@
 //! ```
 //!
 //! Known simplifications: plain HTTP only (kube-rs accepts `http://` servers), no
-//! controllers (deleting a pod does not respawn it), strategic-merge patches are applied as
-//! JSON merge patches, label-selector transitions are not synthesised as ADDED/DELETED
-//! watch events. `limit`/`continue` paging works for lists without selectors (not
-//! as a consistent snapshot: changes between pages are visible).
+//! controllers beyond [`Options::controllers`] (a deleted pod of a `ReplicaSet` comes
+//! back), strategic-merge patches are applied as JSON merge patches, and `limit`/`continue`
+//! paging is not a consistent snapshot (changes between pages are visible).
 
 mod churn;
+mod controllers;
 mod files;
 mod http;
 mod patch;
@@ -80,6 +80,8 @@ pub struct Options {
     pub pods: usize,
     /// If set, create/update/delete pods in `default` every interval.
     pub churn: Option<Duration>,
+    /// Recreate deleted pods of a `ReplicaSet`, as its controller would.
+    pub controllers: bool,
     /// Verbs to refuse with 403 and to report as not allowed (`*` = all).
     pub deny: Vec<String>,
     /// Delay between lines of a followed pod log.
@@ -94,6 +96,7 @@ impl Default for Options {
             extra_fixtures: vec![],
             pods: 0,
             churn: None,
+            controllers: false,
             deny: vec![],
             log_interval: Duration::from_millis(500),
         }
@@ -138,6 +141,9 @@ impl FakeApi {
         let mut tasks = vec![tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         })];
+        if opts.controllers {
+            tasks.push(tokio::spawn(controllers::run(store.clone())));
+        }
         if let Some(every) = opts.churn {
             tasks.push(tokio::spawn(churn::run(store.clone(), every)));
         }
