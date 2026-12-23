@@ -129,3 +129,44 @@ fn the_k9s_keys() {
     let csv = std::fs::read_to_string(&file).expect("csv");
     assert!(csv.starts_with("NAME,") && csv.contains("\nweb,"), "{csv}");
 }
+
+#[test]
+fn aliases_with_arguments_and_arguments_in_any_order() {
+    let aliases = "aliases:\n  cl: pods -l app=crashloop\n  cl2: cl default\n";
+    let Some(mut s) = start(&[("aliases.yaml", aliases)], &[]) else {
+        return;
+    };
+    // An alias of an alias with arguments.
+    s.term.send(":cl2\r");
+    s.term.expect_gone("db-0");
+    s.term.expect("crashloop");
+    s.term.send(":pods\r");
+    s.term.expect("db-0");
+    // The filter does not swallow the selector typed after it.
+    s.term.send(":pods /o -l app=crashloop\r");
+    s.term.expect("pods(default) /o");
+    s.term.expect_gone("db-0");
+}
+
+#[test]
+fn the_palette_and_tab_completion_offer_every_command() {
+    let Some(mut s) = start(&[], &[]) else {
+        return;
+    };
+    s.term.send("\x10");
+    s.term.expect("Command palette");
+    s.term.send("pulses");
+    s.term.expect("live cluster health tiles");
+    s.term.send("\x1b");
+    s.term.expect_gone("live cluster health tiles");
+    // A command that needs arguments is typed into the prompt.
+    s.term.send("\x10");
+    s.term.expect("Command palette");
+    s.term.send("apply");
+    s.term.expect("server-side apply a manifest");
+    s.term.send("\r");
+    s.term.expect(":apply");
+    s.term.send("\x1b");
+    s.term.send(":appl\t");
+    s.term.expect(":apply");
+}

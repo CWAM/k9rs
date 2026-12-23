@@ -755,11 +755,10 @@ impl AppController {
             })
             .chain(self.cfg.aliases.keys().cloned())
             .chain(
-                [
-                    "ctx", "ns", "q", "help", "aliases", "crd", "helm", "xray", "diff", "pf",
-                    "history", "pulses", "capacity", "warnings", "readonly",
-                ]
-                .map(str::to_owned),
+                command::COMMANDS
+                    .iter()
+                    .filter(|c| c.everywhere)
+                    .map(|c| c.name().to_owned()),
             )
             .chain(self.view_names())
             .collect();
@@ -771,7 +770,11 @@ impl AppController {
     // -------------------------------------------------------------- commands
 
     async fn command(&mut self, line: &str) {
-        let Some(cmd) = command::parse(line) else {
+        let expanded = match command::expand_aliases(line, &self.cfg.aliases) {
+            Ok(expanded) => expanded,
+            Err(e) => return self.err(e),
+        };
+        let Some(cmd) = command::parse(&expanded) else {
             return;
         };
         // Views without their own history target are reopened by their command.
@@ -868,12 +871,12 @@ impl AppController {
 
     fn resolve(&self, input: &str) -> Option<Gvr> {
         let live = self.live.as_ref()?;
-        if let Some(target) = self.cfg.aliases.get(input)
-            && let Some(g) = live.discovery.resolve(target)
-        {
-            return Some(g);
-        }
-        live.discovery.resolve(input)
+        let expanded = command::expand_aliases(input, &self.cfg.aliases).ok()?;
+        expanded
+            .split_whitespace()
+            .next()
+            .and_then(|target| live.discovery.resolve(target))
+            .or_else(|| live.discovery.resolve(input))
     }
 
     async fn open_alias(
@@ -1221,12 +1224,7 @@ impl AppController {
         let rows = [
             (
                 ":pods [ns] [-l sel] [@ctx] [/filter]",
-                "open a resource list",
-            ),
-            (":ctx [name]", "list or switch contexts"),
-            (
-                ":ns [name|a,b|all]",
-                "list or switch namespaces (mark several with {table.mark}, then {table.enter})",
+                "open a resource list (any order; aliases may have arguments)",
             ),
             (":pods,svc / :workloads", "several kinds in one table"),
             (
@@ -1244,31 +1242,19 @@ impl AppController {
             ("{table.faults}", "show only unhealthy rows"),
             ("{table.hide_completed}", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
-            (":aliases / :crd / :q", "aliases, CRDs, quit"),
             ("{table.events}", "events of the selected object"),
-            (":readonly [on|off]", "switch read-only mode"),
-            (":warnings", "problems in the config files"),
             ("{shell} / {attach}", "shell (node shell on nodes) / attach"),
             ("{port_forward}", "port-forward"),
-            (":pf", "list port-forwards ({delete} stops one)"),
+            ("{delete} (:pf)", "stop a port-forward"),
+            ("{table.xray}", "relationship tree of the selected object"),
+            (
+                "enter (:helm)",
+                "release history; {helm.values}/{helm.manifest}/{helm.notes}: values, manifest, notes",
+            ),
             ("{debug} (pods)", "add a debug container and attach"),
             ("{transfer} (pods)", "copy files to or from a container"),
-            (
-                ":cp [ns/]pod[:c]:/path local",
-                "copy files (or the reverse)",
-            ),
-            (
-                "{create} / :create [kind]",
-                "create from a template in $EDITOR",
-            ),
-            (":apply <file>", "server-side apply a manifest"),
+            ("{create}", "create from a template in $EDITOR"),
             ("{table.enter}", "drill down"),
-            (
-                ":helm [ns]",
-                "helm releases (enter: history; {helm.values}/{helm.manifest}/{helm.notes})",
-            ),
-            (":xray <kind> [ns] / {table.xray}", "relationship tree"),
-            (":diff kind/name ns|@ctx …", "compare two objects"),
             ("{detail:detail.diff} (YAML)", "diff against last-applied"),
             ("{yaml} / {describe}", "YAML / describe the selected row"),
             (
@@ -1291,8 +1277,6 @@ impl AppController {
                 "{logs:logs.pipe} (logs)",
                 "pipe the shown lines into a command",
             ),
-            (":pulses / :pu [ns]", "live cluster health tiles"),
-            (":capacity / :cap", "requests, limits and usage per node"),
             ("{decode}", "decode a secret (again to toggle back)"),
             (
                 "{table.copy}",
@@ -1308,6 +1292,12 @@ impl AppController {
             // Unbound actions would otherwise share a row name.
             (format!("{k} {v}"), vec![k, v])
         })
+        .chain(command::COMMANDS.iter().filter(|c| c.everywhere).map(|c| {
+            let names = c.names.iter().map(|n| format!(":{n}")).take(2);
+            let usage = format!("{} {}", names.collect::<Vec<_>>().join(" / "), c.args);
+            let usage = usage.trim_end().to_owned();
+            (usage.clone(), vec![usage, c.help.to_owned()])
+        }))
         .chain(self.cfg.hotkeys.iter().map(|h| {
             let what = if h.description.is_empty() {
                 format!(":{}", h.command)

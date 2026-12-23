@@ -13,6 +13,7 @@ use k9rs_tui::{DialogValue, KeyHint};
 use kube::api::{Api, ListParams};
 
 use super::{AppController, PICKER_TOKENS, Special, ViewKind, view_gvr};
+use crate::command;
 use crate::drill::RowFilter;
 use crate::history::{History, Location, Target};
 use crate::live::{Store, TaskGuard};
@@ -490,9 +491,31 @@ impl AppController {
             let run = Run::Command(format!("ns {ns}"));
             p.add(recent, "namespace", ns, "", "", run);
         }
-        for name in ["history", "aliases", "pf", "help", "q"] {
-            let key = format!("<:{name}>");
-            p.add(recent, "command", name, "", key, Run::Command(name.into()));
+        for c in command::COMMANDS.iter().filter(|c| c.everywhere) {
+            let name = c.name();
+            let run = if c.needs_args {
+                Run::Prompt(format!("{name} "))
+            } else {
+                Run::Command(name.into())
+            };
+            p.add(recent, "command", name, c.help, format!("<:{name}>"), run);
+        }
+        for (name, target) in &self.cfg.aliases {
+            let run = Run::Command(name.clone());
+            p.add(recent, "alias", name.clone(), target.clone(), "", run);
+        }
+        // `$NAME` and friends need a selection, which the key itself provides.
+        for h in self.cfg.hotkeys.iter().filter(|h| !h.command.contains('$')) {
+            let run = Run::Command(h.command.clone());
+            let key = format!("<{}>", h.short_cut.to_lowercase());
+            p.add(
+                recent,
+                "hotkey",
+                h.name.clone(),
+                h.description.clone(),
+                key,
+                run,
+            );
         }
         if let Some(h) = self
             .live
@@ -537,6 +560,7 @@ impl AppController {
         match run {
             Run::Command(c) => self.command(&c).await,
             Run::Key(k) => self.ui(UiCmd::Replay(k)),
+            Run::Prompt(text) => self.ui(UiCmd::OpenPrompt(text)),
             Run::History(i) => self.history_jump(i).await,
         }
     }

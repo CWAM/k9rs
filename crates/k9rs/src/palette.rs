@@ -15,6 +15,8 @@ pub enum Run {
     Command(String),
     /// Press a key in the current view (actions and plugins).
     Key(Key),
+    /// Open the `:` prompt with this typed: the command needs arguments.
+    Prompt(String),
     /// Jump to a history entry.
     History(usize),
 }
