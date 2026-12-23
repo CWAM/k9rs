@@ -201,6 +201,11 @@ impl FakeApi {
         files::lock(&self.files).get(container, path)
     }
 
+    /// The paths of a container's files.
+    pub fn files(&self, container: &str) -> Vec<String> {
+        files::lock(&self.files).paths(container)
+    }
+
     /// Make a container (`ns/pod/container`) one without a `tar` binary.
     pub fn remove_tar(&self, container: &str) {
         files::lock(&self.files)
