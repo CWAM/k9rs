@@ -390,4 +390,23 @@ mod tests {
         let config = load_config(kubeconfig, "x", &opts).await.unwrap();
         assert_eq!(config.proxy_url.unwrap(), "socks5://127.0.0.1:1080");
     }
+
+    /// Without kube's `oidc` feature the expired `id-token` would be sent as it is.
+    #[tokio::test]
+    async fn an_expired_oidc_token_is_not_sent_but_refreshed() {
+        // Header and `{"exp": 0}`, unsigned.
+        let kubeconfig = Kubeconfig::from_yaml(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster: \
+             {server: 'http://127.0.0.1:1'}\nusers:\n- name: u\n  user:\n    auth-provider:\n      \
+             name: oidc\n      config:\n        id-token: eyJhbGciOiJub25lIn0.eyJleHAiOjB9.c2ln\n\
+             contexts:\n- name: x\n  context: {cluster: c, user: u}\n",
+        )
+        .unwrap();
+        let opts = ConnectOptions::default();
+        let error = match quiet_client(kubeconfig, "x", &opts).await {
+            Ok((client, _)) => client.apiserver_version().await.unwrap_err().to_string(),
+            Err(e) => e.to_string(),
+        };
+        assert!(error.to_lowercase().contains("oidc"), "{error}");
+    }
 }
