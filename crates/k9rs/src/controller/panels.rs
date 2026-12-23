@@ -9,10 +9,12 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use super::{AppController, Extra, Special, ViewKind, ViewState};
 use crate::actions::suspended;
 use crate::capacity_view::{self, CapacityArgs, SharedCapacity};
-use crate::command::NsArg;
+use crate::command::{LogsCmd, NsArg};
 use crate::live::TaskGuard;
 use crate::logs::SharedLog;
+use crate::logs::{self, LogRequest, LogSession, Matching};
 use crate::msg::UiCmd;
+use crate::multi::Namespaces;
 use crate::pipe::{self, PipeDialog, PipeRequest};
 use crate::pulses::{self, PulseArgs, SharedPulses};
 
@@ -122,6 +124,58 @@ impl AppController {
         self.views
             .push(panel(ViewKind::Panel, "capacity", Some(task)));
         self.ui(UiCmd::PushCapacity(view));
+    }
+
+    /// `:logs`: follow every pod the command selects.
+    pub(super) fn open_matching_logs(&mut self, cmd: LogsCmd) {
+        let Some(live) = &self.live else {
+            self.err("not connected; use :ctx to pick a context");
+            return;
+        };
+        let namespaces = match self.scope_for(&Gvr::pods(), cmd.namespace) {
+            Namespaces::One(Scope::Namespace(n)) => vec![n],
+            Namespaces::One(_) => Vec::new(),
+            Namespaces::Many(n) => n,
+        };
+        let place = if namespaces.is_empty() {
+            "all".to_owned()
+        } else {
+            namespaces.join(",")
+        };
+        let mut title = format!("{place} logs");
+        if !cmd.selector.is_empty() {
+            title = format!("{title} -l {}", cmd.selector);
+        }
+        if let Some(name) = &cmd.name {
+            title = format!("{title} /{name}");
+        }
+        let request = LogRequest {
+            title,
+            namespace: place,
+            name: "logs".to_owned(),
+            targets: Vec::new(),
+            selector: Some(cmd.selector),
+            previous: false,
+            with_pod: true,
+            show_source: true,
+            matching: Some(Matching {
+                namespaces,
+                name_regex: cmd.name,
+            }),
+        };
+        let (session, shared) = LogSession::start(
+            live.session.client(),
+            request,
+            &self.cfg.logger,
+            logs::Window::from_config(&self.cfg.logger),
+            &self.cfg.theme,
+            self.cfg.json_pretty,
+            self.actions.clone(),
+        );
+        let mut view = panel(ViewKind::Log, "logs", None);
+        view.log = Some(session);
+        self.views.push(view);
+        self.ui(UiCmd::PushLog(shared));
     }
 
     fn top_log(&self) -> Option<&SharedLog> {

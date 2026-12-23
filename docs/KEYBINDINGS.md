@@ -198,6 +198,7 @@ and k9rs says so.
 | `:xray <kind> [ns]` | owner tree |
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |

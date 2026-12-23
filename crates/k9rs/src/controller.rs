@@ -776,6 +776,7 @@ impl AppController {
             Command::Pulses(ns) => self.open_pulses(ns),
             Command::Capacity => self.open_capacity(),
             Command::Pipe => self.ask_pipe(),
+            Command::Logs(logs) => self.open_matching_logs(logs),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
                     .await;
@@ -1249,6 +1250,7 @@ impl AppController {
             ("0-6 (logs)", "tail, head, last 1m, 5m, 15m, 30m, 1h"),
             ("J / L / P (logs)", "JSON pretty, level filter, sources"),
             ("| (logs)", "pipe the shown lines into a command"),
+            (":logs -l <sel> | /<re> [ns]", "logs of several pods"),
             (":pulses / :pu [ns]", "live cluster health tiles"),
             (":capacity / :cap", "requests, limits and usage per node"),
             ("x", "decode a secret (again to toggle back)"),

@@ -110,6 +110,8 @@ pub enum Command {
     Capacity,
     /// `:pipe` (also the `|` key of the log view).
     Pipe,
+    /// `:logs -l <selector>`, `:logs /<regex>`: the logs of several pods.
+    Logs(LogsCmd),
     /// `:ctx [name]`.
     Ctx(Option<String>),
     /// `:ns [name]`.
@@ -134,6 +136,55 @@ pub enum Command {
     Invalid(String),
     /// Anything else: a resource list.
     Resource(ResourceCmd),
+}
+
+/// Which pods `:logs` reads; at least one of `selector` and `name` is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogsCmd {
+    /// `-l`: label selector, or empty.
+    pub selector: String,
+    /// `/regex` the pod name must match.
+    pub name: Option<String>,
+    /// Namespace override.
+    pub namespace: Option<NsArg>,
+}
+
+const LOGS_USAGE: &str = "usage: :logs -l <selector> | /<regex> [namespace|-A]";
+
+/// The arguments of `:logs`. The regex is one word starting with `/`.
+fn parse_logs(args: &str) -> Command {
+    let usage = || Command::Invalid(LOGS_USAGE.to_owned());
+    let mut cmd = LogsCmd::default();
+    let mut words = args.split_whitespace();
+    while let Some(word) = words.next() {
+        match word {
+            "-l" => match words.next() {
+                Some(s) => s.clone_into(&mut cmd.selector),
+                None => return usage(),
+            },
+            "-n" => match words.next() {
+                Some(s) => cmd.namespace = Some(NsArg::parse(s)),
+                None => return usage(),
+            },
+            "-A" | "--all-namespaces" => cmd.namespace = Some(NsArg::All),
+            w if w.starts_with('/') && w.len() > 1 => {
+                if let Err(e) = regex::Regex::new(&w[1..]) {
+                    let why = e.to_string();
+                    let why = why.lines().last().unwrap_or_default();
+                    return Command::Invalid(format!("bad pod name regex: {why}"));
+                }
+                cmd.name = Some(w[1..].to_owned());
+            }
+            w if !w.starts_with(['-', '/']) && cmd.namespace.is_none() => {
+                cmd.namespace = Some(NsArg::parse(w));
+            }
+            _ => return usage(),
+        }
+    }
+    if cmd.selector.is_empty() && cmd.name.is_none() {
+        return usage();
+    }
+    Command::Logs(cmd)
 }
 
 /// One side of a `:diff`.
@@ -209,6 +260,9 @@ pub fn parse(input: &str) -> Option<Command> {
             verb,
             args: args.trim().to_owned(),
         });
+    }
+    if first == "logs" {
+        return Some(parse_logs(args));
     }
     // The filter swallows the rest of the line, so cut it off first.
     let (head, filter) = match input
@@ -291,6 +345,29 @@ mod tests {
         match parse(s) {
             Some(Command::Resource(r)) => r,
             other => panic!("not a resource command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn logs_grammar() {
+        let logs = |selector: &str, name: Option<&str>, namespace| {
+            Some(Command::Logs(LogsCmd {
+                selector: selector.into(),
+                name: name.map(str::to_owned),
+                namespace,
+            }))
+        };
+        assert_eq!(parse("logs -l app=web"), logs("app=web", None, None));
+        assert_eq!(
+            parse(":logs /^web-.*x kube-system"),
+            logs("", Some("^web-.*x"), Some(NsArg::parse("kube-system")))
+        );
+        assert_eq!(
+            parse("logs -l a=b /c -A"),
+            logs("a=b", Some("c"), Some(NsArg::All))
+        );
+        for bad in ["logs", "logs ns", "logs -l", "logs /(", "logs /a b c"] {
+            assert!(matches!(parse(bad), Some(Command::Invalid(_))), "{bad}");
         }
     }
 

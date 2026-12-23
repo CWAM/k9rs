@@ -16,17 +16,17 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use crate::cluster;
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::Action;
 use k9rs_filter::selector_string;
 use k9rs_kube::{
-    LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget,
+    LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget, PodQuery,
 };
 use k9rs_tui::input::MouseInput;
 use k9rs_tui::{Component, KeyHint, LogLine, LogStatus, LogView, LogViewConfig, Theme};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use regex::Regex;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
@@ -154,6 +154,30 @@ pub struct LogRequest {
     pub with_pod: bool,
     /// Several sources: show the prefix from the start.
     pub show_source: bool,
+    /// `:logs`: more restrictions on the followed pods than `selector`.
+    pub matching: Option<Matching>,
+}
+
+/// The namespaces and pod names of a `:logs` selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matching {
+    /// Namespaces to look in; empty means all of them.
+    pub namespaces: Vec<String>,
+    /// Regex the pod name must match (checked when the command was parsed).
+    pub name_regex: Option<String>,
+}
+
+impl LogRequest {
+    /// The followed pods, in words.
+    fn described(&self) -> String {
+        let selector = self.selector.as_deref().unwrap_or_default();
+        let regex = self.matching.as_ref().and_then(|m| m.name_regex.as_ref());
+        match regex {
+            Some(r) if selector.is_empty() => format!("/{r}"),
+            Some(r) => format!("{selector} /{r}"),
+            None => selector.to_owned(),
+        }
+    }
 }
 
 fn str_at<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
@@ -223,6 +247,7 @@ pub fn pod_request(pod: &Value, container: Option<&str>, previous: bool) -> Opti
         previous,
         with_pod: false,
         show_source: multi,
+        matching: None,
     })
 }
 
@@ -267,6 +292,7 @@ pub fn workload_request(
         previous,
         with_pod: true,
         show_source: true,
+        matching: None,
     })
 }
 
@@ -279,7 +305,12 @@ pub struct LogAdapter {
     states: BTreeMap<(String, String), LogConn>,
     lines: Vec<LogLine>,
     errors: Vec<String>,
+    notices: Vec<String>,
     status_changed: bool,
+    /// Which pods are followed, when their disappearance is to be reported.
+    what: String,
+    /// No pod matches at the moment.
+    no_pods: bool,
 }
 
 /// What [`LogAdapter::take`] hands to the view.
@@ -291,6 +322,8 @@ pub struct Batch {
     pub status: Option<LogStatus>,
     /// Problems worth a flash message.
     pub errors: Vec<String>,
+    /// News worth a flash message.
+    pub notices: Vec<String>,
 }
 
 fn label(source: &LogSource, with_pod: bool) -> String {
@@ -310,6 +343,13 @@ impl LogAdapter {
         }
     }
 
+    /// Name the followed pods `what` in messages about them.
+    #[must_use]
+    pub fn following(mut self, what: String) -> Self {
+        self.what = what;
+        self
+    }
+
     /// Absorb one event.
     pub fn event(&mut self, ev: LogEvent) {
         match ev {
@@ -325,11 +365,29 @@ impl LogAdapter {
                 self.status_changed = true;
             }
             LogEvent::Error(e) => self.errors.push(e),
+            LogEvent::Matching(matching) => {
+                self.no_pods = !matching;
+                self.status_changed = true;
+                if matching {
+                    self.states
+                        .retain(|_, s| !matches!(s, LogConn::Ended { .. }));
+                } else if !self.states.is_empty() {
+                    self.notices.push(format!(
+                        "all pods matching {} are gone (waiting for new ones)",
+                        self.what
+                    ));
+                }
+            }
         }
     }
 
     /// The overall status: live while any source is, ended when all are.
     pub fn status(&self) -> LogStatus {
+        if self.no_pods {
+            return LogStatus::Waiting {
+                reason: format!("no pods match {} (waiting)", self.what),
+            };
+        }
         let mut attempt = None;
         let mut ended = Vec::new();
         for s in self.states.values() {
@@ -363,6 +421,7 @@ impl LogAdapter {
             lines: std::mem::take(&mut self.lines),
             status: std::mem::take(&mut self.status_changed).then(|| self.status()),
             errors: std::mem::take(&mut self.errors),
+            notices: std::mem::take(&mut self.notices),
         }
     }
 }
@@ -481,21 +540,26 @@ impl LogSession {
         actions: UnboundedSender<Action>,
     ) {
         let opts = options(logger, self.request.previous, window);
-        let stream = match &self.request.selector {
-            Some(selector) if !self.request.previous => {
-                LogStreamer::spawn_selector(client, &self.request.namespace, selector, &opts)
+        let request = &self.request;
+        let stream = match (&request.selector, &request.matching) {
+            (Some(selector), Some(m)) if !request.previous => {
+                let query = PodQuery {
+                    namespaces: m.namespaces.clone(),
+                    selector: selector.clone(),
+                    name: m.name_regex.as_deref().and_then(|r| Regex::new(r).ok()),
+                };
+                LogStreamer::spawn_matching(client, query, &opts)
             }
-            _ => LogStreamer::spawn(client, self.request.targets.clone(), &opts),
+            (Some(selector), None) if !request.previous => {
+                LogStreamer::spawn_selector(client, &request.namespace, selector, &opts)
+            }
+            _ => LogStreamer::spawn(client, request.targets.clone(), &opts),
         };
-        // A followed selector may match nothing; say so while the watch waits.
-        let waiting = (self.request.selector.clone())
-            .filter(|_| !self.request.previous)
-            .map(|selector| (client.clone(), self.request.namespace.clone(), selector));
+        let adapter = LogAdapter::new(request.with_pod).following(request.described());
         self.task = Some(tokio::spawn(pump(
             stream,
             self.view.clone(),
-            self.request.with_pod,
-            waiting,
+            adapter,
             actions,
         )));
     }
@@ -538,21 +602,9 @@ impl Drop for LogSession {
 async fn pump(
     mut stream: LogStream,
     view: SharedLog,
-    with_pod: bool,
-    selector: Option<(kube::Client, String, String)>,
+    mut adapter: LogAdapter,
     actions: UnboundedSender<Action>,
 ) {
-    let no_pods = async {
-        let (client, ns, selector) = selector?;
-        match cluster::pod_names(&client, &ns, &selector).await {
-            Ok(pods) if pods.is_empty() => Some(format!("no pods match {selector} (waiting)")),
-            // Errors are reported by the stream's own watch.
-            _ => None,
-        }
-    };
-    tokio::pin!(no_pods);
-    let mut checked = false;
-    let mut adapter = LogAdapter::new(with_pod);
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut open = true;
@@ -563,14 +615,6 @@ async fn pump(
                 None => open = false,
             },
             _ = tick.tick() => flush(&mut adapter, &view, &actions),
-            reason = &mut no_pods, if !checked => {
-                checked = true;
-                // A pod that showed up meanwhile has the last word.
-                if let Some(reason) = reason.filter(|_| adapter.states.is_empty()) {
-                    view.lock().set_status(LogStatus::Waiting { reason });
-                    let _ = actions.send(Action::Render);
-                }
-            }
         }
     }
     flush(&mut adapter, &view, &actions);
@@ -582,7 +626,11 @@ fn flush(adapter: &mut LogAdapter, view: &SharedLog, actions: &UnboundedSender<A
         return;
     }
     let errors = batch.errors.clone();
+    let notices = batch.notices.clone();
     view.apply(batch);
+    for n in notices {
+        let _ = actions.send(Action::Status(n));
+    }
     for e in errors {
         let _ = actions.send(Action::Error(e));
     }

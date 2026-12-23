@@ -161,6 +161,20 @@ pub enum LogEvent {
     },
     /// A problem worth showing (the stream may continue).
     Error(String),
+    /// Selector streams only: `false` when no pod matches (at the first list,
+    /// or because the last one was deleted), `true` when one does again.
+    Matching(bool),
+}
+
+/// Which pods a followed stream reads: see [`LogStreamer::spawn_matching`].
+#[derive(Debug, Clone, Default)]
+pub struct PodQuery {
+    /// Namespaces to look in; empty means all of them.
+    pub namespaces: Vec<String>,
+    /// Label selector; empty selects every pod.
+    pub selector: String,
+    /// Only pods whose name matches.
+    pub name: Option<regex::Regex>,
 }
 
 /// The merged output of all container streams. Dropping it aborts the tasks.
@@ -196,7 +210,8 @@ impl LogStreamer {
             .into_iter()
             .map(|t| {
                 let (client, tx, opts) = (client.clone(), tx.clone(), opts.clone());
-                tokio::spawn(run_target(client, t, opts, tx))
+                let shown = t.pod.clone();
+                tokio::spawn(run_target(client, t, shown, opts, tx))
             })
             .collect();
         LogStream { rx, tasks }
@@ -218,14 +233,19 @@ impl LogStreamer {
         label_selector: &str,
         opts: &LogOptions,
     ) -> LogStream {
+        let query = PodQuery {
+            namespaces: vec![namespace.to_owned()],
+            selector: label_selector.to_owned(),
+            name: None,
+        };
+        Self::spawn_matching(client, query, opts)
+    }
+
+    /// [`Self::spawn_selector`] over any [`PodQuery`]. When it spans several
+    /// namespaces, sources are named `namespace/pod`.
+    pub fn spawn_matching(client: &kube::Client, query: PodQuery, opts: &LogOptions) -> LogStream {
         let (tx, rx) = mpsc::channel(CHANNEL_CAPACITY);
-        let task = tokio::spawn(run_selector(
-            client.clone(),
-            namespace.to_owned(),
-            label_selector.to_owned(),
-            opts.clone(),
-            tx,
-        ));
+        let task = tokio::spawn(run_selector(client.clone(), query, opts.clone(), tx));
         LogStream {
             rx,
             tasks: vec![task],
@@ -233,43 +253,87 @@ impl LogStreamer {
     }
 }
 
-/// The watch loop behind [`LogStreamer::spawn_selector`]. Owns the per-pod
+/// The watch loop behind [`LogStreamer::spawn_matching`]. Owns the per-pod
 /// tasks in a [`JoinSet`], so aborting this task aborts them too.
 async fn run_selector(
     client: kube::Client,
-    namespace: String,
-    selector: String,
+    query: PodQuery,
     opts: LogOptions,
     tx: mpsc::Sender<LogEvent>,
 ) {
-    let pods: Api<Pod> = Api::namespaced(client.clone(), &namespace);
-    let wc = watcher::Config::default().labels(&selector);
+    let one = match query.namespaces.as_slice() {
+        [ns] => Some(ns.as_str()),
+        _ => None,
+    };
+    let pods: Api<Pod> = match one {
+        Some(ns) => Api::namespaced(client.clone(), ns),
+        None => Api::all(client.clone()),
+    };
+    let mut wc = watcher::Config::default();
+    if !query.selector.is_empty() {
+        wc = wc.labels(&query.selector);
+    }
+    let wanted = |pod: &Pod| {
+        let ns = pod.namespace().unwrap_or_default();
+        (query.namespaces.is_empty() || query.namespaces.contains(&ns))
+            && query
+                .name
+                .as_ref()
+                .is_none_or(|r| r.is_match(&pod.name_any()))
+    };
     let mut events = Box::pin(watcher(pods, wc).default_backoff());
     let mut streams: JoinSet<()> = JoinSet::new();
-    let mut started: HashSet<String> = HashSet::new();
+    let mut started: HashSet<(String, String)> = HashSet::new();
+    // Pods of the list in progress: a relist forgets the ones it lacks.
+    let mut listed: HashSet<(String, String)> = HashSet::new();
+    // What was last said with `LogEvent::Matching`; `true` needs no saying.
+    let mut matching = true;
     while let Some(event) = events.next().await {
+        let mut complete = true;
         match event {
-            Ok(watcher::Event::InitApply(pod) | watcher::Event::Apply(pod)) => {
-                let name = pod.name_any();
-                if started.insert(name.clone()) {
-                    let target = LogTarget {
-                        namespace: namespace.clone(),
-                        pod: name,
-                        container: None,
-                        all_containers: true,
-                    };
-                    streams.spawn(run_target(client.clone(), target, opts.clone(), tx.clone()));
+            Ok(watcher::Event::Init) => {
+                listed.clear();
+                complete = false;
+            }
+            Ok(ref e @ (watcher::Event::InitApply(ref pod) | watcher::Event::Apply(ref pod))) => {
+                complete = matches!(e, watcher::Event::Apply(_));
+                if wanted(pod) {
+                    let key = (pod.namespace().unwrap_or_default(), pod.name_any());
+                    listed.insert(key.clone());
+                    if started.insert(key.clone()) {
+                        let (namespace, name) = key;
+                        let shown = match one {
+                            Some(_) => name.clone(),
+                            None => format!("{namespace}/{name}"),
+                        };
+                        let target = LogTarget {
+                            namespace,
+                            pod: name,
+                            container: None,
+                            all_containers: true,
+                        };
+                        let task =
+                            run_target(client.clone(), target, shown, opts.clone(), tx.clone());
+                        streams.spawn(task);
+                    }
                 }
             }
+            Ok(watcher::Event::InitDone) => started.retain(|k| listed.contains(k)),
             Ok(watcher::Event::Delete(pod)) => {
-                started.remove(&pod.name_any());
+                started.remove(&(pod.namespace().unwrap_or_default(), pod.name_any()));
             }
-            Ok(watcher::Event::Init | watcher::Event::InitDone) => {}
             Err(e) => {
-                let msg = LogEvent::Error(format!("watch pods ({selector}): {e}"));
+                complete = false;
+                let msg = LogEvent::Error(format!("watch pods ({}): {e}", query.selector));
                 if tx.send(msg).await.is_err() {
                     return;
                 }
+            }
+        }
+        if complete && matching == started.is_empty() {
+            matching = !matching;
+            if tx.send(LogEvent::Matching(matching)).await.is_err() {
+                return;
             }
         }
         // Forget finished pod streams so the set does not grow without bound.
@@ -280,6 +344,7 @@ async fn run_selector(
 async fn run_target(
     client: kube::Client,
     target: LogTarget,
+    shown: String,
     opts: LogOptions,
     tx: mpsc::Sender<LogEvent>,
 ) {
@@ -289,7 +354,7 @@ async fn run_target(
             Ok(pod) => all_container_names(&pod).into_iter().map(Some).collect(),
             Err(e) => {
                 let source = LogSource {
-                    pod: target.pod.clone(),
+                    pod: shown.clone(),
                     container: String::new(),
                 };
                 let reason = if is_not_found(&e) {
@@ -317,8 +382,9 @@ async fn run_target(
     for c in containers {
         let stream = ContainerStream {
             pods: pods.clone(),
+            pod: target.pod.clone(),
             source: LogSource {
-                pod: target.pod.clone(),
+                pod: shown.clone(),
                 container: c.clone().unwrap_or_default(),
             },
             container: c,
@@ -411,6 +477,8 @@ impl Dedup {
 
 struct ContainerStream {
     pods: Api<Pod>,
+    /// The pod to read; `source.pod` is what it is shown as.
+    pod: String,
     source: LogSource,
     container: Option<String>,
     opts: LogOptions,
@@ -443,7 +511,7 @@ impl ContainerStream {
         loop {
             let params = self.params(first, final_pass, dedup.last);
             let follow = params.follow;
-            match self.pods.log_stream(&self.source.pod, &params).await {
+            match self.pods.log_stream(&self.pod, &params).await {
                 Err(e) if is_not_found(&e) => return self.end(LogEnd::PodGone).await,
                 Err(e) => {
                     let msg = e.to_string();
@@ -543,7 +611,7 @@ impl ContainerStream {
             // A previous instance's log is finite; a drop is just a drop.
             return PodState::Terminated;
         }
-        match self.pods.get(&self.source.pod).await {
+        match self.pods.get(&self.pod).await {
             Err(e) if is_not_found(&e) => PodState::Gone,
             Err(_) => PodState::Running,
             Ok(pod) => {

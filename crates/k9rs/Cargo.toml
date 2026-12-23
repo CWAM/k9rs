@@ -40,6 +40,7 @@ crossterm.workspace = true
 futures.workspace = true
 http.workspace = true
 jiff.workspace = true
+regex.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
 ratatui.workspace = true

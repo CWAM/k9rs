@@ -49,7 +49,7 @@ pub use exec::{
 };
 pub use kubeconfig::{ContextFingerprint, ContextInfo, Kubeconfigs};
 pub use logs::{
-    LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget,
+    LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget, PodQuery,
 };
 pub use metrics::{
     MetricsClient, MetricsConfig, MetricsState, MetricsSubscription, MetricsTarget, NodeMetrics,
