@@ -24,6 +24,21 @@ fn start(files: &[(&str, &str)], args: &[&str]) -> Option<Session> {
 const KEYMAP: &str = "table:\n  yaml: shift-z\n  delete: y\n  edit: ctrl-k\n";
 
 #[test]
+fn the_emacs_preset_and_display_flags() {
+    let Some(mut s) = start(&[], &["--keymap", "emacs", "--crumbsless"]) else {
+        return;
+    };
+    // `ctrl-n` moves instead of creating; `ctrl-s` searches.
+    s.term.send("\x0e");
+    s.term.send("y");
+    s.term.expect("name: db-0");
+    s.term.send("\x1b");
+    s.term.expect("done-x7k2p");
+    s.term.send("\x13web\r");
+    s.term.expect_gone("done-x7k2p");
+}
+
+#[test]
 fn a_remapped_key_triggers_its_action() {
     let Some(mut s) = start(&[("keymap.yaml", KEYMAP)], &[]) else {
         return;

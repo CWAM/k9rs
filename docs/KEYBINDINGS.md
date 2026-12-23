@@ -214,7 +214,9 @@ prompts and dialogs are not remappable.
 | Setting | Does |
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
-| `k9rs.fps` | caps redraws per second (1 to 120, default 30) |
+| `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 30) |
+| `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins |
+| `--headless`, `--logoless`, `--crumbsless` | hide the header, logo, breadcrumbs (`ctrl-e`, `ctrl-g` toggle header and breadcrumbs) |
 | `k9rs.sync_kubectl_context` | **modifies your kubeconfig**: switching context in k9rs sets `current-context` in the file that defines the context |
 | `--refresh <seconds>` | the metrics-server poll interval (at least 1 s). Everything else is watched, so there is nothing to refresh |
 | `config import --update` | lists what changed since the last import and what would be written, then asks; `--yes` skips the question |

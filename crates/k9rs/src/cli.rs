@@ -38,6 +38,18 @@ pub struct Cli {
     /// Hide the logo.
     #[arg(long)]
     pub logoless: bool,
+    /// Hide the breadcrumbs.
+    #[arg(long)]
+    pub crumbsless: bool,
+    /// Skin to use (a file in `skins/`); beats the configured ones.
+    #[arg(long, value_name = "NAME")]
+    pub skin: Option<String>,
+    /// Key bindings preset (`keymap.yaml` applies on top).
+    #[arg(long, value_parser = ["k9s", "vim", "emacs"])]
+    pub keymap: Option<String>,
+    /// Most redraws per second.
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=120))]
+    pub fps: Option<u16>,
     /// Seconds between metrics-server polls (k9rs watches everything else).
     #[arg(short, long)]
     pub refresh: Option<f32>,
@@ -116,6 +128,27 @@ mod tests {
         assert_eq!(c.command.as_deref(), Some("deploy"));
         assert!(c.readonly && c.no_import);
         assert_eq!(c.kubeconfig, ["/a", "/b"]);
+    }
+
+    #[test]
+    fn display_flags() {
+        let c = Cli::try_parse_from([
+            "k9rs",
+            "--crumbsless",
+            "--skin",
+            "nord",
+            "--keymap",
+            "emacs",
+            "--fps",
+            "60",
+        ])
+        .unwrap();
+        assert!(c.crumbsless);
+        assert_eq!(c.skin.as_deref(), Some("nord"));
+        assert_eq!(c.keymap.as_deref(), Some("emacs"));
+        assert_eq!(c.fps, Some(60));
+        assert!(Cli::try_parse_from(["k9rs", "--keymap", "nano"]).is_err());
+        assert!(Cli::try_parse_from(["k9rs", "--fps", "0"]).is_err());
     }
 
     #[test]

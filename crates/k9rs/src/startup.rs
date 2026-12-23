@@ -174,6 +174,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         refresh_rate: cli.refresh,
         headless: cli.headless.then_some(true),
         logoless: cli.logoless.then_some(true),
+        crumbsless: cli.crumbsless.then_some(true),
+        skin: cli.skin.clone(),
+        keymap: cli.keymap.clone(),
+        fps: cli.fps,
         default_view: cli.command.clone(),
         kubeconfigs: (!cli.kubeconfig.is_empty()).then(|| cli.kubeconfig.clone()),
         ..CliOverrides::default()
@@ -288,6 +292,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let themes = ThemeSource {
         config_dir: config_dir.clone(),
         config_skin: config.ui.skin.clone(),
+        forced: cli.skin.is_some(),
         mode: ColorMode::detect(),
     };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
