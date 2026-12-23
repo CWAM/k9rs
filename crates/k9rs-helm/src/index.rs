@@ -184,22 +184,54 @@ impl ReleaseIndex {
         let Some(m) = ReleaseMeta::from_object(obj) else {
             return false;
         };
+        self.insert(m);
+        true
+    }
+
+    /// [`apply`](Self::apply) for an object from the watch of `driver`. Metadata
+    /// watches do not say what `kind` they list, so the caller must.
+    pub fn apply_as(&mut self, obj: &Value, driver: Driver) -> bool {
+        let Some(m) = ReleaseMeta::from_object(obj) else {
+            return false;
+        };
+        self.insert(ReleaseMeta { driver, ..m });
+        true
+    }
+
+    fn insert(&mut self, m: ReleaseMeta) {
         self.releases
             .entry(m.id.clone())
             .or_default()
             .insert(m.revision, m);
-        true
+    }
+
+    /// Forget every revision stored by `driver` (its watch relists).
+    pub fn clear(&mut self, driver: Driver) {
+        self.releases.retain(|_, revs| {
+            revs.retain(|_, m| m.driver != driver);
+            !revs.is_empty()
+        });
     }
 
     /// Remove one revision (watch Deleted).
     pub fn remove(&mut self, obj: &Value) -> bool {
-        let Some(m) = ReleaseMeta::from_object(obj) else {
-            return false;
-        };
+        ReleaseMeta::from_object(obj).is_some_and(|m| self.forget(&m))
+    }
+
+    /// [`remove`](Self::remove) for an object from the watch of `driver`: a
+    /// revision the other driver also holds is left alone.
+    pub fn remove_as(&mut self, obj: &Value, driver: Driver) -> bool {
+        ReleaseMeta::from_object(obj).is_some_and(|m| self.forget(&ReleaseMeta { driver, ..m }))
+    }
+
+    fn forget(&mut self, m: &ReleaseMeta) -> bool {
         let Some(revs) = self.releases.get_mut(&m.id) else {
             return false;
         };
-        let gone = revs.remove(&m.revision).is_some();
+        let gone = revs
+            .get(&m.revision)
+            .is_some_and(|stored| stored.driver == m.driver)
+            && revs.remove(&m.revision).is_some();
         if revs.is_empty() {
             self.releases.remove(&m.id);
         }
