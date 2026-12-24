@@ -4,7 +4,7 @@
 //! context live here, never in `config.yaml` (ADR-0011). All writes go through
 //! [`StateFile::update`], which keeps fields this version does not know.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -27,6 +27,9 @@ pub struct StateFile {
     /// Filters saved with `ctrl-s`, per resource (plural), oldest first.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, Vec<String>>,
+    /// Resources (plural) whose tables hide completed rows (`shift-h`).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hide_completed: BTreeSet<String>,
     /// Commands the log pipe has run, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pipe_history: Vec<String>,

@@ -262,7 +262,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Navigation and workspace**
 - [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
-  - *Partial:* `[`/`]` history and `:history` work; no tabs or split panes.
+  - *Partial:* `[`/`]` history and `:history` cover tables, YAML, describe, logs, Helm pages, `:diff` and `:logs`; no tabs or split panes.
 - [x] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens). On `ctrl-p` (`ctrl-k` is kill).
 - [ ] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
   - *Partial:* saved/default filters and `shift-h` hide-completed work; number keys switch favourite namespaces (k9s), not pinned contexts.

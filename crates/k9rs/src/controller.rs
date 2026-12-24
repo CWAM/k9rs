@@ -30,7 +30,7 @@ use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
 use crate::favorites::Favorites;
-use crate::history::{History, Location, Target};
+use crate::history::{History, Location, ObjectView, Target};
 use crate::hotkeys::Hotkeys;
 use crate::keys::Press;
 use crate::kubeconfig_watch::KubeconfigWatcher;
@@ -51,6 +51,7 @@ mod configured;
 mod extras;
 mod gaps;
 mod panels;
+mod recall;
 use extras::Extra;
 mod settings;
 pub use settings::ConfigSource;
@@ -510,6 +511,7 @@ impl AppController {
             CtlMsg::Forward => self.history_forward().await,
             CtlMsg::Palette { hints } => self.open_palette(&hints).await,
             CtlMsg::SaveFilter(text) => self.save_filter(&text),
+            CtlMsg::HideCompleted { resource, hide } => self.save_hide_completed(resource, hide),
             CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
@@ -880,6 +882,7 @@ impl AppController {
                 | Command::PortForwards
                 | Command::Pulses(_)
                 | Command::Capacity(_)
+                | Command::Logs(_)
         ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
             || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
         let depth = self.views.len();
@@ -1733,18 +1736,32 @@ impl AppController {
                 } else {
                     "describe"
                 };
-                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, related);
+                let view = if intent == Intent::Yaml {
+                    ObjectView::Yaml { decoded: false }
+                } else {
+                    ObjectView::Describe
+                };
+                self.push_detail(
+                    format!("{label} {key}"),
+                    gvr.clone(),
+                    &obj,
+                    intent,
+                    false,
+                    related,
+                );
+                self.record_object(&gvr, &obj, view);
             }
             Intent::Decode => {
                 if secret::is_secret(&gvr) {
                     self.push_detail(
                         format!("decoded {key}"),
-                        gvr,
+                        gvr.clone(),
                         &obj,
                         Intent::Yaml,
                         true,
                         Related::default(),
                     );
+                    self.record_object(&gvr, &obj, ObjectView::Yaml { decoded: true });
                 } else {
                     self.act(Action::Status("x decodes secrets only".into()));
                 }
@@ -1926,6 +1943,10 @@ impl AppController {
             self.err("cannot work out which pod to read");
             return;
         };
+        let view = ObjectView::Logs {
+            container: container.clone(),
+            previous,
+        };
         let window = logs::Window::from_config(&self.cfg.logger);
         let (session, shared) = LogSession::start(
             &client,
@@ -1961,6 +1982,7 @@ impl AppController {
             mixed: Vec::new(),
         });
         self.ui(UiCmd::PushLog(shared));
+        self.record_object(gvr, obj, view);
     }
 
     /// A time-window key in the log view: read again with the new window.

@@ -15,6 +15,7 @@ use kube::api::{Api, ListParams};
 use super::{AppController, PICKER_TOKENS, Special, ViewKind, view_gvr};
 use crate::command;
 use crate::drill::RowFilter;
+use crate::helm_view::{Page, SharedHelm};
 use crate::history::{History, Location, Target};
 use crate::live::{Store, TaskGuard};
 use crate::msg::UiCmd;
@@ -224,6 +225,20 @@ impl AppController {
                 self.open_mixed_again(title, kinds, loc.scope.clone());
             }
             Target::Command(c) => Box::pin(self.command(&c)).await,
+            Target::Object {
+                gvr,
+                namespace,
+                name,
+                view,
+            } => Box::pin(self.reopen_object(gvr, namespace, name, view)).await,
+            Target::HelmHistory(id) => {
+                let scope = Scope::Namespace(id.namespace.clone());
+                self.open_helm_table(Page::History(id), scope, SharedHelm::default());
+            }
+            Target::HelmPage { meta, page } => {
+                Box::pin(self.show_helm_page(SharedHelm::default(), meta, page)).await;
+            }
+            Target::Diff(cmd) => self.open_diff(cmd),
         }
     }
 
@@ -276,7 +291,33 @@ impl AppController {
             is_default,
             selected,
             saved: self.saved_filters(kind),
+            hide_completed: self.hides_completed(kind),
         });
+    }
+
+    fn hides_completed(&self, resource: &str) -> bool {
+        self.cfg
+            .state_path
+            .as_deref()
+            .and_then(|p| StateFile::load(p).ok())
+            .is_some_and(|s| s.hide_completed.contains(resource))
+    }
+
+    /// Remember `shift-h` for the resource.
+    pub(super) fn save_hide_completed(&mut self, resource: String, hide: bool) {
+        let Some(path) = self.cfg.state_path.clone() else {
+            return;
+        };
+        let saved = StateFile::update(&path, |st| {
+            if hide {
+                st.hide_completed.insert(resource);
+            } else {
+                st.hide_completed.remove(&resource);
+            }
+        });
+        if let Err(e) = saved {
+            self.err(format!("cannot save the hidden rows setting: {e}"));
+        }
     }
 
     fn saved_filters(&self, kind: &str) -> Vec<String> {

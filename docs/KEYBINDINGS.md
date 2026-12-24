@@ -21,7 +21,7 @@ and the footer and `?` show the keys in effect.
 | `ctrl-a` | aliases; again closes them |
 | `-` | the previous view; again comes back (k9s, like `cd -`) |
 | `ctrl-e` / `ctrl-g` | hide or show the header / breadcrumbs |
-| `[` / `]` | back / forward in the view history, per context (as k9s) |
+| `[` / `]` | back / forward in the view history, per context (as k9s): tables, YAML, describe, logs, Helm pages, `:diff` and `:logs` |
 
 ## Tables
 
@@ -43,7 +43,7 @@ and the footer and `?` show the keys in effect.
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
-| `shift-h` | hide or show completed pods (pod tables) |
+| `shift-h` | hide or show completed pods (pod tables; remembered) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
 ## Actions on the selected row

@@ -75,6 +75,8 @@ pub struct TableView {
     interactive_threshold: usize,
     pending_relayout: bool,
     sort: Option<SortIndicator>,
+    /// Told when completed rows are hidden or shown again.
+    on_hide_completed: Option<Box<dyn Fn(bool) + Send>>,
     /// Told how the table is sorted.
     sort_probe: Option<SortProbe>,
     /// Sort to apply when the columns arrive (column name, direction).
@@ -125,6 +127,7 @@ impl TableView {
             interactive_threshold: INTERACTIVE_THRESHOLD,
             pending_relayout: false,
             sort: None,
+            on_hide_completed: None,
             sort_probe: None,
             initial_sort: None,
             selected_column: 0,
@@ -168,6 +171,20 @@ impl TableView {
     /// Change the title after construction.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Open with completed pods hidden (`shift-h`).
+    #[must_use]
+    pub fn with_hide_completed(mut self, hide: bool) -> Self {
+        self.hide_completed = hide;
+        self
+    }
+
+    /// Call `f` when the user hides or shows completed pods.
+    #[must_use]
+    pub fn on_hide_completed(mut self, f: impl Fn(bool) + Send + 'static) -> Self {
+        self.on_hide_completed = Some(Box::new(f));
+        self
     }
 
     /// Keep `probe` up to date with the sort column and direction.
@@ -615,6 +632,9 @@ impl TableView {
             }
             ids::HIDE_COMPLETED if self.gvr.resource == "pods" => {
                 self.hide_completed = !self.hide_completed;
+                if let Some(f) = &self.on_hide_completed {
+                    f(self.hide_completed);
+                }
                 self.rebuild(false);
             }
             ids::FAULTS => {

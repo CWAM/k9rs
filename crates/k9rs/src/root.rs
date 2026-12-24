@@ -108,6 +108,7 @@ impl ViewMeta {
 /// How to build the next table view.
 #[derive(Default)]
 struct Prepared {
+    hide_completed: bool,
     filter: String,
     is_default: bool,
     selected: Option<(Option<String>, String)>,
@@ -405,6 +406,14 @@ impl Root {
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse)
                         .with_levels(self.prefs.levels)
+                        .with_hide_completed(prepared.hide_completed)
+                        .on_hide_completed({
+                            let (ctl, resource) = (self.ctl.clone(), gvr.resource.clone());
+                            move |hide| {
+                                let resource = resource.clone();
+                                let _ = ctl.send(CtlMsg::HideCompleted { resource, hide });
+                            }
+                        })
                         .with_filter(&prepared.filter, prepared.is_default);
                     if let Some(wake) = &self.wake {
                         v = v.with_wake(wake.clone());
@@ -481,8 +490,10 @@ impl Root {
                     is_default,
                     selected,
                     saved,
+                    hide_completed,
                 } => {
                     self.prepared = Prepared {
+                        hide_completed,
                         filter,
                         is_default,
                         selected,

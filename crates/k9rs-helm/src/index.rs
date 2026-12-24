@@ -90,7 +90,7 @@ pub struct ReleaseId {
 }
 
 /// What can be known about one revision from object metadata alone.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseMeta {
     /// Release identity.
     pub id: ReleaseId,

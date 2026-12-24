@@ -159,3 +159,62 @@ fn saved_filters_are_recalled_and_defaults_applied() {
     s.term.expect_gone("nothing-matches");
     s.term.expect("web");
 }
+
+#[test]
+fn history_returns_to_yaml_describe_and_logs() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send("/crashloop\r");
+    s.term.expect_gone("done-x7k2p");
+    s.term.send("y");
+    s.term.expect("apiVersion");
+    s.term.send("\x1b");
+    s.term.expect_gone("apiVersion");
+    // Esc stepped back, so forward opens the YAML again.
+    s.term.send("]");
+    s.term.expect("apiVersion");
+    s.term.send("[");
+    s.term.expect_gone("apiVersion");
+    s.term.send("d");
+    s.term.expect("Containers:");
+    s.term.send("\x1b");
+    s.term.expect_gone("Containers:");
+    s.term.send("l");
+    s.term.expect("crashloop/fail");
+    s.term.send("\x1b");
+    s.term.expect_gone("crashloop/fail");
+    s.term.send(":history\r");
+    s.term.expect("SELECTED");
+    s.term.expect("logs(default/crashloop");
+    s.term.send("\x1b");
+    s.term.expect_gone("SELECTED");
+    s.term.send("]");
+    s.term.expect("crashloop/fail");
+}
+
+#[test]
+fn hidden_completed_pods_stay_hidden_in_the_next_view_and_run() {
+    let mut home = std::path::PathBuf::new();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |h| {
+        h.clone_into(&mut home);
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("done-x7k2p");
+    s.term.send("H");
+    s.term.expect_gone("done-x7k2p");
+    let state = home.join("state/k9rs/state.yaml");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !std::fs::read_to_string(&state).is_ok_and(|t| t.contains("hide_completed")) {
+        assert!(std::time::Instant::now() < deadline, "not saved");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    s.term.send(":svc\r");
+    s.term.expect("CLUSTER-IP");
+    s.term.send(":pods\r");
+    s.term.expect("[completed hidden]");
+    s.term.expect("crashloop");
+    s.term.expect_gone("done-x7k2p");
+}

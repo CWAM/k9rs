@@ -2,7 +2,9 @@
 //! context. Pure data: the controller decides what a [`Location`] reopens.
 
 use k9rs_core::Gvr;
+use k9rs_helm::{ReleaseId, ReleaseMeta};
 
+use crate::command::DiffCmd;
 use crate::drill::RowFilter;
 use crate::multi::Namespaces;
 
@@ -28,8 +30,67 @@ pub enum Target {
         /// The kinds.
         kinds: Vec<Gvr>,
     },
+    /// A view of one object.
+    Object {
+        /// Its resource.
+        gvr: Gvr,
+        /// Its namespace (`None`: cluster-scoped).
+        namespace: Option<String>,
+        /// Its name.
+        name: String,
+        /// How it is shown.
+        view: ObjectView,
+    },
+    /// The revisions of one Helm release.
+    HelmHistory(ReleaseId),
+    /// A page of one Helm release revision.
+    HelmPage {
+        /// The revision shown.
+        meta: ReleaseMeta,
+        /// Which page.
+        page: HelmPage,
+    },
+    /// `:diff` of two objects, with both sides spelled out.
+    Diff(DiffCmd),
     /// A view reopened by running its command again (contexts, helm, xray, …).
     Command(String),
+}
+
+/// How [`Target::Object`] shows its object.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectView {
+    /// YAML, optionally with secret values decoded.
+    Yaml {
+        /// Show decoded `data` of a secret.
+        decoded: bool,
+    },
+    /// The description.
+    Describe,
+    /// Its logs.
+    Logs {
+        /// One container, else all of them.
+        container: Option<String>,
+        /// Of the previous instance.
+        previous: bool,
+    },
+}
+
+/// Which page of a Helm release [`Target::HelmPage`] shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HelmPage {
+    /// The values.
+    Values,
+    /// The rendered manifest.
+    Manifest,
+    /// The notes.
+    Notes,
+    /// What changed since an earlier revision.
+    Diff {
+        /// The revision compared with.
+        old: ReleaseMeta,
+        /// Keep comparing the latest revision (else the one shown).
+        latest: bool,
+    },
 }
 
 /// One visited place.
@@ -67,6 +128,42 @@ impl Location {
             Target::Table { gvr, .. } => scope(&gvr.resource),
             Target::Mixed { title, .. } => scope(title),
             Target::Command(c) => format!(":{c}"),
+            Target::Object {
+                namespace,
+                name,
+                view,
+                ..
+            } => {
+                let at = namespace
+                    .as_ref()
+                    .map_or_else(|| name.clone(), |ns| format!("{ns}/{name}"));
+                let what = match view {
+                    ObjectView::Yaml { decoded: false } => "yaml",
+                    ObjectView::Yaml { decoded: true } => "decoded",
+                    ObjectView::Describe => "describe",
+                    ObjectView::Logs {
+                        previous: false, ..
+                    } => "logs",
+                    ObjectView::Logs { previous: true, .. } => "previous-logs",
+                };
+                match view {
+                    ObjectView::Logs {
+                        container: Some(c), ..
+                    } => format!("{what}({at}:{c})"),
+                    _ => format!("{what}({at})"),
+                }
+            }
+            Target::HelmHistory(id) => format!("history({})", id.name),
+            Target::HelmPage { meta, page } => {
+                let what = match page {
+                    HelmPage::Values => "values",
+                    HelmPage::Manifest => "manifest",
+                    HelmPage::Notes => "notes",
+                    HelmPage::Diff { .. } => "diff",
+                };
+                format!("helm-{what}({}:{})", meta.id.name, meta.revision)
+            }
+            Target::Diff(cmd) => format!("diff({}/{})", cmd.resource, cmd.name),
         }
     }
 }

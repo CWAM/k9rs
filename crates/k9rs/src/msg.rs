@@ -78,6 +78,13 @@ pub enum CtlMsg {
     },
     /// `ctrl-s` in the filter prompt.
     SaveFilter(String),
+    /// `shift-h` hid or showed the completed rows of a resource.
+    HideCompleted {
+        /// The resource (plural).
+        resource: String,
+        /// Now hidden.
+        hide: bool,
+    },
     /// Enter on the namespaces table with several rows marked.
     Namespaces(Vec<String>),
     /// Connect and open the first view.
@@ -178,6 +185,8 @@ pub enum UiCmd {
         selected: Option<(Option<String>, String)>,
         /// Saved filters of the kind.
         saved: Vec<String>,
+        /// Completed rows are hidden for the kind.
+        hide_completed: bool,
     },
     /// The saved filters of the top view changed.
     SavedFilters(Vec<String>),

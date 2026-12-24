@@ -24,10 +24,9 @@ may have been fixed in passing; check before working on it.
 ## Not yet built
 
 - **Mixed-kind views:** mutating actions, metrics, and an incremental (not full) re-render.
-- **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
-- **`:logs`:** not recorded in the view history, and no previous-instance form.
+- **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
 - **Logs:** pod-table CPU sparklines (`k9rs.sparklines`).
 - **Pulses:** the pods tile should open a phase-filtered list.
