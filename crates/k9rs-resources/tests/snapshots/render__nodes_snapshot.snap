@@ -20,6 +20,7 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
  MEM                    4096
  MEM/A                  16384
  %MEM                   25%
+*EPH/A                  0
  GPU/A                  2
  GPU/C                  2
  SH-GPU/A               n/a
@@ -45,6 +46,7 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
  MEM                    
  MEM/A                  16384
  %MEM                   
+*EPH/A                  0
  GPU/A                  2
  GPU/C                  2
  SH-GPU/A               n/a
@@ -70,6 +72,7 @@ expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&
  MEM                    
  MEM/A                  16384
  %MEM                   
+*EPH/A                  0
  GPU/A                  2
  GPU/C                  2
  SH-GPU/A               n/a

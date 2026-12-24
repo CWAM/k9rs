@@ -22,6 +22,7 @@
     - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
     - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
     - { name: GPU/RL, fn: gpu_req_lim, wide: true, align: right }
+    - { name: EPH/RL, fn: eph_req_lim, wide: true, align: right }
     - { name: IP, fn: pod_ip }
     - { name: NODE, fn: pod_node }
     - { name: SERVICE-ACCOUNT, fn: pod_service_account, wide: true }
@@ -57,6 +58,7 @@
     - { name: "%MEM/R", fn: mem_pct_of_request, type: percent, metrics: true }
     - { name: "%MEM/L", fn: mem_pct_of_limit, type: percent, metrics: true }
     - { name: GPU/RL, fn: gpu_req_lim, align: right }
+    - { name: EPH/RL, fn: eph_req_lim, wide: true, align: right }
     - { name: PORTS, fn: container_ports }
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
@@ -234,6 +236,7 @@
     - { name: MEM, fn: mem_usage, type: memory, metrics: true }
     - { name: MEM/A, fn: node_mem_allocatable, type: memory, metrics: true }
     - { name: "%MEM", fn: node_mem_pct, type: percent, metrics: true }
+    - { name: EPH/A, fn: node_ephemeral_allocatable, type: memory, wide: true }
     - { name: GPU/A, fn: node_gpu_allocatable, align: right, metrics: true }
     - { name: GPU/C, fn: node_gpu_capacity, align: right, metrics: true }
     - { name: SH-GPU/A, fn: node_gpu_shared_allocatable, align: right, metrics: true }

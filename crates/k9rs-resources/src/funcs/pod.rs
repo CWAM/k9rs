@@ -266,9 +266,11 @@ struct Res {
     req_cpu: Quantity,
     req_mem: Quantity,
     req_gpu: Quantity,
+    req_eph: Quantity,
     lim_cpu: Quantity,
     lim_mem: Quantity,
     lim_gpu: Quantity,
+    lim_eph: Quantity,
 }
 
 fn gpu_of(list: &Value) -> Quantity {
@@ -290,11 +292,13 @@ fn add_container(r: &mut Res, c: &Value) {
         r.req_cpu = r.req_cpu.saturating_add(qty_at(req, "/cpu"));
         r.req_mem = r.req_mem.saturating_add(qty_at(req, "/memory"));
         r.req_gpu = r.req_gpu.saturating_add(gpu_of(req));
+        r.req_eph = r.req_eph.saturating_add(qty_at(req, "/ephemeral-storage"));
     }
     if let Some(lim) = lim {
         r.lim_cpu = r.lim_cpu.saturating_add(qty_at(lim, "/cpu"));
         r.lim_mem = r.lim_mem.saturating_add(qty_at(lim, "/memory"));
         r.lim_gpu = r.lim_gpu.saturating_add(gpu_of(lim));
+        r.lim_eph = r.lim_eph.saturating_add(qty_at(lim, "/ephemeral-storage"));
     }
 }
 
@@ -349,6 +353,15 @@ fn mem_req_lim(c: &Ctx<'_>) -> CellValue {
 fn gpu_req_lim(c: &Ctx<'_>) -> CellValue {
     let r = resources_of(c.obj);
     text(format!("{}:{}", r.req_gpu.as_bytes(), r.lim_gpu.as_bytes()))
+}
+
+fn eph_req_lim(c: &Ctx<'_>) -> CellValue {
+    let r = resources_of(c.obj);
+    text(format!(
+        "{}:{}",
+        r.req_eph.format_mem_k9s(),
+        r.lim_eph.format_mem_k9s()
+    ))
 }
 
 fn pct(used: Option<Quantity>, denom: Quantity) -> CellValue {
@@ -534,6 +547,7 @@ pub(super) const CELL_FNS: &[(&str, CellFn)] = &[
     ("cpu_req_lim", cpu_req_lim),
     ("mem_req_lim", mem_req_lim),
     ("gpu_req_lim", gpu_req_lim),
+    ("eph_req_lim", eph_req_lim),
     ("cpu_pct_of_request", cpu_pct_req),
     ("cpu_pct_of_limit", cpu_pct_lim),
     ("mem_pct_of_request", mem_pct_req),
