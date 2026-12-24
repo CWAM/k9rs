@@ -715,7 +715,7 @@ impl ActionService {
                     peers: ctx.peers.clone(),
                     ..c.clone()
                 },
-                None => return,
+                None => return self.io.error("this row's kind is not ready yet"),
             },
             None => ctx,
         };
@@ -880,6 +880,14 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Sel
     if crate::shell::on_key(ctx, rt, io, press, sel).await {
         return;
     }
+    // The key was pressed with no row under the cursor (rows still on their
+    // way, or filtered out): say so rather than ignore it.
+    if sel.key.is_none()
+        && let Some(what) = needs_row(ctx, rt, press).await
+    {
+        io.status(no_row(&what));
+        return;
+    }
     let Some(desc) = &ctx.action_descriptor() else {
         return;
     };
@@ -950,6 +958,32 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Sel
         }
         None => {}
     }
+}
+
+/// The flash for a key that acts on a row, pressed when none is selected.
+pub(crate) fn no_row(what: &str) -> String {
+    format!("{what}: no row is selected, nothing done")
+}
+
+/// The name of the action or plugin `press` stands for, if it needs a row.
+/// In a mixed view any of the kinds may be the one that has it: there is no row
+/// to say which.
+async fn needs_row(ctx: &ViewCtx, rt: &Runtime, press: &Press) -> Option<String> {
+    for kind in ctx.kinds() {
+        let Some(desc) = kind.action_descriptor() else {
+            continue;
+        };
+        let ns = kind.scope_ns.as_deref();
+        let acts = kind.actions(&desc, ns, kind.read_only).await;
+        let mut binds = bindings(kind, rt, &acts);
+        binds.retain(|(_, b)| reaches(press, b));
+        match lookup(&binds, press.key) {
+            Some(Bound::Action(def, _)) if def.id != "create" => return Some(def.label.to_owned()),
+            Some(Bound::Plugin(name)) => return Some(name.clone()),
+            _ => {}
+        }
+    }
+    None
 }
 
 // -------------------------------------------------------------------- flows
