@@ -851,6 +851,12 @@ impl Root {
         if is("ctrl-a", "aliases") {
             return self.toggle_view("aliases");
         }
+        let pinned = (1..=9u8).find(|n| is(&format!("alt-{n}"), &format!("context.pinned_{n}")));
+        if let Some(n) = pinned {
+            self.snapshot();
+            let _ = self.ctl.send(CtlMsg::PinnedContext(usize::from(n - 1)));
+            return Vec::new();
+        }
         if is("-", "history.last") {
             self.snapshot();
             let _ = self.ctl.send(CtlMsg::LastView);

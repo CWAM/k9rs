@@ -57,6 +57,10 @@ pub enum Verb {
     Logs,
     /// Contexts.
     Ctx,
+    /// Pin a context to a key.
+    Pin,
+    /// Remove a pin.
+    Unpin,
     /// Namespaces.
     Ns,
     /// Relationship tree.
@@ -132,6 +136,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         &["ctx", "context", "contexts"],
         "[name]",
         "list or switch contexts",
+    ),
+    spec(
+        Verb::Pin,
+        &["pin"],
+        "[context]",
+        "pin a context to alt-1…alt-9",
+    ),
+    spec(
+        Verb::Unpin,
+        &["unpin"],
+        "[context]",
+        "remove a pinned context",
     ),
     spec(
         Verb::Ns,
@@ -390,6 +406,10 @@ pub enum Command {
     Logs(LogsCmd),
     /// `:ctx [name]`.
     Ctx(Option<String>),
+    /// `:pin [context]`.
+    Pin(Option<String>),
+    /// `:unpin [context]`.
+    Unpin(Option<String>),
     /// `:ns [name]`.
     Ns(Option<NsArg>),
     /// `:xray <kind> [ns]`.
@@ -645,6 +665,12 @@ pub fn parse(input: &str) -> Option<Command> {
         }
         Some(Verb::Pipe) => return Some(Command::Pipe),
         Some(Verb::Jaq) => return Some(Command::Jaq),
+        Some(Verb::Pin) => {
+            return Some(Command::Pin(rest.first().map(|s| (*s).to_owned())));
+        }
+        Some(Verb::Unpin) => {
+            return Some(Command::Unpin(rest.first().map(|s| (*s).to_owned())));
+        }
         Some(Verb::Ctx) => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }
@@ -773,6 +799,11 @@ mod tests {
     fn specials() {
         assert_eq!(parse(":q"), Some(Command::Quit));
         assert_eq!(parse("quit"), Some(Command::Quit));
+        assert_eq!(parse("pin"), Some(Command::Pin(None)));
+        assert_eq!(
+            parse("unpin prod"),
+            Some(Command::Unpin(Some("prod".into())))
+        );
         assert_eq!(parse("ctx"), Some(Command::Ctx(None)));
         assert_eq!(parse("ctx prod"), Some(Command::Ctx(Some("prod".into()))));
         assert_eq!(parse("ns"), Some(Command::Ns(None)));

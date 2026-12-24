@@ -67,6 +67,15 @@ const GLOBAL: Fixed = &[
     ("aliases", &["ctrl-a"]),
     ("header.toggle", &["ctrl-e"]),
     ("crumbs.toggle", &["ctrl-g"]),
+    ("context.pinned_1", &["alt-1"]),
+    ("context.pinned_2", &["alt-2"]),
+    ("context.pinned_3", &["alt-3"]),
+    ("context.pinned_4", &["alt-4"]),
+    ("context.pinned_5", &["alt-5"]),
+    ("context.pinned_6", &["alt-6"]),
+    ("context.pinned_7", &["alt-7"]),
+    ("context.pinned_8", &["alt-8"]),
+    ("context.pinned_9", &["alt-9"]),
 ];
 
 const TABLE: Fixed = &[

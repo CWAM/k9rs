@@ -51,6 +51,7 @@ mod configured;
 mod extras;
 mod gaps;
 mod panels;
+mod pins;
 mod recall;
 use extras::Extra;
 mod settings;
@@ -522,6 +523,7 @@ impl AppController {
             CtlMsg::ToggleValues => self.toggle_values(),
             CtlMsg::Key { press, selection } => self.key(press, selection).await,
             CtlMsg::LastView => self.history_last().await,
+            CtlMsg::PinnedContext(slot) => self.switch_pinned(slot).await,
             CtlMsg::Dialog { token, value } => {
                 if let Some(p) = self.palette.take_if(|p| p.token == token) {
                     self.palette_answer(p, value).await;
@@ -908,6 +910,8 @@ impl AppController {
             }
             Command::Ctx(None) => self.push_contexts(),
             Command::Ctx(Some(name)) => Box::pin(self.switch_context(&name, None)).await,
+            Command::Pin(name) => self.pin_context(name),
+            Command::Unpin(name) => self.unpin_context(name),
             Command::Ns(None) => {
                 self.open_alias("namespaces", None, None, None, None).await;
             }
@@ -1319,7 +1323,8 @@ impl AppController {
 
     fn push_contexts(&mut self) {
         let cur = self.live.as_ref().map(|l| l.context.clone());
-        let rows = self
+        let pinned = self.pinned_contexts();
+        let mut rows: Vec<(String, Vec<String>)> = self
             .cfg
             .kubeconfigs
             .contexts()
@@ -1342,9 +1347,17 @@ impl AppController {
                 )
             })
             .collect();
-        let cols = ["NAME", "CLUSTER", "USER", "NAMESPACE", "SERVER"]
+        let mut cols = ["NAME", "CLUSTER", "USER", "NAMESPACE", "SERVER"]
             .map(ColumnSpec::text)
             .to_vec();
+        // The keys, only once something is pinned.
+        if !pinned.is_empty() {
+            cols.push(ColumnSpec::text("PIN"));
+            for (name, cells) in &mut rows {
+                let slot = pinned.iter().position(|p| p == name);
+                cells.push(slot.map_or_else(String::new, |i| format!("alt-{}", i + 1)));
+            }
+        }
         self.push_static("contexts", Special::Contexts, cols, rows);
     }
 

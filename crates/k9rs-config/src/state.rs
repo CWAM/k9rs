@@ -30,6 +30,8 @@ pub struct StateFile {
     /// Resources (plural) whose tables hide completed rows (`shift-h`).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hide_completed: BTreeSet<String>,
+    /// Pinned contexts, in key order (`alt-1` first).
+    pub pinned_contexts: Vec<String>,
     /// The column choice of a resource's tables (`ctrl-o`), per resource
     /// (plural).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

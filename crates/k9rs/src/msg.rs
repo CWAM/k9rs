@@ -71,6 +71,8 @@ pub enum CtlMsg {
     Forward,
     /// `-`: back to the view shown before this one, and back again.
     LastView,
+    /// `alt-1`…`alt-9`: switch to the context pinned in this slot (from 0).
+    PinnedContext(usize),
     /// `ctrl-p`: open the command palette.
     Palette {
         /// Footer hints of the current view (its actions and plugins).

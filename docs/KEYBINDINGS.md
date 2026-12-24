@@ -22,6 +22,7 @@ and the footer and `?` show the keys in effect.
 | `-` | the previous view; again comes back (k9s, like `cd -`) |
 | `ctrl-e` / `ctrl-g` | hide or show the header / breadcrumbs |
 | `[` / `]` | back / forward in the view history, per context (as k9s): tables, YAML, describe, logs, Helm pages, `:diff` and `:logs` |
+| `alt-1` … `alt-9` | switch to a pinned context (`:pin`); remappable as `context.pinned_N` |
 
 ## Tables
 
@@ -233,7 +234,7 @@ prompts and dialogs are not remappable.
 
 | Section | Action ids |
 |---|---|
-| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
+| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
@@ -272,6 +273,7 @@ and k9rs says so.
 |---|---|
 | `:<kind> [ns] [-n ns\|-A] [-l selector] [--fields sel] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
+| `:pin [context]`, `:unpin [context]` | pin a context (the current one by default) to the next free `alt-1`…`alt-9`; `:ctx` then shows a `PIN` column |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
 | `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
 | `:history` | visited views (`enter` jumps) |

@@ -270,3 +270,24 @@ fn the_column_picker_hides_a_column_for_the_kind() {
     s.term.send("r");
     s.term.expect("READY");
 }
+
+#[test]
+fn pinned_contexts_switch_on_alt_digits() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":pin\r");
+    s.term.expect("to alt-1");
+    s.term.send(":pin k9rs-fake-system\r");
+    s.term.expect("pinned k9rs-fake-system to alt-2");
+    s.term.send(":ctx\r");
+    s.term.expect("PIN");
+    s.term.expect("alt-2");
+    s.term.send("\x1b2");
+    s.term.expect_gone("contexts");
+    s.term.expect("coredns");
+    s.term.send("\x1b1");
+    s.term.expect("crashloop");
+    s.term.send("\x1b3");
+    s.term.expect("no context pinned to alt-3");
+}
