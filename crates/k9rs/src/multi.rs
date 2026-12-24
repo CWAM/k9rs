@@ -239,6 +239,15 @@ pub struct Source {
     pub metrics: Vec<MetricsSubscription>,
 }
 
+/// Whether the rows of a kind need whole objects in a mixed table; without a
+/// descriptor, or for kinds that show nothing but metadata there (secrets,
+/// config maps), a metadata-only watch is enough.
+pub fn needs_objects(desc: Option<&Descriptor>) -> bool {
+    desc.is_some_and(|d| {
+        d.uses_metrics() || d.needs_body(&["READY", "COMPLETIONS", "STATUS", "AGE"])
+    })
+}
+
 /// The column specs of a mixed table; `usage` are the descriptors' own specs of
 /// the usage columns.
 fn columns(usage: &[ColumnSpec]) -> Vec<ColumnSpec> {
@@ -632,5 +641,16 @@ mod tests {
         assert!(matches!(delta(&mut rx).await, Delta::Upsert(rows) if rows.len() == 1));
         assert!(matches!(delta(&mut rx).await, Delta::Delete(keys) if keys.len() == 2));
         task.abort();
+    }
+
+    #[test]
+    fn secrets_and_config_maps_are_watched_by_metadata_alone() {
+        let reg = k9rs_resources::Registry::builtin();
+        let needs = |gvr: Gvr| needs_objects(reg.get(&gvr));
+        assert!(!needs(Gvr::core("v1", "secrets")));
+        assert!(!needs(Gvr::core("v1", "configmaps")));
+        assert!(needs(Gvr::pods()));
+        assert!(needs(Gvr::deployments()));
+        assert!(needs(Gvr::nodes()));
     }
 }

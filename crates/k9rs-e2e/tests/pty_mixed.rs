@@ -135,3 +135,30 @@ fn pod_and_node_rows_show_usage_and_deleted_rows_go() {
     s.term.send("\x04y");
     s.term.expect_gone("CrashLoopBackOff");
 }
+
+/// Mixed views watch secrets and config maps by metadata only: editing a row
+/// must still open the whole object.
+#[test]
+fn editing_a_metadata_watched_mixed_row_opens_the_whole_object() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seen = tmp.path().join("seen");
+    let copy = seen.display().to_string();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let editor = home.join("editor.sh");
+        std::fs::write(&editor, format!("#!/bin/sh\ncp \"$1\" '{copy}'\n")).expect("script");
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        vec![("EDITOR".into(), editor.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":cm,secrets default\r");
+    s.term.expect("Secret");
+    s.term.send("/app-config\r");
+    s.term.expect_gone("Secret ");
+    s.term.send("e");
+    wait_until("the editor ran", || {
+        std::fs::read_to_string(&seen).is_ok_and(|t| t.contains("\ndata:"))
+    });
+}

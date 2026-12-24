@@ -440,7 +440,12 @@ impl AppController {
                         .discovery
                         .get(gvr)
                         .map_or_else(|| gvr.resource.clone(), |i| i.kind.clone()),
-                    watch: watch(mgr, gvr, &namespaces, desc.is_none()),
+                    watch: watch(
+                        mgr,
+                        gvr,
+                        &namespaces,
+                        !multi::needs_objects(desc.as_deref()),
+                    ),
                     desc,
                     store,
                 }

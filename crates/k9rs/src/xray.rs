@@ -118,13 +118,12 @@ impl Xray {
             .iter()
             .filter_map(|&(r, meta)| Some((discovery.resolve(r)?, meta)))
             .collect();
-        match wanted
-            .iter_mut()
-            .find(|(g, _)| g.group == root.group && g.resource == root.resource)
+        // A root of a kind not listed above is watched whole, for its status.
+        if !wanted
+            .iter()
+            .any(|(g, _)| g.group == root.group && g.resource == root.resource)
         {
-            // The roots need their status.
-            Some(w) => w.1 = false,
-            None => wanted.push((root.clone(), false)),
+            wanted.push((root.clone(), false));
         }
         let mut sources = Vec::new();
         let mut streams = Vec::new();

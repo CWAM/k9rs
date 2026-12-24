@@ -201,6 +201,17 @@ pub struct ColumnDef {
 }
 
 impl ColumnDef {
+    /// Whether the column can be read from an object's `metadata` alone.
+    fn reads_metadata_only(&self) -> bool {
+        self.label.is_some()
+            || self.annotation.is_some()
+            || self.path.as_deref().is_some_and(|p| p.starts_with(".metadata."))
+            // Without a health function there is nothing to call invalid.
+            || matches!(self.func.as_deref(), Some("valid" | "labels"))
+    }
+}
+
+impl ColumnDef {
     /// The single configured source.
     pub fn source(&self) -> Option<ColumnSource> {
         let mut found = None;
@@ -490,12 +501,7 @@ impl Descriptor {
         }
         let mut source = DataSource::Metadata;
         for c in self.columns.iter().filter(|c| !c.hide) {
-            let metadata = c.label.is_some()
-                || c.annotation.is_some()
-                || c.path.as_deref().is_some_and(|p| p.starts_with(".metadata."))
-                // Without a health function there is nothing to call invalid.
-                || matches!(c.func.as_deref(), Some("valid" | "labels"));
-            if !metadata {
+            if !c.reads_metadata_only() {
                 if c.server.is_none() {
                     return DataSource::Full;
                 }
@@ -503,6 +509,18 @@ impl Descriptor {
             }
         }
         source
+    }
+
+    /// Whether rows that show only the columns named in `shown` (with health,
+    /// labels and whatever is in `metadata`) need more than the metadata of an
+    /// object. A mixed-kind view shows few columns, so for kinds such as
+    /// secrets and config maps it does not (#4248).
+    pub fn needs_body(&self, shown: &[&str]) -> bool {
+        self.health.is_some()
+            || self
+                .columns
+                .iter()
+                .any(|c| !c.hide && shown.contains(&c.name.as_str()) && !c.reads_metadata_only())
     }
 
     /// This descriptor reading its `server:` columns from the cells of a server

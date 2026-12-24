@@ -1709,9 +1709,7 @@ impl AppController {
         };
         if row_kind.is_some() {
             // Mixed views watch what their rows need, as tables do.
-            partial = self
-                .descriptor(&gvr)
-                .is_none_or(|d| d.source() != DataSource::Full);
+            partial = !crate::multi::needs_objects(self.descriptor(&gvr).as_deref());
         }
         // A partial store holds only what the rows show: GET the object.
         let obj = if let Some(l) = self.live.as_ref().filter(|_| partial) {
