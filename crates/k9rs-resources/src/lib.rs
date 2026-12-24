@@ -11,6 +11,7 @@
 //! * [`ServerTable`] — generic fallback for kinds without a descriptor.
 //! * [`jsonpath`] — the small path language for custom columns.
 //! * [`describe`] — `kubectl describe` style text for any object.
+//! * [`template`] — the Go template subset of k9s `jumps.yaml`.
 //! * [`explain`] — `kubectl explain`: a kind's schema from OpenAPI v3.
 //!
 //! Adding a kind = one descriptor entry.
@@ -38,6 +39,7 @@ pub mod owners;
 pub mod registry;
 pub mod strip;
 pub mod table;
+pub mod template;
 pub mod tree;
 
 pub use actions::{ActionDef, ActionState, Confirm, DisabledReason, available_actions};

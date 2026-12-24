@@ -234,7 +234,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
   - `jumps.yaml`, and `plugins.yaml` with every field (`inputs`, `pipes`, `confirm`, `dangerous`, `overwriteOutput`, `override`)
   - key-conflict detection for plugins (#4234)
-  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jumps understand only field and `index` template expressions); per-context alias, hotkey and plugin files are read too.
+  - *Partial:* settings, per-context skin, favourites and node-shell gate, skins, aliases, `views.yaml` columns and `plugins.yaml` work. `hotkeys.yaml` and `jumps.yaml` are applied (jump templates are a documented subset of Go templates; `:warnings` names what is not supported); per-context alias, hotkey and plugin files are read too.
 - [ ] **Metrics columns** from `metrics.k8s.io` on a separate, slower, cached timer: CPU/MEM, % of requests and limits, node requested vs allocatable (#764, #2723).
   - *Partial:* CPU/MEM columns from `metrics.k8s.io` on their own timer; requests-and-limits coverage is not audited against this list.
 - [x] **Remappable keys** with a keymap trie and `k9s`, `vim` and `emacs` presets (#625, #1318): `keymap.yaml`, `--keymap`.
@@ -277,8 +277,8 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
   - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
-  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as does the Helm revision diff; `:diff` is a snapshot.
-- [ ] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512).
+  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as do `:diff` (both objects) and the Helm revision diff.
+- [x] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512): `:explain` or `ctrl-o`.
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).

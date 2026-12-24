@@ -208,8 +208,19 @@ jumps:
     targetNamespace: ''   # '' = the object's, 'all', a name or a template
 ```
 
-Templates support `{{ .a.b }}` and `{{ index .a.b "key" }}`. For kinds without
-a built-in view the selectors see object metadata only.
+Templates are Go templates, as in k9s, limited to:
+
+* values `.`, `.a.b`, `$`, `$.a.b`, strings, numbers, `true`, `false`, `nil`,
+  `( … )` and `|` pipelines;
+* the functions `index`, `len`, `slice`, `print`, `println`, `printf` (verbs
+  `%s %v %d %q %%`), `urlquery`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`,
+  `or`, `not`;
+* `if` / `else if` / `else`, `with`, `range`, `end`, comments and `{{-` `-}}`.
+
+A rule with any other function, a variable or `define`/`template` is listed by
+`:warnings` at start and fails when used. A value the object does not have is
+an error (Go would write `<no value>`). For kinds without a built-in view the
+selectors see object metadata only.
 
 ## Presets
 

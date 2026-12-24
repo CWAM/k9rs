@@ -139,6 +139,11 @@ pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>, keys: &Key
         }
     }
 
+    for p in crate::jumps::check(&files.jumps.jumps) {
+        tracing::warn!("jump: {p}");
+        problems.push(Problem::new("jumps.yaml", p));
+    }
+
     UserSettings {
         aliases: files.aliases.aliases.into_iter().collect(),
         registry,

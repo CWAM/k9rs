@@ -76,3 +76,30 @@ fn explain_reads_crd_schemas_from_a_yaml_view_with_a_remapped_key() {
     s.term.send("j");
     s.term.expect("default: 1");
 }
+
+#[test]
+fn a_jump_with_an_unknown_function_is_warned_about_and_others_work() {
+    let setup = |home: &Path| {
+        let dir = home.join("config/k9rs");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("jumps.yaml"),
+            "jumps:\n  apps/v1/deployments:\n    targetGVR: v1/configmaps\n    \
+             fieldSelector: 'metadata.name={{ if .spec.replicas }}app-config{{ end }}'\n  \
+             v1/services:\n    targetGVR: v1/pods\n    \
+             labelSelector: 'app={{ lower .metadata.name }}'\n",
+        )
+        .expect("jumps");
+        Vec::new()
+    };
+    let Some(mut s) = Session::start_with(Options::default(), &[], setup) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":warnings\r");
+    s.term.expect("labelSelector: unknown function");
+    s.term.send(":deploy\r");
+    s.term.expect("UP-TO-DATE");
+    s.term.send("\r");
+    s.term.expect("app-config");
+}
