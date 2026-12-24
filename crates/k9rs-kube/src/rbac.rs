@@ -1,19 +1,24 @@
-//! Cached `SelfSubjectAccessReview` answers.
+//! Cached `SelfSubjectAccessReview` answers, and noticing when they change.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+
+use futures::stream::{self, StreamExt};
 
 use k8s_openapi::api::authorization::v1::{
     ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
     SubjectAccessReviewStatus,
 };
 
-use k9rs_core::Gvr;
+use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
 use kube::Client;
 use kube::api::{Api, PostParams};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
+use crate::reflector::{ReflectorManager, SharedSubscription};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct AccessKey {
@@ -82,7 +87,7 @@ pub async fn review_access(
 /// [`invalidate_all`](Self::invalidate_all) on a context switch or after any `403`.
 pub struct AccessCache {
     client: Client,
-    ttl: Duration,
+    ttl: Mutex<Duration>,
     entries: Mutex<HashMap<AccessKey, (bool, Instant)>>,
 }
 
@@ -99,7 +104,7 @@ impl AccessCache {
     pub fn with_ttl(client: Client, ttl: Duration) -> Self {
         Self {
             client,
-            ttl,
+            ttl: Mutex::new(ttl),
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -115,7 +120,7 @@ impl AccessCache {
             namespace: namespace.map(str::to_owned),
         };
         if let Some((allowed, at)) = self.lock().get(&key).copied()
-            && at.elapsed() < self.ttl
+            && at.elapsed() < self.ttl()
         {
             return allowed;
         }
@@ -131,6 +136,15 @@ impl AccessCache {
         }
     }
 
+    fn ttl(&self) -> Duration {
+        *self.ttl.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn shorten_ttl(&self, ttl: Duration) {
+        let mut current = self.ttl.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = ttl.min(*current);
+    }
+
     /// Forget every cached answer.
     pub fn invalidate_all(&self) {
         self.lock().clear();
@@ -139,6 +153,110 @@ impl AccessCache {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<AccessKey, (bool, Instant)>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// The kinds that decide what a user may do.
+const RBAC_KINDS: [&str; 4] = [
+    "roles",
+    "rolebindings",
+    "clusterroles",
+    "clusterrolebindings",
+];
+
+/// Changes are gathered for this long before answers are dropped.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// How stale an answer may get when RBAC objects cannot be watched.
+pub const UNWATCHED_TTL: Duration = Duration::from_mins(1);
+
+/// Tells when cached access answers were dropped. See [`watch_permissions`];
+/// dropping it stops the watches.
+pub struct PermissionWatcher {
+    changed: watch::Receiver<u64>,
+    task: JoinHandle<()>,
+}
+
+impl PermissionWatcher {
+    /// Wait until permissions may have changed. Returns `false` when nothing
+    /// will be reported any more. Cancel safe.
+    pub async fn changed(&mut self) -> bool {
+        self.changed.changed().await.is_ok()
+    }
+}
+
+impl Drop for PermissionWatcher {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Keep `cache` honest: watch the metadata of Roles, `ClusterRole`s and their
+/// bindings, and drop every answer when one changes. Where a user may not watch
+/// them, answers instead expire after `unwatched` and a change is reported that
+/// often. Must run inside a tokio runtime.
+pub fn watch_permissions(
+    reflectors: &ReflectorManager,
+    cache: Arc<AccessCache>,
+    unwatched: Duration,
+) -> PermissionWatcher {
+    let sources = RBAC_KINDS.iter().enumerate().map(|(i, kind)| {
+        let gvr = Gvr::new("rbac.authorization.k8s.io", "v1", *kind);
+        let sub = reflectors.subscribe_metadata(&gvr, &Scope::AllNamespaces);
+        events(sub).map(move |e| (i, e)).boxed()
+    });
+    let mut events = stream::select_all(sources);
+    let (tx, changed) = watch::channel(0u64);
+    let reflectors = reflectors.clone();
+    let task = tokio::spawn(async move {
+        let mut listed = [false; RBAC_KINDS.len()];
+        let mut polling = false;
+        // When to report: `SETTLE` after a change, or the next poll.
+        let mut due: Option<tokio::time::Instant> = None;
+        loop {
+            let report = async {
+                match due {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                Some((kind, event)) = events.next() => {
+                    let dirty = match event {
+                        // A second list is a relist: something may have been missed.
+                        WatchEvent::InitDone => std::mem::replace(&mut listed[kind], true),
+                        WatchEvent::Apply(_) | WatchEvent::Delete(_) => listed[kind],
+                        WatchEvent::Status(ConnState::Forbidden(_)) => {
+                            polling = true;
+                            cache.shorten_ttl(unwatched);
+                            due.get_or_insert(tokio::time::Instant::now() + unwatched);
+                            false
+                        }
+                        _ => false,
+                    };
+                    if dirty {
+                        let soon = tokio::time::Instant::now() + SETTLE;
+                        due = Some(due.map_or(soon, |at| at.min(soon)));
+                    }
+                }
+                () = report => {
+                    due = polling.then(|| tokio::time::Instant::now() + unwatched);
+                    cache.invalidate_all();
+                    // Cluster-wide lists refused before may be allowed now.
+                    reflectors.forget_forbidden();
+                    tx.send_modify(|n| *n += 1);
+                }
+            }
+        }
+    });
+    PermissionWatcher { changed, task }
+}
+
+fn events(sub: SharedSubscription) -> futures::stream::BoxStream<'static, WatchEvent> {
+    stream::unfold(
+        sub,
+        |mut s| async move { s.rx.recv().await.map(|e| (e, s)) },
+    )
+    .boxed()
 }
 
 #[cfg(test)]

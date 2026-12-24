@@ -10,6 +10,7 @@ use k9rs_tui::ConfirmDialog;
 use k9rs_tui::chrome::Rbac;
 use serde_json::Value;
 
+use super::nav::Restriction;
 use super::{AppController, PICKER_TOKENS, Special, ViewKind, ViewState, view_gvr};
 use crate::command::ReadOnlyArg;
 use crate::live::{Store, TaskGuard};
@@ -60,7 +61,7 @@ impl AppController {
             special: Special::Events,
             gvr: real,
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store,
             detail: None,
             decoded: false,
@@ -207,45 +208,97 @@ impl AppController {
     /// What can be shown of `gvr` when `listed` was asked for: the same, or the
     /// namespaces RBAC allows, with an explanation.
     pub(super) async fn restrict(&mut self, gvr: &Gvr, listed: Namespaces) -> Namespaces {
-        self.limited = false;
-        let Some(live) = &self.live else {
+        let Some(found) = self.restriction_of(gvr, listed.clone()).await else {
             return listed;
         };
+        if let Some(message) = &found.message {
+            self.err(message.clone());
+        }
+        let listed = found.listed.clone();
+        self.restriction = Some(found);
+        listed
+    }
+
+    async fn restriction_of(&self, gvr: &Gvr, asked: Namespaces) -> Option<Restriction> {
+        let live = self.live.as_ref()?;
         let access = live.access.clone();
         let default = live.session.default_namespace().to_owned();
         let resource = gvr.resource.clone();
+        let mut r = Restriction {
+            listed: asked.clone(),
+            asked,
+            permitted: true,
+            limited: false,
+            message: None,
+        };
         if !self.namespaced(gvr) {
-            if !degraded::may_list(&access, gvr, None).await {
+            r.permitted = degraded::may_list(&access, gvr, None).await;
+            if !r.permitted {
                 let hint = if resource == "namespaces" {
                     "; switch with :ns <name>"
                 } else {
                     ""
                 };
-                self.err(format!("RBAC: you may not list {resource}{hint}"));
+                r.message = Some(format!("RBAC: you may not list {resource}{hint}"));
             }
-            return listed;
+            return Some(r);
         }
-        match listed.covering() {
+        match r.asked.covering() {
             Scope::Namespace(n) => {
-                if !degraded::may_list(&access, gvr, Some(&n)).await {
-                    self.err(format!("RBAC: you may not list {resource} in {n}"));
+                r.permitted = degraded::may_list(&access, gvr, Some(&n)).await;
+                if !r.permitted {
+                    r.message = Some(format!("RBAC: you may not list {resource} in {n}"));
                 }
-                listed
             }
-            _ if degraded::may_list(&access, gvr, None).await => listed,
+            _ if degraded::may_list(&access, gvr, None).await => {}
             _ => {
-                let tried = degraded::candidates(&listed, &default, &self.favorites.keys());
+                r.permitted = false;
+                let tried = degraded::candidates(&r.asked, &default, &self.favorites.keys());
                 let allowed = degraded::listable(&access, gvr, &tried).await;
                 if let Some(fallback) = degraded::selection(allowed.clone()) {
-                    self.limited = true;
-                    self.err(degraded::fallback_message(&resource, &allowed));
-                    fallback
+                    r.limited = true;
+                    r.message = Some(degraded::fallback_message(&resource, &allowed));
+                    r.listed = fallback;
                 } else {
-                    self.err(degraded::forbidden_message(&resource, &tried));
-                    listed
+                    r.message = Some(degraded::forbidden_message(&resource, &tried));
                 }
             }
         }
+        Some(r)
+    }
+
+    /// RBAC objects changed (or may have): bring the key hints, the badge and a
+    /// degraded table up to date.
+    pub(super) async fn on_permissions_changed(&mut self) {
+        let Some(ctx) = self.view_ctx() else { return };
+        let Some(top) = self.views.last() else { return };
+        let (view, gvr) = (top.view_gvr.clone(), top.gvr.clone());
+        if let Some(before) = self.restrictions.get(&view).cloned()
+            && let Some(now) = self.restriction_of(&gvr, before.asked.clone()).await
+            && (now.listed != before.listed || now.permitted != before.permitted)
+        {
+            let filter = self.row_filter(&view);
+            self.restrictions.remove(&view);
+            self.replace_top();
+            let listed = self.restrict(&gvr, before.asked).await;
+            self.open_table(gvr, listed, filter, None, None);
+            self.act(Action::Status("your permissions changed".into()));
+            return;
+        }
+        let listed = self.top_listed();
+        if let Some(listed) = listed {
+            self.check_rbac(&gvr, &listed);
+        }
+        self.svc.refresh_hints(ctx);
+    }
+
+    /// The namespaces the top table lists.
+    fn top_listed(&self) -> Option<Namespaces> {
+        let top = self.views.last()?;
+        self.restrictions
+            .get(&top.view_gvr)
+            .map(|r| r.listed.clone())
+            .or_else(|| top.loc.as_ref().map(|l| l.scope.clone()))
     }
 
     // ----------------------------------------------------------- kubeconfig

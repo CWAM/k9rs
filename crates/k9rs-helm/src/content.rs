@@ -8,13 +8,18 @@ use similar::TextDiff;
 use crate::release::Release;
 
 /// Helm-style coalesce: `user` over `defaults`. Maps merge recursively; any other
-/// user value (including arrays) replaces; a user `null` deletes the key.
-// TODO(phase-3): merge subchart (`dependencies`) values and `global`.
+/// user value (including arrays) replaces; a user `null` deletes a default (a
+/// `null` for a key without a default stays, as in Helm).
+///
+/// `global` and subchart tables are ordinary maps here. Helm's stored release
+/// has no subchart objects (`chart.dependencies` is not serialised), so
+/// `helm get values --all` has nothing else to merge: it too sees only what is
+/// in `chart.values` and the user's values.
 pub fn coalesce(defaults: &Map<String, Value>, user: &Map<String, Value>) -> Map<String, Value> {
     let mut out = defaults.clone();
     for (k, v) in user {
         match (out.get(k), v) {
-            (_, Value::Null) => {
+            (Some(_), Value::Null) => {
                 out.remove(k);
             }
             (Some(Value::Object(d)), Value::Object(u)) => {

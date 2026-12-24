@@ -170,3 +170,30 @@ fn a_custom_resource_table_edits_creates_and_deletes_and_keeps_drafts() {
     s.term.send("\x04");
     s.term.expect("Delete widget");
 }
+
+/// Secrets and config maps are watched by their metadata only: `e` must open
+/// the whole object, or saving it would drop the data.
+#[test]
+fn editing_a_metadata_watched_row_opens_the_whole_object() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seen = tmp.path().join("seen");
+    let copy = seen.display().to_string();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let editor = home.join("editor.sh");
+        std::fs::write(&editor, format!("#!/bin/sh\ncp \"$1\" '{copy}'\n")).expect("script");
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        vec![("EDITOR".into(), editor.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":cm default /app-config\r");
+    s.term
+        .wait_until(WAIT, |sc| sc.lines().any(|l| l.contains("│app-config ")))
+        .expect("the config map row");
+    s.term.send("e");
+    wait_until("the editor ran", || {
+        std::fs::read_to_string(&seen).is_ok_and(|t| t.contains("\ndata:"))
+    });
+}

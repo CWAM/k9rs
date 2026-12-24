@@ -359,3 +359,40 @@ fn cli_argv() {
         ["helm", "uninstall", "web", "--namespace", "p"]
     );
 }
+
+#[test]
+fn coalesce_merges_subchart_and_global_tables_like_helm() {
+    // What helm stores for a chart with a `redis` subchart: the subchart's
+    // defaults and `global` sit in the parent's values.
+    let defaults = json!({"global": {"registry": "docker.io", "pull": "Always"},
+                          "redis": {"global": {}, "port": 6379, "auth": {"enabled": true}}});
+    let user = json!({"global": {"registry": "example.org"},
+                      "redis": {"auth": {"enabled": false, "extra": null}}, "unset": null});
+    let out = coalesce(defaults.as_object().unwrap(), user.as_object().unwrap());
+    assert_eq!(
+        Value::Object(out),
+        json!({"global": {"registry": "example.org", "pull": "Always"},
+               "redis": {"global": {}, "port": 6379, "auth": {"enabled": false, "extra": null}},
+               "unset": null})
+    );
+}
+
+#[test]
+fn metadata_objects_take_the_driver_of_their_watch() {
+    // Metadata watches do not say whether they list secrets or config maps.
+    let mut obj = meta_only("web", 1, "deployed");
+    obj.as_object_mut().unwrap().remove("kind");
+    let mut idx = ReleaseIndex::new();
+    assert!(idx.apply_as(&obj, Driver::ConfigMap));
+    let driver = |i: &ReleaseIndex| i.latest().map(|m| m.driver).collect::<Vec<_>>();
+    assert_eq!(driver(&idx), [Driver::ConfigMap]);
+    // The other driver's deletes and relists leave it alone.
+    assert!(!idx.remove_as(&obj, Driver::Secret));
+    idx.clear(Driver::Secret);
+    assert_eq!(idx.len(), 1);
+    assert!(idx.remove_as(&obj, Driver::ConfigMap));
+    assert!(idx.is_empty());
+    idx.apply_as(&obj, Driver::ConfigMap);
+    idx.clear(Driver::ConfigMap);
+    assert!(idx.is_empty());
+}

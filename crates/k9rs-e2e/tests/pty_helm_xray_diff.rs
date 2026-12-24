@@ -2,6 +2,7 @@
 #![cfg(unix)]
 
 use k9rs_e2e::pty::{Session, WAIT};
+use k9rs_fakeapi::Options;
 
 /// Type a `:command`.
 fn command(s: &mut Session, line: &str) {
@@ -50,6 +51,65 @@ fn helm_releases_history_values_and_diff() {
     back(&mut s, "vs :1");
     s.term.send("m");
     s.term.expect("# Source: shop-chart");
+}
+
+/// Create a `default` namespace object from JSON, as another client would.
+fn create(s: &Session, plural: &str, json: &str) {
+    let store = s.api.store();
+    let res = store.find("", "v1", plural).expect("known resource");
+    let obj = serde_json::from_str(json).expect("fixture JSON");
+    store.create(&res, Some("default"), obj).expect("create");
+}
+
+/// Fixtures plus a release stored in config maps.
+fn configmap_release() -> Option<Session> {
+    let opts = Options {
+        extra_fixtures: vec![include_str!("fixtures/helm-configmap.yaml").to_owned()],
+        ..Options::default()
+    };
+    let s = Session::start(opts, &[])?;
+    s.term.expect("crashloop");
+    Some(s)
+}
+
+#[test]
+fn helm_lists_releases_stored_in_configmaps() {
+    let Some(mut s) = configmap_release() else {
+        return;
+    };
+    command(&mut s, "helm");
+    // Both storage drivers in one table.
+    s.term.expect("cm-chart-0.2.0");
+    s.term.expect("shop-chart-1.2.0");
+    // Sorted by name: broken, cmrel, shop.
+    s.term.send("j");
+    s.term.send("v");
+    s.term.expect("replicaCount: 2");
+    // All values: chart defaults (subchart and global tables) under the user's.
+    s.term.send("a");
+    s.term.expect("pullPolicy: Always");
+    let screen = s.term.expect("port: 6379");
+    assert!(screen.contains("registry: example.org"), "{screen}");
+}
+
+#[test]
+fn helm_diff_follows_upgrades_while_open() {
+    let Some(mut s) = configmap_release() else {
+        return;
+    };
+    command(&mut s, "helm");
+    s.term.expect("cm-chart-0.2.0");
+    s.term.send("j");
+    s.term.send("D");
+    s.term.expect("replicas: 2");
+    // `helm upgrade` elsewhere.
+    create(
+        &s,
+        "configmaps",
+        include_str!("fixtures/helm-configmap-v3.json"),
+    );
+    s.term.expect("default/cmrel:3 vs :2");
+    s.term.expect("replicas: 7");
 }
 
 #[test]
@@ -156,4 +216,78 @@ fn a_diff_with_an_unreachable_context_can_be_cancelled() {
     // The controller was never waiting for that connection.
     command(&mut s, "deploy");
     s.term.expect("UP-TO-DATE");
+}
+
+#[test]
+fn last_applied_diff_is_live_and_names_field_owners() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let applied = r#"{\"apiVersion\":\"v1\",\"kind\":\"ConfigMap\",\"metadata\":{\"name\":\"owned\",\"namespace\":\"default\"},\"data\":{\"colour\":\"blue\"}}"#;
+    create(
+        &s,
+        "configmaps",
+        &format!(
+            r#"{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {{"name": "owned",
+                "namespace": "default",
+                "annotations": {{"kubectl.kubernetes.io/last-applied-configuration": "{applied}"}},
+                "managedFields": [{{"manager": "tuner", "operation": "Update",
+                    "fieldsType": "FieldsV1", "fieldsV1": {{"f:data": {{"f:colour": {{}}}}}}}}]}},
+                "data": {{"colour": "green"}}}}"#
+        ),
+    );
+    command(&mut s, "cm default /owned");
+    s.term
+        .wait_until(WAIT, |sc| sc.lines().any(|l| l.contains("│owned ")))
+        .expect("the config map row");
+    s.term.send("y");
+    s.term.expect("colour: green");
+    s.term.send("D");
+    let screen = s.term.expect("colour: blue");
+    let owned = |sc: &str, value: &str| {
+        sc.lines()
+            .any(|l| l.contains("tuner") && l.contains(&format!("colour: {value}")))
+    };
+    assert!(owned(&screen, "green"), "{screen}");
+
+    // Someone else changes the object: the open diff follows.
+    let store = s.api.store();
+    let res = store.find("", "v1", "configmaps").expect("configmaps");
+    store
+        .update(&res, Some("default"), "owned", |obj| {
+            obj["data"]["colour"] = "red".into();
+            Ok(())
+        })
+        .expect("update");
+    s.term
+        .wait_until(WAIT, |sc| owned(sc, "red"))
+        .expect("live diff with the new value");
+    // `m` hides the owners and stays in the diff.
+    s.term.send("m");
+    s.term.expect_gone("tuner");
+    s.term.expect("colour: blue");
+}
+
+#[test]
+fn secrets_are_listed_by_metadata_and_table_and_fetched_when_opened() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    command(&mut s, "secrets default");
+    s.term.expect("helm.sh/release.v1");
+    create(
+        &s,
+        "secrets",
+        r#"{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "aaa-new",
+            "namespace": "default"}, "type": "example.org/token",
+            "data": {"token": "aHVudGVyMg=="}}"#,
+    );
+    // The new secret arrives through the watch, its TYPE through the Table.
+    let screen = s.term.expect("example.org/token");
+    assert!(screen.contains("aaa-new"), "{screen}");
+    // The cursor stayed on the first row's object; the new one is above it.
+    // Opening it fetches the whole object.
+    s.term.send("k");
+    s.term.send("x");
+    s.term.expect("token: hunter2");
 }

@@ -16,12 +16,12 @@
 //! ```
 //!
 //! Known simplifications: plain HTTP only (kube-rs accepts `http://` servers), no
-//! controllers (deleting a pod does not respawn it), strategic-merge patches are applied as
-//! JSON merge patches, label-selector transitions are not synthesised as ADDED/DELETED
-//! watch events. `limit`/`continue` paging works for lists without selectors (not
-//! as a consistent snapshot: changes between pages are visible).
+//! controllers beyond [`Options::controllers`] (a deleted pod of a `ReplicaSet` comes
+//! back), strategic-merge patches are applied as JSON merge patches, and `limit`/`continue`
+//! paging is not a consistent snapshot (changes between pages are visible).
 
 mod churn;
+mod controllers;
 mod files;
 mod http;
 mod patch;
@@ -80,6 +80,8 @@ pub struct Options {
     pub pods: usize,
     /// If set, create/update/delete pods in `default` every interval.
     pub churn: Option<Duration>,
+    /// Recreate deleted pods of a `ReplicaSet`, as its controller would.
+    pub controllers: bool,
     /// Verbs to refuse with 403 and to report as not allowed (`*` = all).
     pub deny: Vec<String>,
     /// Delay between lines of a followed pod log.
@@ -94,6 +96,7 @@ impl Default for Options {
             extra_fixtures: vec![],
             pods: 0,
             churn: None,
+            controllers: false,
             deny: vec![],
             log_interval: Duration::from_millis(500),
         }
@@ -110,6 +113,7 @@ pub struct FakeApi {
     streams: http::StreamLog,
     counts: http::CountLog,
     files: files::SharedFs,
+    deny: http::DenyRules,
 }
 
 impl FakeApi {
@@ -122,12 +126,13 @@ impl FakeApi {
         let streams = http::StreamLog::default();
         let counts = http::CountLog::default();
         let files = files::SharedFs::default();
+        let deny: http::DenyRules = Arc::new(std::sync::RwLock::new(opts.deny.clone()));
         let shared = Arc::new(http::Shared {
             files: files.clone(),
             counts: counts.clone(),
             streams: streams.clone(),
             store: store.clone(),
-            deny: opts.deny.clone(),
+            deny: deny.clone(),
             log_interval: opts.log_interval,
         });
         let app = axum::Router::new()
@@ -136,6 +141,9 @@ impl FakeApi {
         let mut tasks = vec![tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         })];
+        if opts.controllers {
+            tasks.push(tokio::spawn(controllers::run(store.clone())));
+        }
         if let Some(every) = opts.churn {
             tasks.push(tokio::spawn(churn::run(store.clone(), every)));
         }
@@ -149,6 +157,7 @@ impl FakeApi {
                 streams,
                 counts,
                 files,
+                deny,
             },
         ))
     }
@@ -211,6 +220,16 @@ impl FakeApi {
         files::lock(&self.files)
             .without_tar
             .insert(container.to_owned());
+    }
+
+    /// Replace the `--deny` rules, as when someone edits a role binding.
+    /// Watches already open carry on, as on a real API server.
+    pub fn set_deny(&self, rules: &[&str]) {
+        let mut deny = self
+            .deny
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *deny = rules.iter().map(|r| (*r).to_owned()).collect();
     }
 
     /// The object store, for mutating state while a test runs.

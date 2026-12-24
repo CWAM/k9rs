@@ -13,8 +13,9 @@ use k9rs_core::{
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget, fetch,
+    MetricsClient, MetricsConfig, MetricsTarget, PermissionWatcher, fetch,
 };
+use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
 use k9rs_resources::{describe, strip_managed_fields};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
@@ -177,6 +178,7 @@ struct Live {
     discovery: Arc<Discovery>,
     metrics: MetricsClient,
     access: Arc<AccessCache>,
+    permissions: Option<PermissionWatcher>,
     context: String,
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
@@ -222,8 +224,8 @@ struct ViewState {
     gvr: Gvr,
     /// Container views: the pod they show.
     containers_of: Option<(String, String)>,
-    /// Table-fallback kind (no descriptor).
-    table_fallback: bool,
+    /// The store holds metadata only: opening a row fetches the object.
+    partial: bool,
     store: Arc<Mutex<Store>>,
     /// Detail views: what is shown (re-rendered by `m` and `x`).
     detail: Option<Detail>,
@@ -316,7 +318,9 @@ pub struct AppController {
     /// Token of the open "turn read-only off?" dialog.
     read_only_confirm: Option<u64>,
     /// The next table shows less than asked for, because of RBAC.
-    limited: bool,
+    restriction: Option<nav::Restriction>,
+    /// What RBAC allowed when each table was opened, by view GVR.
+    restrictions: std::collections::HashMap<Gvr, nav::Restriction>,
     /// Watches the kubeconfig files.
     kubeconfig_watcher: Option<KubeconfigWatcher>,
     /// The first view has been opened once.
@@ -384,7 +388,8 @@ impl AppController {
             problems,
             context_read_only: None,
             read_only_confirm: None,
-            limited: false,
+            restriction: None,
+            restrictions: std::collections::HashMap::new(),
             kubeconfig_watcher: None,
             last_reauth: None,
             started: false,
@@ -417,9 +422,17 @@ impl AppController {
     /// Process messages until the channel closes.
     pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
         loop {
-            let (watcher, auth) = match self.live.as_mut() {
-                Some(l) => (l.watcher.as_mut(), l.auth.as_mut()),
-                None => (None, None),
+            let (watcher, auth, permissions) = match self.live.as_mut() {
+                Some(l) => (l.watcher.as_mut(), l.auth.as_mut(), l.permissions.as_mut()),
+                None => (None, None, None),
+            };
+            let permitted = async {
+                if let Some(p) = permissions
+                    && p.changed().await
+                {
+                    return;
+                }
+                std::future::pending::<()>().await;
             };
             let changed = async {
                 match watcher {
@@ -447,6 +460,7 @@ impl AppController {
             tokio::select! {
                 () = refresh => self.refresh_live_detail().await,
                 () = auth_failed => self.reauthenticate().await,
+                () = permitted => self.on_permissions_changed().await,
                 m = rx.recv() => match m {
                     Some(m) => self.handle(m).await,
                     None => break,
@@ -521,6 +535,10 @@ impl AppController {
             }
             CtlMsg::CancelAction => self.svc.reset(),
             CtlMsg::ToggleManaged => {
+                if let Some(Extra::LastApplied(diff)) = self.views.last().map(|v| &v.extra) {
+                    diff.toggle_owners();
+                    return;
+                }
                 self.show_managed = !self.show_managed;
                 self.clear_diff();
                 self.refresh_detail();
@@ -632,6 +650,13 @@ impl AppController {
         );
         let client_for_forwards = client.clone();
         let access = Arc::new(AccessCache::new(client));
+        let permissions = watch.then(|| {
+            k9rs_kube::watch_permissions(
+                session.reflectors(),
+                access.clone(),
+                k9rs_kube::rbac::UNWATCHED_TTL,
+            )
+        });
         // Active namespace: CLI > persisted > context default.
         if self.cfg.namespace.is_none() {
             let ns = self
@@ -692,6 +717,7 @@ impl AppController {
             discovery: Arc::new(discovery),
             metrics,
             access,
+            permissions,
             context,
             cluster: key,
             watcher,
@@ -1037,7 +1063,12 @@ impl AppController {
         let namespaced = self.namespaced(&data_gvr);
         let store = Arc::new(Mutex::new(Store::new()));
         let mgr = live.session.reflectors();
-        let sub = nav::watch(mgr, &data_gvr, &listed, desc.is_none());
+        // What the rows need decides what is downloaded (#4248): secrets are
+        // watched by their metadata only, and fetched whole when opened.
+        let source = desc
+            .as_ref()
+            .map_or(DataSource::ServerTable, |d| d.source());
+        let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
         let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
         let metrics = listed
             .scopes()
@@ -1064,12 +1095,17 @@ impl AppController {
             Some(rest) if self.cfg.settings.ui.use_full_gvr_title => format!("{gvr}{rest}"),
             _ => title,
         };
-        let title = if std::mem::take(&mut self.limited) {
+        let restriction = self.restriction.take();
+        let limited = restriction.as_ref().is_some_and(|r| r.limited);
+        if let Some(r) = restriction {
+            self.restrictions.insert(vg.clone(), r);
+        }
+        let title = if limited {
             format!("{title} {}", crate::degraded::TITLE_MARK)
         } else {
             title
         };
-        let fallback = desc.is_none();
+        let partial = source != DataSource::Full;
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
         // is not in metadata); the subscription is dropped with the view.
         let count_pods = !self.cfg.settings.disable_pod_counting;
@@ -1080,6 +1116,7 @@ impl AppController {
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
             scope: scope.clone(),
+            list: listed.scopes(),
             namespaced,
             desc,
             filter,
@@ -1104,7 +1141,7 @@ impl AppController {
             special: Special::None,
             gvr: data_gvr.clone(),
             containers_of,
-            table_fallback: fallback,
+            partial,
             store,
             detail: None,
             decoded: false,
@@ -1233,7 +1270,7 @@ impl AppController {
             special,
             gvr: vg.clone(),
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::new(Mutex::new(Store::new())),
             detail: None,
             decoded: false,
@@ -1629,7 +1666,7 @@ impl AppController {
             None => (None, key.to_owned()),
         };
         let mut gvr = top.gvr.clone();
-        let mut fallback = top.table_fallback;
+        let mut partial = top.partial;
         let in_containers = top.containers_of.is_some();
         let lookup = |s: &ViewState| -> Option<Arc<Value>> {
             let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1655,10 +1692,12 @@ impl AppController {
             top.store_lookup(&lookup)
         };
         if row_kind.is_some() {
-            fallback = self.descriptor(&gvr).is_none();
+            // Mixed views watch whole objects, except kinds without a
+            // descriptor.
+            partial = self.descriptor(&gvr).is_none();
         }
-        // Rows of a server-side Table have no object in the store: GET it.
-        let obj = if let Some(l) = self.live.as_ref().filter(|_| fallback) {
+        // A partial store holds only what the rows show: GET the object.
+        let obj = if let Some(l) = self.live.as_ref().filter(|_| partial) {
             match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name).await {
                 Ok(o) => Arc::new(o),
                 Err(e) => {
@@ -1745,7 +1784,7 @@ impl AppController {
             special: Special::None,
             gvr,
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::default(),
             detail: Some(detail),
             decoded,
@@ -1768,7 +1807,7 @@ impl AppController {
             special: Special::None,
             gvr,
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::default(),
             detail: None,
             decoded: false,
@@ -1902,7 +1941,7 @@ impl AppController {
             special: Special::None,
             gvr: gvr.clone(),
             containers_of: None,
-            table_fallback: false,
+            partial: false,
             store: Arc::default(),
             detail: None,
             decoded: false,

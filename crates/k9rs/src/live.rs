@@ -7,14 +7,16 @@ use std::time::{Duration, Instant};
 
 use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
-use k9rs_resources::{Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage};
+use k9rs_resources::{
+    DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
+};
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::cluster::fetch_table;
+use crate::cluster::fetch_tables;
 use crate::drill::{RowFilter, row_matches};
 use crate::multi::Watch;
 use crate::pf;
@@ -50,6 +52,9 @@ pub struct LiveArgs {
     pub data_gvr: Gvr,
     /// Watch scope.
     pub scope: Scope,
+    /// The namespaces to list a server Table in (one per namespace of a
+    /// multi-namespace view).
+    pub list: Vec<Scope>,
     /// Is the resource namespaced.
     pub namespaced: bool,
     /// Descriptor, or `None` for the server-side Table fallback.
@@ -328,10 +333,16 @@ fn first_screen(objs: &[Arc<Value>]) -> Vec<Arc<Value>> {
 
 /// Run until the subscription closes (or the task is aborted).
 pub async fn run(mut a: LiveArgs) {
-    let table_mode = a.desc.is_none();
+    // Rows come from the server's Table for kinds without a descriptor, and
+    // for those whose columns need bodies that are not downloaded.
+    let table_mode = a
+        .desc
+        .as_ref()
+        .is_none_or(|d| d.source() == DataSource::ServerTable);
+    let server_columns = a.desc.is_none();
     let mut table_desc: Option<Arc<Descriptor>> = None;
-    if table_mode {
-        match fetch_table(&a.client, &a.data_gvr, &a.scope).await {
+    if server_columns {
+        match fetch_tables(&a.client, &a.data_gvr, &a.list).await {
             Ok(t) => {
                 table_desc = Some(Arc::new(Descriptor::from_table_columns(
                     a.data_gvr.clone(),
@@ -408,7 +419,6 @@ pub async fn run(mut a: LiveArgs) {
                 let Some(ev) = ev else { break };
                 match ev {
                     SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
-                    _ if table_mode => table_dirty = true,
                     SharedEvent::Init => init_buf.clear(),
                     SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
                     SharedEvent::InitDone => {
@@ -464,11 +474,20 @@ pub async fn run(mut a: LiveArgs) {
             }
             _ = tick.tick() => {
                 if table_mode {
+                    // The watch keeps the store (identities only); any change
+                    // to it makes the Table worth listing again.
+                    table_dirty |= reset || !pending.is_empty() || !deleted.is_empty();
+                    reset = false;
+                    pending.clear();
+                    deleted.clear();
                     if table_dirty && last_fetch.elapsed() >= TABLE_REFETCH {
                         table_dirty = false;
                         last_fetch = Instant::now();
-                        match fetch_table(&a.client, &a.data_gvr, &a.scope).await {
+                        match fetch_tables(&a.client, &a.data_gvr, &a.list).await {
                             Ok(t) => {
+                                let bound = (!server_columns)
+                                    .then(|| desc.with_server_cells(&t.column_definitions));
+                                let desc = bound.as_ref().unwrap_or(&desc);
                                 let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
                                 let rows: Vec<Arc<Row>> = t.rows.iter()
                                     .filter(|row| a.filter == RowFilter::None || passes(&row.object))
@@ -633,6 +652,7 @@ mod tests {
             view_gvr: Gvr::pods(),
             data_gvr: Gvr::pods(),
             scope: Scope::AllNamespaces,
+            list: vec![Scope::AllNamespaces],
             namespaced: true,
             desc: Some(Arc::new(desc.clone())),
             filter: RowFilter::None,

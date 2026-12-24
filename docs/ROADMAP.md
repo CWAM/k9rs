@@ -171,7 +171,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
   - incremental row deltas, batched per frame
   - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
-  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. No `metadata_watcher` for tables; Kubeconfig changes are watched; RBAC changes are not.
+  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. Secrets, config maps and kinds whose columns are all metadata are watched metadata-only (secrets and config maps take their other columns from the server `Table`); mixed views, xray and pulses still watch whole objects. Kubeconfig changes are watched. Changes to Roles and bindings drop cached access answers and update hints and RBAC-limited tables (where they cannot be watched, answers expire after a minute).
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
@@ -277,7 +277,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
   - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
-  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. No gutter for managed-field owners; the view is not live.
+  - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as does the Helm revision diff; `:diff` is a snapshot.
 - [ ] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512).
 
 **Workflows**
@@ -286,7 +286,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [x] File copy between a pod and your machine with progress, over a native tar stream (#658): `t` or `:cp`. Links are skipped.
 - [x] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969): `:create [kind]`, `ctrl-n`, `:apply <file>`.
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
-  - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret storage driver only.
+  - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret and ConfigMap storage drivers (not SQL).
 
 **Theming:** per-cluster skin selected by a regex (#1487), the system 16-colour theme (#1234), correct truecolor and 256-colour detection under tmux (#4285).
 

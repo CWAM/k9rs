@@ -187,7 +187,7 @@
   columns:
     - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
     - { name: NAME, path: .metadata.name }
-    - { name: DATA, fn: data_count, type: int }
+    - { name: DATA, fn: data_count, type: int, server: Data }
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   capabilities: [delete, describe, edit, yaml]
@@ -196,8 +196,8 @@
   columns:
     - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
     - { name: NAME, path: .metadata.name }
-    - { name: TYPE, path: .type }
-    - { name: DATA, fn: data_count, type: int }
+    - { name: TYPE, path: .type, server: Type }
+    - { name: DATA, fn: data_count, type: int, server: Data }
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   capabilities: [decode, delete, describe, edit, yaml]

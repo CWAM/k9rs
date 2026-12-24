@@ -46,6 +46,26 @@ pub async fn fetch_table(client: &Client, gvr: &Gvr, scope: &Scope) -> Result<Se
     serde_json::from_value(v).map_err(|e| format!("bad Table response: {e}"))
 }
 
+/// [`fetch_table`] over several namespaces, as one table. A namespace that
+/// cannot be listed is left out; it is an error only if all of them fail.
+pub async fn fetch_tables(
+    client: &Client,
+    gvr: &Gvr,
+    scopes: &[Scope],
+) -> Result<ServerTable, String> {
+    let lists = scopes.iter().map(|s| fetch_table(client, gvr, s));
+    let mut table: Option<ServerTable> = None;
+    let mut error = None;
+    for listed in futures::future::join_all(lists).await {
+        match (listed, &mut table) {
+            (Ok(t), Some(all)) => all.rows.extend(t.rows),
+            (Ok(t), None) => table = Some(t),
+            (Err(e), _) => error = Some(e),
+        }
+    }
+    table.ok_or_else(|| error.unwrap_or_else(|| "no namespace to list".to_owned()))
+}
+
 /// GET one object.
 pub async fn fetch_object(
     client: &Client,

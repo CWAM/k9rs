@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use k9rs_config::{Env, paths};
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
+use k9rs_tui::DetailFeed;
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::normalize;
@@ -81,6 +82,8 @@ struct ViewMeta {
     title: String,
     /// Text of a detail view (what `c` copies).
     text: Option<String>,
+    /// Live detail views: where later content (and what to copy) comes from.
+    feed: Option<DetailFeed>,
     /// Keys taken over by `override: true` plugins.
     overrides: Vec<Key>,
     /// Saved filters of a table's kind.
@@ -95,6 +98,7 @@ impl ViewMeta {
             hints: Vec::new(),
             title: String::new(),
             text: None,
+            feed: None,
             overrides: Vec::new(),
             saved: Vec::new(),
         }
@@ -352,13 +356,15 @@ impl Root {
     }
 
     /// The shell owns the view; replace it in place (keeps depth).
-    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>) {
+    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>, feed: Option<DetailFeed>) {
         let title = self
             .views
             .last()
             .map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
         // In place, so that the scroll position stays.
-        if gutter.is_none() && self.shell.replace_top_text(&text) {
+        // A live view is rebuilt, or its feed would write over the new text.
+        let live = self.views.last().is_some_and(|m| m.feed.is_some());
+        if gutter.is_none() && !live && self.shell.replace_top_text(&text) {
             if let Some(m) = self.views.last_mut() {
                 m.text = Some(text);
             }
@@ -372,9 +378,13 @@ impl Root {
         if let Some(g) = gutter {
             v = v.with_gutter(g);
         }
+        if let Some(f) = &feed {
+            v = v.with_feed(f.clone());
+        }
         self.shell.push(Box::new(v));
         if let Some(m) = self.views.last_mut() {
             m.text = Some(text);
+            m.feed = feed;
         }
     }
 
@@ -426,16 +436,23 @@ impl Root {
                 UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
                 UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
                 UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
-                UiCmd::SetDetailText(text) => self.replace_detail(text, None),
-                UiCmd::SetDiff { text, gutter } => self.replace_detail(text, Some(gutter)),
+                UiCmd::SetDetailText(text) => self.replace_detail(text, None, None),
+                UiCmd::SetDiff { text, gutter, feed } => {
+                    self.replace_detail(text, Some(gutter), Some(feed));
+                }
                 UiCmd::PushDiff {
                     title,
                     text,
                     gutter,
+                    feed,
                 } => {
-                    let v = self.detail_view(&title, &text).with_gutter(gutter);
+                    let mut v = self.detail_view(&title, &text).with_gutter(gutter);
+                    if let Some(f) = &feed {
+                        v = v.with_feed(f.clone());
+                    }
                     let meta = ViewMeta {
                         title,
+                        feed,
                         text: Some(text),
                         ..ViewMeta::new(Kind::Detail)
                     };
@@ -828,7 +845,13 @@ impl Root {
                 Some(CtlMsg::ToggleDecode)
             }
             (Kind::Detail, KeyCode::Char('c')) if press.allows("detail.copy") => {
-                let text = self.views.last().and_then(|v| v.text.clone());
+                // A live view copies what it shows now.
+                let text = self.views.last().and_then(|v| {
+                    v.feed
+                        .as_ref()
+                        .and_then(DetailFeed::text)
+                        .or(v.text.clone())
+                });
                 return text.map_or_else(Vec::new, |t| self.copy("view", &t));
             }
             (Kind::Log, KeyCode::Char(c)) => match Window::from_key(c) {

@@ -78,6 +78,10 @@ const BUILTIN: &[Row] = &[
     ("apps", "v1", "daemonsets", "DaemonSet", "daemonset", true, &["ds"], &["all"]),
     ("batch", "v1", "jobs", "Job", "job", true, &[], &["all"]),
     ("batch", "v1", "cronjobs", "CronJob", "cronjob", true, &["cj"], &["all"]),
+    ("rbac.authorization.k8s.io", "v1", "roles", "Role", "role", true, &[], &[]),
+    ("rbac.authorization.k8s.io", "v1", "rolebindings", "RoleBinding", "rolebinding", true, &[], &[]),
+    ("rbac.authorization.k8s.io", "v1", "clusterroles", "ClusterRole", "clusterrole", false, &[], &[]),
+    ("rbac.authorization.k8s.io", "v1", "clusterrolebindings", "ClusterRoleBinding", "clusterrolebinding", false, &[], &[]),
     ("apiextensions.k8s.io", "v1", "customresourcedefinitions", "CustomResourceDefinition", "customresourcedefinition", false, &["crd", "crds"], &[]),
 ];
 

@@ -98,7 +98,7 @@ review from every crate owner.
 | `Row { key, cells, health, labels }`, `Health { Ok, Warn, Error, Completed, Unknown }` | `k9rs_core::table` | `cells` is index-aligned with the columns. |
 | `Delta { Reset(Vec<Row>), Upsert(Vec<Row>), Delete(Vec<ObjectKey>) }` | `k9rs_core::table` | `Delta::apply(&mut Vec<Row>)`; `RowStore` (IndexMap, O(1) upsert/delete) is the single owner of applying deltas; `sort_rows(rows, col, desc)` (Missing last, `(ns, name)` tiebreak). |
 | `WatchEvent { Init, InitApply(Value), InitDone, Apply(Value), Delete(Value), Status(ConnState) }` | `k9rs_core::event` | Mirrors kube's `watcher::Event` with raw objects. |
-| `ConnState { Connecting, Live, Reconnecting{attempt}, Stale{since}, Failed(String) }` | `k9rs_core::event` | |
+| `ConnState { Connecting, Live, Reconnecting{attempt}, Stale{since}, Forbidden(String), Failed(String) }` | `k9rs_core::event` | |
 | `Action` (TEA) | `k9rs_core::action` | `Quit, Tick, Render, Resize, Key(Key), Navigate(Gvr, Scope), SetFilter, Command, Error, Status, SetColumns, TableDelta, ConnState`. No crossterm types. |
 | `Key { code: KeyCode, ctrl, alt, shift }` | `k9rs_core::action` | Terminal-agnostic. `k9rs-tui::input` maps crossterm → `Action`. |
 | `Error` | `k9rs_core::error` | `InvalidGvr`, `InvalidQuantity`. Other crates define their own error enums. |
@@ -191,7 +191,7 @@ actions, which are queued rather than handled recursively.
 | `state.yaml` reading and writing | `k9rs_config::state::StateFile` |
 | Label selectors: parsing, matching, JSON object ↔ string | `k9rs_filter::{LabelSelector, selector_string, equality_selector, labels_of}` |
 | GET of JSON documents; event lists by involved object | `k9rs_kube::fetch::{get_json, list_events}` |
-| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors) |
+| Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors; `watch_permissions` drops answers when RBAC changes) |
 | `metrics.k8s.io` quantities → usage samples | `k9rs_resources::{pod_usage, node_usage}` |
 | Hiding `managedFields` from a reader | `k9rs_resources::strip_managed_fields` |
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |

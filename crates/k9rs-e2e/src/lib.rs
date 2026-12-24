@@ -107,7 +107,7 @@ impl Snapshot {
 /// Drain `sub` until the first `InitDone`.
 ///
 /// # Errors
-/// A descriptive message on timeout, closed stream or `Failed` status. The message includes the
+/// A descriptive message on timeout, closed stream or `Failed`/`Forbidden` status. The message includes the
 /// events seen so far to ease debugging.
 pub async fn initial_snapshot(
     sub: &mut Subscription,
@@ -123,6 +123,9 @@ pub async fn initial_snapshot(
                 Some(WatchEvent::Init) => snap.objects.clear(),
                 Some(WatchEvent::Status(ConnState::Failed(m))) => {
                     return Err(format!("failed: {m}"));
+                }
+                Some(WatchEvent::Status(ConnState::Forbidden(m))) => {
+                    return Err(format!("forbidden: {m}"));
                 }
                 Some(WatchEvent::Status(s)) => {
                     if matches!(s, ConnState::Reconnecting { .. }) {

@@ -354,3 +354,102 @@ async fn synthetic_pods() {
     let (_, v) = get_json(&api, "/api/v1/pods?labelSelector=tier%3Dload").await;
     assert_eq!(v["items"].as_array().unwrap().len(), 250);
 }
+
+/// `(type, name)` of each event line of a watch response.
+fn events(body: &str) -> Vec<(String, String)> {
+    body.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .map(|e| {
+            let name = e["object"]["metadata"]["name"].as_str().unwrap_or_default();
+            (
+                e["type"].as_str().unwrap_or_default().to_owned(),
+                name.to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_object_leaving_or_entering_the_selector_is_deleted_or_added() {
+    let api = start().await;
+    let pods = api.store().find("", "v1", "pods").expect("pods");
+    let relabel = |app: &'static str| {
+        api.store()
+            .update(&pods, Some("default"), "crashloop", |p| {
+                p["metadata"]["labels"]["tier"] = app.into();
+                Ok(())
+            })
+            .expect("update");
+    };
+    let rv = api.store().rv();
+    for tier in ["a", "a", "b", "b", "a"] {
+        relabel(tier);
+    }
+    let path = format!(
+        "/api/v1/namespaces/default/pods?watch=true&timeoutSeconds=1&resourceVersion={rv}&labelSelector=tier%3Da"
+    );
+    let (_, body) = call(&api, "GET", &path, "application/json", "", "").await;
+    let kinds: Vec<String> = events(&body).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, ["ADDED", "MODIFIED", "DELETED", "ADDED"], "{body}");
+}
+
+#[tokio::test]
+async fn lists_with_selectors_are_paged_over_the_matching_objects() {
+    let api = start().await;
+    let (_, all) = get_json(&api, "/api/v1/pods?labelSelector=app%3Dweb").await;
+    let total = all["items"].as_array().expect("items").len();
+    assert!(total >= 2, "{all}");
+    let mut seen = 0;
+    let mut next = String::new();
+    loop {
+        let path = format!("/api/v1/pods?labelSelector=app%3Dweb&limit=1&continue={next}");
+        let (_, page) = get_json(&api, &path).await;
+        let items = page["items"].as_array().expect("items");
+        assert_eq!(items.len(), 1, "a page is full until the last: {page}");
+        seen += items.len();
+        match page["metadata"]["continue"].as_str() {
+            Some(t) if !t.is_empty() => next = t.to_owned(),
+            _ => break,
+        }
+    }
+    assert_eq!(seen, total);
+}
+
+#[tokio::test]
+async fn controllers_recreate_a_deleted_replicaset_pod() {
+    let opts = Options {
+        controllers: true,
+        ..Options::default()
+    };
+    let api = FakeApi::start(opts).await.expect("start").1;
+    let web = || async {
+        let (_, list) = get_json(
+            &api,
+            "/api/v1/namespaces/default/pods?labelSelector=app%3Dweb",
+        )
+        .await;
+        list["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|p| {
+                p["metadata"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = web().await;
+    let victim = before.first().expect("a web pod").clone();
+    let path = format!("/api/v1/namespaces/default/pods/{victim}");
+    call(&api, "DELETE", &path, "application/json", "", "").await;
+    for _ in 0..100 {
+        let now = web().await;
+        if now.len() == before.len() && !now.contains(&victim) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no replacement: {:?}", web().await);
+}

@@ -89,8 +89,8 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
 | `x` | decode or encode a secret (YAML) |
-| `shift-d` | diff against last-applied, and back |
-| `m` | show managed fields (YAML) |
+| `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line |
+| `m` | show managed fields (YAML); in the diff: hide or show the field managers |
 | `a` | all values (Helm values) |
 
 ## Port-forwards

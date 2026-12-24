@@ -94,6 +94,36 @@ fn forbidden_cluster_wide_listing_falls_back_to_known_namespaces() {
 }
 
 #[test]
+fn a_changed_role_binding_lifts_the_rbac_limit_of_an_open_table() {
+    let opts = Options {
+        deny: vec!["list:pods:@cluster".into(), "watch:pods:@cluster".into()],
+        ..Options::default()
+    };
+    let Some(s) = Session::start(opts, &["-A"]) else {
+        return;
+    };
+    s.term.expect("limited by RBAC");
+    s.term.expect("crashloop");
+    // The user is granted the cluster-wide list: a binding appears.
+    s.api.set_deny(&[]);
+    let store = s.api.store();
+    let res = store
+        .find("rbac.authorization.k8s.io", "v1", "clusterrolebindings")
+        .expect("known resource");
+    let binding = serde_json::json!({
+        "apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding",
+        "metadata": {"name": "grant"},
+        "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole",
+                    "name": "view"},
+    });
+    store.create(&res, None, binding).expect("create");
+    s.term.expect("your permissions changed");
+    s.term.expect_gone("limited by RBAC");
+    // Pods of other namespaces are listed now.
+    s.term.expect("kube-system");
+}
+
+#[test]
 fn read_only_can_be_switched_on_and_off_with_a_confirmation() {
     let Some(mut s) = Session::start_ready() else {
         return;

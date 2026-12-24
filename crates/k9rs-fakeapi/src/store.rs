@@ -55,6 +55,9 @@ pub struct Event {
     pub key: Key,
     /// The object after the change (before, for deletes).
     pub obj: Value,
+    /// The object before a modification: a watch with selectors needs it to
+    /// tell that one stopped or started matching.
+    pub old: Option<Value>,
 }
 
 /// An error that renders as a Kubernetes `Status`.
@@ -229,7 +232,7 @@ impl Store {
         )
     }
 
-    /// One page of at most `limit` objects, starting after the object
+    /// One page of at most `limit` objects that `keep` accepts, starting after the object
     /// `(namespace, name)` named by `after`. Returns the current resource
     /// version, the page and, if more objects follow, the cursor of the next page.
     /// Only the objects of the page are cloned.
@@ -240,6 +243,7 @@ impl Store {
         ns: Option<&str>,
         after: Option<(&str, &str)>,
         limit: usize,
+        keep: impl Fn(&Value) -> bool,
     ) -> (u64, Vec<Value>, Option<(String, String)>) {
         let g = self.lock();
         let start = match after {
@@ -256,7 +260,8 @@ impl Store {
             .range((start, Bound::Unbounded))
             .take_while(|(k, _)| {
                 k.group == group && k.plural == plural && ns.is_none_or(|n| k.ns == n)
-            });
+            })
+            .filter(|(_, v)| keep(v));
         let mut items = Vec::new();
         let mut last = None;
         for (k, v) in rest.by_ref().take(limit) {
@@ -452,17 +457,19 @@ fn commit(
 ) -> Value {
     g.rv += 1;
     obj["metadata"]["resourceVersion"] = json!(g.rv.to_string());
-    if kind == EvKind::Deleted {
-        // Mirrors the real server: the delete event carries the final state.
+    // Mirrors the real server: the delete event carries the final state.
+    let old = if kind == EvKind::Deleted {
+        None
     } else {
-        g.objects.insert(key.clone(), obj.clone());
-    }
+        g.objects.insert(key.clone(), obj.clone())
+    };
     refresh_crds(g, &key);
     let ev = Arc::new(Event {
         rv: g.rv,
         kind,
         key,
         obj: obj.clone(),
+        old,
     });
     g.history.push_back(ev.clone());
     while g.history.len() > HISTORY {

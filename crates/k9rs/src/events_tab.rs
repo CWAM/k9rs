@@ -159,7 +159,8 @@ pub async fn run(
                 Delta::Delete(vec![k])
             }
             WatchEvent::Status(c) => {
-                if let k9rs_core::ConnState::Failed(why) = &c {
+                if let k9rs_core::ConnState::Failed(why) | k9rs_core::ConnState::Forbidden(why) = &c
+                {
                     let _ = tx.send(Action::Error(format!("cannot watch events: {why}")));
                 }
                 let _ = tx.send(Action::ConnState(c));

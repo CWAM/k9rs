@@ -30,9 +30,9 @@ use k9rs_core::{Action, Gvr, Key, ObjectKey};
 use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResult, Propagation};
 use k9rs_kube::{AccessCache, Discovery};
 use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
-use k9rs_resources::Descriptor;
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
 use k9rs_resources::descriptor::Capability;
+use k9rs_resources::{DataSource, Descriptor};
 use k9rs_tui::keymap::{Preset, ids, normalize};
 
 use crate::keys::{Keys, Press};
@@ -438,9 +438,25 @@ impl ViewCtx {
         Some(Arc::new(generic))
     }
 
-    fn object(&self, ns: Option<&str>, name: &str) -> Option<Arc<Value>> {
+    /// The whole object of a row. The store holds it only for kinds whose
+    /// rows are rendered from whole objects; secrets, config maps and tables
+    /// without a descriptor keep less (#4248), so those are fetched.
+    async fn object(&self, ns: Option<&str>, name: &str) -> Result<Arc<Value>, String> {
+        let whole = self
+            .descriptor
+            .as_ref()
+            .is_some_and(|d| d.source() == DataSource::Full);
+        if !whole {
+            let fetched = cluster::fetch_object(&self.client, &self.gvr, ns, name).await;
+            return fetched.map(Arc::new);
+        }
         let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
-        st.get(&(ns.map(str::to_owned), name.to_owned())).cloned()
+        st.get(&(ns.map(str::to_owned), name.to_owned()))
+            .cloned()
+            .ok_or_else(|| {
+                let at = ns.map(|n| format!("{n}/")).unwrap_or_default();
+                format!("{at}{name} is gone")
+            })
     }
 
     fn scope_ctx(&self) -> ScopeCtx<'_> {
@@ -957,16 +973,9 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
 
 async fn edit(ctx: &ViewCtx, rt: &Runtime, io: &Io, t: &Target) {
     let ns = t.ns.as_deref();
-    // A table without a descriptor holds only what its rows show.
-    let obj = if ctx.descriptor.is_none() {
-        match cluster::fetch_object(&ctx.client, &ctx.gvr, ns, &t.name).await {
-            Ok(o) => o,
-            Err(e) => return io.error(e),
-        }
-    } else if let Some(o) = ctx.object(ns, &t.name) {
-        (*o).clone()
-    } else {
-        return io.error(format!("{} is gone", t.label()));
+    let obj = match ctx.object(ns, &t.name).await {
+        Ok(o) => (*o).clone(),
+        Err(e) => return io.error(e),
     };
     let slot = rt.drafts.slot(&[
         ctx.cluster.context.as_deref().unwrap_or_default(),
@@ -1074,8 +1083,9 @@ fn replicas_of(obj: &Value) -> i64 {
 }
 
 async fn scale(ctx: &ViewCtx, io: &Io, t: &Target) {
-    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
-        return io.error(format!("{} is gone", t.label()));
+    let obj = match ctx.object(t.ns.as_deref(), &t.name).await {
+        Ok(o) => o,
+        Err(e) => return io.error(e),
     };
     let form = InputDialog::new(
         format!(
@@ -1124,8 +1134,9 @@ pub fn containers_of(obj: &Value) -> Vec<(String, String)> {
 }
 
 async fn set_image(ctx: &ViewCtx, io: &Io, t: &Target) {
-    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
-        return io.error(format!("{} is gone", t.label()));
+    let obj = match ctx.object(t.ns.as_deref(), &t.name).await {
+        Ok(o) => o,
+        Err(e) => return io.error(e),
     };
     let cs = containers_of(&obj);
     let Some((first_name, first_image)) = cs.first().cloned() else {
@@ -1197,8 +1208,9 @@ async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
 }
 
 async fn suspend(ctx: &ViewCtx, io: &Io, t: &Target) {
-    let Some(obj) = ctx.object(t.ns.as_deref(), &t.name) else {
-        return io.error(format!("{} is gone", t.label()));
+    let obj = match ctx.object(t.ns.as_deref(), &t.name).await {
+        Ok(o) => o,
+        Err(e) => return io.error(e),
     };
     let now = obj
         .pointer("/spec/suspend")

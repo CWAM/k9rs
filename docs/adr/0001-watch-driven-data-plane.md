@@ -51,7 +51,7 @@ Not everything is watchable, so each source of change gets its own mechanism:
 | CPU and memory metrics | `metrics.k8s.io` has no watch, so it is polled, and only while a metrics column or chart is visible. The default interval is 15 s, matching metrics-server's default resolution, and it can be configured | 15 s |
 | Logs | A follow stream per container. On disconnect, reconnect with `sinceTime` from the last line seen | < 1 s |
 | Time-based columns (AGE, LAST SEEN) | A local 1 s tick re-formats only the visible cells. No network | 1 s |
-| Your permissions (RBAC) | Cached `SelfSubjectAccessReview` answers, invalidated on a context switch, on any `403`, and every 5 min | ≤ 5 min |
+| Your permissions (RBAC) | Cached `SelfSubjectAccessReview` answers, dropped on a context switch, on any `403`, when a Role or binding changes (metadata watch), and after 5 min (1 min where those cannot be watched) | ≤ 1 s watched, ≤ 1 min otherwise |
 | Kubeconfig files and k9rs config | A file watcher (`notify`) on every referenced kubeconfig and the config dir. Contexts, skins and keymaps reload live. Credentials refresh through exec plugins on a `401` | < 1 s |
 | Connection loss | Watch errors and timeouts switch the status bar to *reconnecting…* or *stale since 14:02:11*. Rows are dimmed, not cleared, until the stream resumes | — |
 

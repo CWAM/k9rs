@@ -11,9 +11,11 @@
 //!   forbidden and its namespaced subscribers move to per-namespace watches.
 //! * Connection trouble surfaces as [`WatchEvent::Status`]; stored rows are kept.
 //!
-//! Subscriber channels are unbounded so one slow view cannot stall the others;
-//! views are expected to coalesce events per frame.
-//! TODO(phase-2): coalesce queued upserts per object for lagging subscribers.
+//! Subscriber channels are unbounded so one slow view cannot stall the others.
+//! A [`SharedSubscription::recv_shared`] subscriber that lags has at most one
+//! added-or-modified event per object waiting, which yields the newest version,
+//! so its queue does not grow with the rate of updates. (Readers of the raw
+//! [`SharedSubscription::rx`] get every event.)
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -82,6 +84,8 @@ struct Subscriber {
     /// Reads through [`SharedSubscription::recv_shared`]: added and modified
     /// objects are announced by identity only, not copied into the channel.
     shared: bool,
+    /// Shared subscribers: objects with an `Apply` waiting in the channel.
+    queued: HashSet<ObjId>,
 }
 
 /// What [`SharedSubscription::recv_shared`] yields: [`WatchEvent`] with the
@@ -135,6 +139,18 @@ impl Subscriber {
     fn send_object(&self, event: fn(Value) -> WatchEvent, obj: &Value) -> bool {
         self.send(event(if self.shared { stub(obj) } else { obj.clone() }))
     }
+
+    /// Announce a live change. A shared subscriber that has not yet read the
+    /// last announcement of this object will find the new version through it.
+    fn send_apply(&mut self, obj: &Value) -> bool {
+        if self.shared
+            && let Some(id) = identity(obj)
+            && !self.queued.insert(id)
+        {
+            return !self.tx.is_closed();
+        }
+        self.send_object(WatchEvent::Apply, obj)
+    }
 }
 
 struct Watch {
@@ -161,10 +177,24 @@ impl Watch {
         self.subscribers.len() != before
     }
 
-    /// Fan an added or modified object out to the subscribers that want it.
-    fn broadcast_object(&mut self, event: fn(Value) -> WatchEvent, obj: &Value) {
+    /// Fan an object of a (re)list out to the subscribers that want it.
+    fn broadcast_listed(&mut self, obj: &Value) {
         self.subscribers
-            .retain(|_, s| !s.wants(obj) || s.send_object(event, obj));
+            .retain(|_, s| !s.wants(obj) || s.send_object(WatchEvent::InitApply, obj));
+    }
+
+    /// Fan an added or modified object out to the subscribers that want it.
+    fn broadcast_apply(&mut self, obj: &Value) {
+        self.subscribers
+            .retain(|_, s| !s.wants(obj) || s.send_apply(obj));
+    }
+
+    /// A deletion is queued after any pending `Apply` of the object, so a
+    /// recreation must be announced again.
+    fn forget_queued(&mut self, id: &ObjId) {
+        for s in self.subscribers.values_mut() {
+            s.queued.remove(id);
+        }
     }
 
     fn set_conn(&mut self, conn: ConnState) {
@@ -311,6 +341,7 @@ impl ReflectorManager {
             tx,
             ns,
             shared: false,
+            queued: HashSet::new(),
         };
         attach(&self.inner, &mut st, key, id, sub);
         drop(st);
@@ -438,21 +469,27 @@ impl SharedSubscription {
     }
 
     fn resolve(&self, ev: WatchEvent) -> Option<SharedEvent> {
-        let object = |v: Value| -> Option<Arc<Value>> {
+        // `live`: an `Apply`, whose pending mark is cleared under the same lock
+        // that reads the store, so no later version goes unannounced.
+        let object = |v: Value, live: bool| -> Option<Arc<Value>> {
             let id = stub_identity(&v).or_else(|| identity(&v));
             let stored = id.and_then(|id| {
                 let inner = self.manager.upgrade()?;
-                let st = inner.lock();
-                let watch = st.watches.get(st.index.get(&self.id)?)?;
+                let mut st = inner.lock();
+                let State { watches, index, .. } = &mut *st;
+                let watch = watches.get_mut(index.get(&self.id)?)?;
+                if live && let Some(s) = watch.subscribers.get_mut(&self.id) {
+                    s.queued.remove(&id);
+                }
                 watch.store.get(&id).cloned()
             });
             stored.or_else(|| v.is_object().then(|| Arc::new(v)))
         };
         Some(match ev {
             WatchEvent::Init => SharedEvent::Init,
-            WatchEvent::InitApply(o) => SharedEvent::InitApply(object(o)?),
+            WatchEvent::InitApply(o) => SharedEvent::InitApply(object(o, false)?),
             WatchEvent::InitDone => SharedEvent::InitDone,
-            WatchEvent::Apply(o) => SharedEvent::Apply(object(o)?),
+            WatchEvent::Apply(o) => SharedEvent::Apply(object(o, true)?),
             WatchEvent::Delete(o) => SharedEvent::Delete(o),
             WatchEvent::Status(c) => SharedEvent::Status(c),
         })
@@ -644,7 +681,7 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
             w.broadcast(&WatchEvent::Init, None);
             let objs: Vec<Arc<Value>> = w.store.values().cloned().collect();
             for o in objs {
-                w.broadcast_object(WatchEvent::InitApply, &o);
+                w.broadcast_listed(&o);
             }
             w.broadcast(&WatchEvent::InitDone, None);
             tracing::debug!(
@@ -662,11 +699,12 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
             if let Some(id) = identity(&obj) {
                 w.store.insert(id, Arc::clone(&obj));
             }
-            w.broadcast_object(WatchEvent::Apply, &obj);
+            w.broadcast_apply(&obj);
         }
         Ev::Delete(obj) => {
             if let Some(id) = identity(&obj) {
                 w.store.remove(&id);
+                w.forget_queued(&id);
             }
             w.broadcast(&WatchEvent::Delete(obj.clone()), Some(&obj));
         }
@@ -689,7 +727,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
     // The current task is `w.pump`; just forget it. Abort only the idle timer.
     w.pump = None;
     w.abort_tasks();
-    let failed = ConnState::Failed(format!("forbidden: {message}"));
+    let failed = ConnState::Forbidden(message.to_owned());
     if key.scope == ScopeKey::All {
         st.forbidden.insert(key.gvr.clone());
     }
@@ -707,6 +745,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
                     tx: sub.tx,
                     ns: None,
                     shared: sub.shared,
+                    queued: sub.queued,
                 };
                 attach(inner, &mut st, nk, id, moved);
             }
@@ -719,6 +758,11 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
 
 // Keep `Gvr`-keyed helpers visible to the discovery module.
 impl ReflectorManager {
+    /// Try cluster-wide watches again for kinds that answered `403` before.
+    pub fn forget_forbidden(&self) {
+        self.inner.lock().forbidden.clear();
+    }
+
     /// `true` if cluster-wide listing of `gvr` was found to be forbidden.
     pub fn is_cluster_wide_forbidden(&self, gvr: &Gvr) -> bool {
         self.inner.lock().forbidden.contains(gvr)

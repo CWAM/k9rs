@@ -2,15 +2,16 @@
 //! reach the controller's state without widening its API).
 
 use crate::keys::Press;
-use crate::multi::{Namespaces, Watch};
+use crate::multi::Namespaces;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
+use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
-use k9rs_tui::{ProgressDialog, ProgressLines, Selection, TreeView};
+use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -19,6 +20,7 @@ use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::diff_view;
 use crate::helm_view::{self, Content, Page, SharedHelm};
 use crate::live::TaskGuard;
+use crate::live_diff::LiveDiff;
 use crate::msg::{Intent, UiCmd};
 use crate::xray::{SharedTree, Xray};
 
@@ -36,7 +38,7 @@ pub(super) enum Extra {
         content: Content,
     },
     /// A YAML view showing the diff against last-applied.
-    LastApplied,
+    LastApplied(LiveDiff),
 }
 
 /// A view with every field at rest.
@@ -48,7 +50,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         special: Special::None,
         gvr,
         containers_of: None,
-        table_fallback: false,
+        partial: false,
         store: Arc::default(),
         detail: None,
         decoded: false,
@@ -88,16 +90,8 @@ impl AppController {
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &k9rs_helm::rows::gvr());
-        let mgr = live.session.reflectors();
-        let sub = Watch::new(
-            listed
-                .scopes()
-                .iter()
-                .map(|s| {
-                    mgr.subscribe_metadata_selected(&helm_view::secrets_gvr(), s, "owner=helm")
-                })
-                .collect(),
-        );
+        let storage =
+            helm_view::Storage::subscribe(live.session.reflectors(), &listed, "owner=helm");
         let ns = match &scope {
             Scope::Namespace(n) => Some(n.clone()),
             _ => None,
@@ -113,7 +107,7 @@ impl AppController {
         let task = tokio::spawn(helm_view::run_table(helm_view::TableArgs {
             view: vg.clone(),
             page: page.clone(),
-            sub,
+            storage,
             data: data.clone(),
             client: live.session.client().clone(),
             tx: self.actions.clone(),
@@ -125,7 +119,7 @@ impl AppController {
             special: Special::Helm,
             extra: Extra::Helm { page, data },
             task: Some(TaskGuard(task)),
-            ..blank(ViewKind::Table, helm_view::secrets_gvr())
+            ..blank(ViewKind::Table, helm_view::storage_gvr(Driver::Secret))
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -133,7 +127,7 @@ impl AppController {
         });
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
-        self.check_rbac(&helm_view::secrets_gvr(), &listed);
+        self.check_rbac(&helm_view::storage_gvr(Driver::Secret), &listed);
     }
 
     /// The revision a row key of the top helm table stands for.
@@ -181,14 +175,25 @@ impl AppController {
     }
 
     async fn helm_detail(&mut self, key: &str, content: Content) {
-        let Some((_, data, meta)) = self.helm_row(key) else {
+        let Some((page, data, meta)) = self.helm_row(key) else {
             return;
         };
-        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
-            return;
-        };
+        let Some(live) = &self.live else { return };
+        let mgr = live.session.reflectors().clone();
+        let client = live.session.client().clone();
         match helm_view::load(&client, &data, &meta).await {
-            Ok(release) => self.push_helm_detail(release, content),
+            Ok(release) => {
+                let follow = matches!(content, Content::Diff(_)).then(|| helm_view::DiffSource {
+                    mgr,
+                    client,
+                    data,
+                    id: meta.id.clone(),
+                    // From the releases table the diff follows upgrades; a
+                    // history row stays on its revision.
+                    revision: matches!(page, Page::History(_)).then_some(meta.revision),
+                });
+                self.push_helm_detail(release, content, follow);
+            }
             Err(e) => self.err(e),
         }
     }
@@ -220,17 +225,35 @@ impl AppController {
         }
     }
 
-    fn push_helm_detail(&mut self, release: Arc<k9rs_helm::Release>, content: Content) {
+    fn push_helm_detail(
+        &mut self,
+        release: Arc<k9rs_helm::Release>,
+        content: Content,
+        follow: Option<helm_view::DiffSource>,
+    ) {
         let (title, text, gutter) = helm_view::render(&release, &content);
+        // A diff stays current while it is open.
+        let feed = follow.map(|source| {
+            let feed = DetailFeed::default();
+            let task = tokio::spawn(helm_view::follow_diff(
+                source,
+                feed.clone(),
+                self.actions.clone(),
+            ));
+            (feed, TaskGuard(task))
+        });
+        let (feed, task) = feed.unzip();
         self.views.push(ViewState {
+            task,
             extra: Extra::HelmDetail { release, content },
-            ..blank(ViewKind::Detail, helm_view::secrets_gvr())
+            ..blank(ViewKind::Detail, helm_view::storage_gvr(Driver::Secret))
         });
         match gutter {
             Some(gutter) => self.ui(UiCmd::PushDiff {
                 title,
                 text,
                 gutter,
+                feed,
             }),
             None => self.ui(UiCmd::PushDetail { title, text }),
         }
@@ -281,6 +304,7 @@ impl AppController {
             } else {
                 HelmAction::Uninstall
             },
+            driver: meta.driver,
             id: meta.id,
             context: live.context.clone(),
             kubeconfig: sources.join(if cfg!(windows) { ";" } else { ":" }),
@@ -412,38 +436,47 @@ impl AppController {
     /// `shift-d` in a YAML view: diff against last-applied, and back.
     pub(super) fn toggle_diff(&mut self) {
         let Some(top) = self.views.last() else { return };
-        let Some(obj) = top.detail.as_ref().map(|d| &d.obj) else {
+        let Some(obj) = top.detail.as_ref().map(|d| d.obj.clone()) else {
             return;
         };
-        if matches!(top.extra, Extra::LastApplied) {
+        if matches!(top.extra, Extra::LastApplied(_)) {
             self.clear_diff();
             self.refresh_detail();
             return;
         }
-        let kind = self
-            .live
-            .as_ref()
-            .and_then(|l| l.discovery.get(&top.gvr))
+        let Some(live) = &self.live else { return };
+        let kind = live
+            .discovery
+            .get(&top.gvr)
             .map(|i| i.kind.clone())
             .unwrap_or_default();
-        let Some((text, gutter)) = diff_view::last_applied(obj, &top.gvr.api_version(), &kind)
+        let client = live.session.client().clone();
+        let Some((diff, text, gutter)) =
+            LiveDiff::open(client, &top.gvr, kind, obj, self.actions.clone())
         else {
             self.act(k9rs_core::Action::Status(
                 "no last-applied-configuration annotation".into(),
             ));
             return;
         };
+        let feed = diff.feed();
         if let Some(top) = self.views.last_mut() {
-            top.extra = Extra::LastApplied;
+            top.extra = Extra::LastApplied(diff);
         }
-        self.ui(UiCmd::SetDiff { text, gutter });
+        self.ui(UiCmd::SetDiff { text, gutter, feed });
     }
 
-    /// The YAML view shows plain text again.
+    /// The YAML view shows plain text again, of the object as the diff last saw
+    /// it.
     pub(super) fn clear_diff(&mut self) {
-        if let Some(top) = self.views.last_mut()
-            && matches!(top.extra, Extra::LastApplied)
-        {
+        let Some(top) = self.views.last_mut() else {
+            return;
+        };
+        if let Extra::LastApplied(diff) = &top.extra {
+            let obj = diff.object();
+            if let Some(detail) = &mut top.detail {
+                detail.obj = obj;
+            }
             top.extra = Extra::None;
         }
     }
@@ -567,6 +600,7 @@ impl AppController {
                     title: d.title,
                     text: d.text,
                     gutter: d.gutter,
+                    feed: None,
                 });
             }
             Err(e) => self.err(e),

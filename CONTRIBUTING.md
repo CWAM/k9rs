@@ -78,8 +78,8 @@ not touched. To run the server on its own (for `kubectl get`, say):
 cargo run -p k9rs-fakeapi -- --write-kubeconfig /tmp/fake-kubeconfig --churn
 ```
 
-The fake is not a cluster: it speaks plain HTTP, runs no controllers (a deleted pod is not
-recreated), answers exec, attach and port-forward with a stand-in, and treats strategic-merge patches as merge
+The fake is not a cluster: it speaks plain HTTP, runs no controllers (with `--controllers` a
+deleted pod of a ReplicaSet is recreated, nothing else), answers exec, attach and port-forward with a stand-in, and treats strategic-merge patches as merge
 patches. Use tier 3 for anything that depends on real API server behaviour.
 
 ### Tier 3: `cargo xtask e2e`

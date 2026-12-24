@@ -26,10 +26,6 @@ may have been fixed in passing; check before working on it.
 
 - **Mixed-kind views:** mutating actions, metrics, and an incremental (not full) re-render.
 - **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
-- **Helm:**
-  - the ConfigMap storage driver;
-  - subchart and `global` values merge for "all values";
-  - a live-refreshing diff view.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** not recorded in the view history, and no previous-instance form.
@@ -40,10 +36,10 @@ may have been fixed in passing; check before working on it.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
-  - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
+  - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not);
   - no column picker; RBAC-denied actions are refused when pressed, not greyed out;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
-  - diff: no managed-field owner gutter, not live; no `kubectl explain` browser;
+  - diff: `:diff` across namespaces or contexts is not live; no `kubectl explain` browser;
   - jump templates support only field and `index`;
   - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
@@ -95,7 +91,7 @@ See `docs/redundancy-report.md`. Open owners to decide:
 
 - **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
 - **e2e RBAC test will fail:** `k9rs-e2e/tests/rbac.rs` expects `Reconnecting`, but a 403 now gives `ConnState::Failed("forbidden: …")`. Fix the assertion and the module doc.
-- **fakeapi:** no controllers (deleted pods aren't recreated); list paging only without selectors; a watch never sends DELETED when an object stops matching its selector.
+- **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **`scale.rs` regression guard** (`k9rs-e2e/tests/scale.rs:60`) is not run by CI or xtask.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).
