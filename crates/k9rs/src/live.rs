@@ -737,7 +737,7 @@ mod tests {
             .map(|i| {
                 Arc::new(json!({"metadata": {
                     "name": format!("p{i:05}"), "namespace": "ns",
-                    "creationTimestamp": format!("2026-01-01T{:02}:{:02}:00Z", i / 60, i % 60),
+                    "creationTimestamp": format!("2026-01-{:02}T{:02}:{:02}:00Z", 1 + i / 1440, i / 60 % 24, i % 60),
                 }}))
             })
             .collect();
