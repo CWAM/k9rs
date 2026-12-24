@@ -25,7 +25,7 @@ may have been fixed in passing; check before working on it.
 
 - **Mixed-kind views:** no `EV` (warning) column; an `override: true` plugin of one kind takes its key from the rows of the others too.
 - **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
-- **XRay:** a custom resource that owns nothing is found only under a root of its own API group; `port-forward` and marking several nodes are not offered.
+- **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** not recorded in the view history, and no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
