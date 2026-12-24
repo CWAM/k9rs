@@ -96,6 +96,8 @@ fn err(e: &ApiError) -> Response {
 enum Route {
     Health,
     Version,
+    OpenApiIndex,
+    OpenApi(String),
     CoreRoot,
     GroupsRoot,
     Group(String),
@@ -117,6 +119,8 @@ fn route(store: &Store, path: &str) -> Route {
     let (group, version, rest): (String, String, &[&str]) = match segs.as_slice() {
         ["healthz" | "readyz" | "livez", ..] => return Route::Health,
         ["version"] => return Route::Version,
+        ["openapi", "v3"] => return Route::OpenApiIndex,
+        ["openapi", "v3", rest @ ..] => return Route::OpenApi(rest.join("/")),
         ["api"] => return Route::CoreRoot,
         ["apis"] => return Route::GroupsRoot,
         ["apis", g] => return Route::Group((*g).into()),
@@ -362,6 +366,11 @@ impl Ctx<'_> {
                         "gitCommit": "fake", "gitTreeState": "clean", "buildDate": "2026-01-01T00:00:00Z",
                         "goVersion": "go1.23", "compiler": "gc", "platform": "linux/amd64"}),
             ),
+            Route::OpenApiIndex => json_resp(200, &crate::openapi::index(store)),
+            Route::OpenApi(key) => match crate::openapi::document(store, &key) {
+                Some(doc) => json_resp(200, &doc),
+                None => err(&ApiError::not_found(format!("path {path}"))),
+            },
             Route::CoreRoot => self.core_root(),
             Route::GroupsRoot => self.groups_root(),
             Route::Group(g) => self.group(&g),

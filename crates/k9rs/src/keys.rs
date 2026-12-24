@@ -74,6 +74,7 @@ const TABLE: Fixed = &[
     ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
     ("table.xray", &["shift-x"]),
+    ("table.explain", &["ctrl-o"]),
     ("table.save", &["ctrl-s"]),
     ("namespace.all", &["0"]),
     ("namespace.favorite_1", &["1"]),
@@ -98,6 +99,7 @@ const DETAIL: Fixed = &[
     ("detail.managed", &["m"]),
     ("detail.decode", &["x"]),
     ("detail.copy", &["c"]),
+    ("detail.explain", &["ctrl-o"]),
 ];
 
 const LOGS: Fixed = &[
@@ -142,6 +144,7 @@ const PANELS: Fixed = &[
     ("nav.page_up", &["pageup"]),
     ("nav.page_down", &["pagedown"]),
     ("table.enter", &["enter"]),
+    ("panel.back", &["backspace"]),
     ("panel.next_tab", &["tab"]),
     ("capacity.sort_name", &["shift-n"]),
     ("capacity.sort_cpu", &["shift-c"]),

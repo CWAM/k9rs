@@ -24,6 +24,7 @@ mod churn;
 mod controllers;
 mod files;
 mod http;
+mod openapi;
 mod patch;
 mod registry;
 mod select;

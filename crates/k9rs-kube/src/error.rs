@@ -45,6 +45,9 @@ pub enum Error {
     /// API discovery failed or returned something unusable.
     #[error("discovery failed: {0}")]
     Discovery(String),
+    /// The server's `OpenAPI` documents cannot describe what was asked for.
+    #[error("{0}")]
+    OpenApi(String),
 }
 
 /// Result alias for this crate.

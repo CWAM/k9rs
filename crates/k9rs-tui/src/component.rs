@@ -83,6 +83,12 @@ pub trait Component {
         false
     }
 
+    /// The filter a view without a [`selection`](Self::selection) has now, if
+    /// it keeps track: it may drop the filter by itself.
+    fn filter_text(&self) -> Option<String> {
+        None
+    }
+
     /// The selection of a table-like view; `None` for views without rows.
     fn selection(&self) -> Option<Selection> {
         None

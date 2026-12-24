@@ -48,6 +48,7 @@ use crate::user_config;
 use k9rs_tui::Selection;
 
 mod configured;
+mod explain;
 mod extras;
 mod gaps;
 mod panels;
@@ -513,6 +514,7 @@ impl AppController {
             CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
+            CtlMsg::Explain(row) => self.explain_view(row.as_deref()),
             CtlMsg::ToggleValues => self.toggle_values(),
             CtlMsg::Key { press, selection } => self.key(press, selection).await,
             CtlMsg::LastView => self.history_last().await,
@@ -908,6 +910,7 @@ impl AppController {
             Command::Resource(r) => self.resource_command(r).await,
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
             Command::Diff(d) => self.open_diff(d),
+            Command::Explain(target) => self.explain_command(target.as_deref()),
             Command::History => self.push_history(),
             Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),
@@ -1372,6 +1375,10 @@ impl AppController {
             ("{port_forward}", "port-forward"),
             ("{delete} (:pf)", "stop a port-forward"),
             ("{table.xray}", "relationship tree of the selected object"),
+            (
+                "{table.explain} / :explain <kind>[.field]",
+                "schema browser: enter into, backspace up, / search fields",
+            ),
             (
                 "enter (:helm)",
                 "release history; {helm.values}/{helm.manifest}/{helm.notes}: values, manifest, notes",

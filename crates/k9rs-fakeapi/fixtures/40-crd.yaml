@@ -11,7 +11,20 @@ spec:
     - name: v1
       served: true
       storage: true
-      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: A widget of the demo cluster.
+          x-kubernetes-preserve-unknown-fields: true
+          properties:
+            spec:
+              type: object
+              description: What the widget should be.
+              required: [size]
+              x-kubernetes-preserve-unknown-fields: true
+              properties:
+                size: {type: integer, description: Number of teeth., default: 1}
+                color: {type: string, description: Paint of the widget., enum: [red, blue, green]}
 ---
 apiVersion: demo.k9rs.dev/v1
 kind: Widget

@@ -11,6 +11,7 @@
 //! * [`ServerTable`] — generic fallback for kinds without a descriptor.
 //! * [`jsonpath`] — the small path language for custom columns.
 //! * [`describe`] — `kubectl describe` style text for any object.
+//! * [`explain`] — `kubectl explain`: a kind's schema from OpenAPI v3.
 //!
 //! Adding a kind = one descriptor entry.
 
@@ -29,6 +30,7 @@ pub mod capacity;
 pub mod describe;
 pub mod descriptor;
 pub mod diff;
+pub mod explain;
 pub mod funcs;
 pub mod jsonpath;
 pub mod metrics;

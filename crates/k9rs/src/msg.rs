@@ -56,6 +56,9 @@ pub enum CtlMsg {
     Node(ObjectKey),
     /// `shift-d` in a YAML view: diff against last-applied.
     ToggleDiff,
+    /// The explain key: the schema of the view's kind. Names the row under
+    /// the cursor, if there is one.
+    Explain(Option<String>),
     /// `a` in a helm values view: all / user values.
     ToggleValues,
     /// The filter and cursor of the top table, sent before a navigation.
@@ -158,6 +161,8 @@ pub enum UiCmd {
     },
     /// Push an xray tree.
     PushTree(crate::xray::SharedTree),
+    /// Push the schema browser of `:explain`.
+    PushSchema(k9rs_tui::SharedSchema),
     /// Replace the text of the top detail view.
     SetDetailText(String),
     /// Throw the view stack away; the next push becomes the root view.

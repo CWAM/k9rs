@@ -31,6 +31,7 @@ pub mod fetch;
 pub mod kubeconfig;
 pub mod logs;
 pub mod metrics;
+pub mod openapi;
 pub mod ops;
 pub mod portforward;
 pub mod rbac;
@@ -55,6 +56,7 @@ pub use metrics::{
     MetricsClient, MetricsConfig, MetricsState, MetricsSubscription, MetricsTarget, NodeMetrics,
     PodMetrics,
 };
+pub use openapi::{OpenApiCache, fetch_openapi};
 pub use ops::{OpError, OpOutcome};
 pub use portforward::{
     ForwardError, ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget,

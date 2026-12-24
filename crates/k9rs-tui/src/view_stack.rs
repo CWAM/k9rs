@@ -116,6 +116,10 @@ impl Component for ViewStack {
         self.views.last().and_then(|v| v.selection())
     }
 
+    fn filter_text(&self) -> Option<String> {
+        self.views.last().and_then(|v| v.filter_text())
+    }
+
     fn export_csv(&self) -> Option<String> {
         self.views.last().and_then(|v| v.export_csv())
     }
