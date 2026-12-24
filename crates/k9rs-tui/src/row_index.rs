@@ -368,7 +368,7 @@ mod tests {
             key: ObjectKey::new(Gvr::pods(), Some("ns".into()), name),
             cells: vec![CellValue::Text(name.into()), value],
             health: Health::Ok,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         }
     }
 

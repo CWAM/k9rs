@@ -207,6 +207,7 @@ fn revisions(data: &HelmData, page: &Page) -> Vec<ReleaseMeta> {
 }
 
 fn table_rows(data: &HelmData, page: &Page, view: &Gvr) -> Vec<Row> {
+    let view = Arc::new(view.clone());
     revisions(data, page)
         .iter()
         .map(|m| {
@@ -215,7 +216,7 @@ fn table_rows(data: &HelmData, page: &Page, view: &Gvr) -> Vec<Row> {
                 Page::Releases => rows::release_row(m, rel.as_deref()),
                 Page::History(_) => rows::history_row(m, rel.as_deref()),
             };
-            row.key.gvr = view.clone();
+            row.key.gvr = Arc::clone(&view);
             row
         })
         .collect()

@@ -1,6 +1,7 @@
 //! The descriptor model (ADR-0002): serde types, validation, and row rendering.
 
 use k9rs_filter::labels_of;
+use std::sync::Arc;
 
 use k9rs_core::{
     Align, CellValue, ColumnKind, ColumnSpec, Gvr, ObjectKey, Quantity, Row, Timestamp,
@@ -290,8 +291,8 @@ struct Plan {
 #[serde(deny_unknown_fields)]
 pub struct Descriptor {
     /// The resource, e.g. `apps/v1/deployments`.
-    #[serde(with = "gvr_serde")]
-    pub gvr: Gvr,
+    #[serde(deserialize_with = "shared_gvr")]
+    pub gvr: Arc<Gvr>,
     /// Whether objects are namespaced.
     #[serde(default = "yes")]
     pub namespaced: bool,
@@ -317,15 +318,11 @@ fn yes() -> bool {
     true
 }
 
-mod gvr_serde {
-    use k9rs_core::Gvr;
-    use serde::{Deserialize, Deserializer};
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Gvr, D::Error> {
-        let s = String::deserialize(d)?;
-        s.parse()
-            .map_err(|_| serde::de::Error::custom(format!("invalid gvr {s:?}")))
-    }
+fn shared_gvr<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Arc<Gvr>, D::Error> {
+    let s = String::deserialize(d)?;
+    s.parse()
+        .map(Arc::new)
+        .map_err(|_| serde::de::Error::custom(format!("invalid gvr {s:?}")))
 }
 
 /// Everything that varies per refresh.
@@ -341,7 +338,7 @@ impl Descriptor {
     /// A descriptor with no columns resolved yet; call [`Descriptor::prepare`].
     pub fn new(gvr: Gvr, namespaced: bool, columns: Vec<ColumnDef>) -> Self {
         Self {
-            gvr,
+            gvr: Arc::new(gvr),
             namespaced,
             columns,
             health: None,
@@ -607,7 +604,7 @@ impl Descriptor {
             key,
             cells: out,
             health: report.health,
-            labels: labels_of(obj),
+            labels: Arc::new(labels_of(obj)),
         })
     }
 

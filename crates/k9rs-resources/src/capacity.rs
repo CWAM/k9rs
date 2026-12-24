@@ -20,8 +20,9 @@
 //! [`serde_json::Value`]s and [`MetricsSet`]s supplied by the data plane.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use k9rs_core::table::{Align, ColumnKind, ColumnSpec, Health, Row};
+use k9rs_core::table::{Align, ColumnKind, ColumnSpec, Health, Labels, Row};
 use k9rs_core::{CellValue, Gvr, ObjectKey, Quantity};
 use serde_json::Value;
 
@@ -188,7 +189,7 @@ fn allocatable_of(node: &Value) -> (Amounts, usize) {
 }
 
 fn pod_usage(metrics: Option<&MetricsSet>, pod: &Value) -> Option<Amounts> {
-    let key = ObjectKey::from_value(&pods_gvr(), pod)?;
+    let key = ObjectKey::from_value(&Arc::new(pods_gvr()), pod)?;
     metrics?.sample(&key).map(|s| Amounts {
         cpu: s.cpu,
         memory: s.memory,
@@ -348,7 +349,7 @@ impl CapacityReport {
                     key: ObjectKey::new(nodes_gvr(), None, n.name.clone()),
                     cells,
                     health: if over { Health::Warn } else { Health::Ok },
-                    labels: BTreeMap::new(),
+                    labels: Labels::default(),
                 }
             })
             .collect()
@@ -394,7 +395,7 @@ impl CapacityReport {
                     key: ObjectKey::new(Gvr::core("v1", "namespaces"), None, ns.namespace.clone()),
                     cells,
                     health: Health::Ok,
-                    labels: BTreeMap::new(),
+                    labels: Labels::default(),
                 }
             })
             .collect()

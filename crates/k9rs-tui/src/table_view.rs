@@ -908,7 +908,7 @@ mod tests {
                 CellValue::Text("node-1".into()),
             ],
             health,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         }
     }
 
@@ -1203,7 +1203,7 @@ mod tests {
 
     fn labelled_row(name: &str, app: &str) -> Row {
         let mut r = row(name, "Running", 0, Health::Ok);
-        r.labels.insert("app".into(), app.into());
+        std::sync::Arc::make_mut(&mut r.labels).insert("app".into(), app.into());
         r
     }
 

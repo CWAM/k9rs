@@ -94,8 +94,12 @@ pub struct Row {
     /// Health for colouring.
     pub health: Health,
     /// Object labels, for label-selector filtering.
-    pub labels: BTreeMap<String, String>,
+    pub labels: Labels,
 }
+
+/// The labels of a [`Row`]. Shared, because the objects of one workload have
+/// the same ones.
+pub type Labels = Arc<BTreeMap<String, String>>;
 
 /// Incremental change to a table. A view applies these in order. Rows are
 /// shared, so a delta (and a view keeping its rows) copies none of them.
@@ -164,7 +168,7 @@ mod tests {
             key: ObjectKey::new(Gvr::pods(), ns.map(str::to_owned), name),
             cells: vec![cell],
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: Labels::default(),
         }
     }
 

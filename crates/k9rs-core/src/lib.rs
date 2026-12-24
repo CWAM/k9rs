@@ -37,7 +37,7 @@ pub use gvr::{Gvr, Scope};
 pub use object::{ObjectKey, PackedObject};
 pub use quantity::Quantity;
 pub use related::Related;
-pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, sort_rows};
+pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Labels, Row, sort_rows};
 pub use value::CellValue;
 
 /// Re-exported time types so downstream crates agree on one time library.

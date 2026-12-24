@@ -107,7 +107,7 @@ pub fn row(view_gvr: &Gvr, e: &Value) -> Option<Row> {
             CellValue::Text(text(&["/metadata/name"])),
         ],
         health,
-        labels: std::collections::BTreeMap::new(),
+        labels: k9rs_core::Labels::default(),
     })
 }
 

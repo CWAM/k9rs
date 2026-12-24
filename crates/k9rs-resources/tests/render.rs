@@ -341,7 +341,7 @@ fn builtin_descriptors_are_valid_and_cover_required_kinds() {
             "{}",
             d.gvr
         );
-        if d.namespaced && d.gvr != Registry::containers_gvr() {
+        if d.namespaced && *d.gvr != Registry::containers_gvr() {
             assert!(
                 d.columns.iter().any(|c| c.when.is_some()),
                 "{} lacks NAMESPACE",

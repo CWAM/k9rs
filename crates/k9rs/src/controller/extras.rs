@@ -420,7 +420,7 @@ impl AppController {
                 let title = format!("yaml {key}");
                 self.push_detail(
                     title,
-                    key.gvr,
+                    Arc::unwrap_or_clone(key.gvr),
                     &obj,
                     Intent::Yaml,
                     false,

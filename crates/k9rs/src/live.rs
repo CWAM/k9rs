@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, ObjectKey, PackedObject, Row, Scope};
+use k9rs_core::{Action, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{
     DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
@@ -96,9 +96,34 @@ pub fn packed_key(obj: &PackedObject) -> StoreKey {
     (obj.namespace().map(str::to_owned), obj.name().to_owned())
 }
 
-fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
-    row.key.gvr = view_gvr.clone();
+fn present_row(mut row: Row, view_gvr: &Arc<Gvr>) -> Row {
+    row.key.gvr = Arc::clone(view_gvr);
     row
+}
+
+/// The label maps of the rows rendered so far: the pods of one workload have
+/// equal ones, and keep one between them.
+#[derive(Default)]
+struct LabelPool {
+    maps: HashSet<Labels>,
+    /// Size at which maps no row holds any more are dropped.
+    prune_at: usize,
+}
+
+impl LabelPool {
+    const MIN_PRUNE: usize = 1024;
+
+    fn share(&mut self, row: &mut Row) {
+        if let Some(known) = self.maps.get(&row.labels) {
+            row.labels = Arc::clone(known);
+            return;
+        }
+        if self.maps.len() >= self.prune_at.max(Self::MIN_PRUNE) {
+            self.maps.retain(|l| Arc::strong_count(l) > 1);
+            self.prune_at = self.maps.len() * 2;
+        }
+        self.maps.insert(Arc::clone(&row.labels));
+    }
 }
 
 /// Build a [`MetricsSet`] from a poll result.
@@ -212,7 +237,8 @@ async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<SharedEvent> {
 #[derive(Clone)]
 struct Renderer {
     desc: Arc<Descriptor>,
-    view_gvr: Gvr,
+    view_gvr: Arc<Gvr>,
+    labels: Arc<Mutex<LabelPool>>,
     all_ns: bool,
     containers: bool,
     /// Where the `PF` column is, and what to mark in it.
@@ -223,6 +249,10 @@ struct Renderer {
 impl Renderer {
     fn present(&self, row: Row) -> Row {
         let mut row = present_row(row, &self.view_gvr);
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .share(&mut row);
         if let Some((column, marks)) = &self.marks {
             column.fill(&mut row, &self.resource, marks);
         }
@@ -381,7 +411,8 @@ pub async fn run(mut a: LiveArgs) {
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let mut r = Renderer {
         desc: desc.clone(),
-        view_gvr: a.view_gvr.clone(),
+        view_gvr: Arc::new(a.view_gvr.clone()),
+        labels: Arc::default(),
         all_ns,
         containers: a.containers_of.is_some(),
         marks,
@@ -770,7 +801,8 @@ mod tests {
         let column = pf::PfColumn::find_or_add(&mut cols);
         let renderer = Renderer {
             desc: Arc::new(desc.clone()),
-            view_gvr: Gvr::pods(),
+            view_gvr: Arc::new(Gvr::pods()),
+            labels: Arc::default(),
             all_ns: true,
             containers: false,
             marks: Some((column, Arc::default())),

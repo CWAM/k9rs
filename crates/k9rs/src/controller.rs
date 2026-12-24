@@ -1260,7 +1260,7 @@ impl AppController {
                 key: ObjectKey::new(vg.clone(), None, name),
                 cells: cells.into_iter().map(CellValue::Text).collect(),
                 health: Health::Unknown,
-                labels: BTreeMap::new(),
+                labels: k9rs_core::Labels::default(),
             })
             .collect();
         self.views.push(ViewState {

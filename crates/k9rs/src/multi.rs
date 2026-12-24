@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{
-    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, PackedObject, Row,
-    Scope, Timestamp,
+    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Labels, ObjectKey, PackedObject,
+    Row, Scope, Timestamp,
 };
 use k9rs_kube::{SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, RenderCtx};
@@ -244,8 +244,7 @@ fn columns() -> Vec<ColumnSpec> {
 
 /// Project the descriptor row of `obj` onto the common columns.
 fn mixed_row(
-    view: &Gvr,
-    src_gvr: &Gvr,
+    row_gvr: &Arc<Gvr>,
     kind: &str,
     desc: Option<&Descriptor>,
     obj: &Value,
@@ -278,11 +277,11 @@ fn mixed_row(
         age,
     ];
     let (health, labels) = rendered.map_or_else(
-        || (Health::Unknown, std::collections::BTreeMap::new()),
+        || (Health::Unknown, Labels::default()),
         |(_, r)| (r.health, r.labels),
     );
     Some(Row {
-        key: ObjectKey::new(row_gvr(view, src_gvr), ns, name),
+        key: ObjectKey::new(Arc::clone(row_gvr), ns, name),
         cells,
         health,
         labels,
@@ -295,7 +294,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
     let mut meta = Vec::new();
     let mut streams = Vec::new();
     for (i, s) in sources.into_iter().enumerate() {
-        meta.push((s.gvr, s.kind, s.desc, s.store));
+        meta.push((Arc::new(row_gvr(&view, &s.gvr)), s.kind, s.desc, s.store));
         streams.push(
             stream::unfold(
                 s.watch,
@@ -340,7 +339,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 for (gvr, kind, desc, store) in &meta {
                     let st = store.lock().unwrap_or_else(PoisonError::into_inner);
                     rows.extend(st.values().filter_map(|o| {
-                        mixed_row(&view, gvr, kind, desc.as_deref(), &o.value())
+                        mixed_row(gvr, kind, desc.as_deref(), &o.value())
                     }));
                 }
                 let _ = tx.send(Action::TableDelta(view.clone(), Delta::reset(rows)));
@@ -381,7 +380,10 @@ mod tests {
     #[test]
     fn mixed_rows_of_equal_names_stay_apart() {
         let view = Gvr::new("k9rs.view", "7", "mixed");
-        let row = |gvr: &Gvr, kind| mixed_row(&view, gvr, kind, None, &value("web")).expect("row");
+        let row = |gvr: &Gvr, kind| {
+            let gvr = Arc::new(row_gvr(&view, gvr));
+            mixed_row(&gvr, kind, None, &value("web")).expect("row")
+        };
         let dep = row(&Gvr::deployments(), "Deployment");
         let pod = row(&Gvr::pods(), "Pod");
         assert_ne!(dep.key, pod.key);

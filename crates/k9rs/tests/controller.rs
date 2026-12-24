@@ -124,7 +124,7 @@ async fn pods_render_drill_yaml_describe() {
         ]
     );
     assert!(
-        rows.iter().all(|r| r.key.gvr == view),
+        rows.iter().all(|r| *r.key.gvr == view),
         "rows are keyed by the view GVR"
     );
     assert!(matches!(rows[0].cells[name], CellValue::Text(_)));

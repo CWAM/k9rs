@@ -1085,13 +1085,11 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
             cells: vec![CellValue::Text("web".into())],
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         (root, ctl_rx)
     }
-
-    use std::collections::BTreeMap;
 
     #[test]
     fn enter_y_d_become_select_messages() {
@@ -1224,7 +1222,7 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), None, "n1"),
             cells: vec![CellValue::Text("n1".into())],
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         root.handle_action(&key('c'));
@@ -1370,7 +1368,7 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
             cells: vec![CellValue::Text("web".into())],
             health: Health::Ok,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset(vec![row])));
         let text = k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));
