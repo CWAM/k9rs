@@ -216,3 +216,117 @@ fn an_enabled_node_shell_creates_a_pod_and_removes_it() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// k9rs with the node shell enabled, on the nodes table, narrowed to the worker.
+fn on_worker() -> Option<Session> {
+    let mut s = Session::start_with(Options::default(), &[], |home| {
+        let dir = home.join("config/k9rs/contexts/k9rs-fake/k9rs-fake");
+        std::fs::create_dir_all(&dir).expect("context dir");
+        std::fs::write(
+            dir.join("config.yaml"),
+            "k9s:\n  featureGates:\n    nodeShell: true\n",
+        )
+        .expect("context config");
+        Vec::new()
+    })?;
+    s.term.expect("crashloop");
+    s.term.send(":nodes\r");
+    s.term.expect("k9rs-worker");
+    only(&mut s, "k9rs-worker", "control-plane");
+    Some(s)
+}
+
+fn node_pods(s: &Session, prefix: &str) -> Vec<serde_json::Value> {
+    let (_, pods) = s.api.store().list("", "pods", Some("default"));
+    pods.into_iter()
+        .filter(|p| {
+            p["metadata"]["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with(prefix))
+        })
+        .collect()
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn shift_d_on_a_node_debugs_it_and_removes_the_pod() {
+    let Some(mut s) = on_worker() else {
+        return;
+    };
+    s.term.send("D");
+    s.term.expect("at /host");
+    s.term.send("k9rs-worker\r");
+    s.term.expect(SHELL_PROMPT.trim_end());
+    assert!(
+        last_stream(&s).contains("/pods/k9rs-debug-"),
+        "{}",
+        last_stream(&s)
+    );
+    assert!(last_stream(&s).contains("/attach?"), "{}", last_stream(&s));
+    let pods = node_pods(&s, "k9rs-debug-");
+    assert_eq!(pods[0]["spec"]["hostPID"], true, "{pods:?}");
+    assert_eq!(pods[0]["spec"]["hostIPC"], true);
+    assert_eq!(pods[0]["spec"]["nodeName"], "k9rs-worker");
+    assert!(pods[0]["spec"]["activeDeadlineSeconds"].is_u64());
+    s.term.send("exit\r");
+    until("the debug pod to go", || {
+        node_pods(&s, "k9rs-debug-").is_empty()
+    });
+}
+
+#[test]
+fn sigterm_during_a_node_shell_deletes_its_pod() {
+    let Some(mut s) = on_worker() else {
+        return;
+    };
+    s.term.send("s");
+    s.term.expect("privileged pod");
+    s.term.send("k9rs-worker\r");
+    s.term.expect(SHELL_PROMPT.trim_end());
+    assert_eq!(node_pods(&s, "k9rs-shell-").len(), 1);
+    let pid = s.term.pid().expect("pid").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    assert_eq!(s.term.wait_exit(WAIT), Some(128 + 15));
+    until("the shell pod to go", || {
+        node_pods(&s, "k9rs-shell-").is_empty()
+    });
+}
+
+#[test]
+fn ctrl_c_at_a_credential_prompt_ends_the_plugin_not_k9rs() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let text = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
+    let text = text
+        .replace(
+            "users:\n",
+            "users:\n- name: asks\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
+             command: sh\n      args: [\"-c\", \"echo ENTER-TOKEN >&2; read x\"]\n      interactiveMode: Always\n",
+        )
+        .replace(
+            "contexts:\n",
+            "contexts:\n- name: locked\n  context:\n    cluster: k9rs-fake\n    user: asks\n",
+        );
+    std::fs::write(s.kubeconfig(), text).expect("write kubeconfig");
+    // The file is noticed after a short quiet period.
+    std::thread::sleep(Duration::from_secs(2));
+    s.term.send(":ctx locked\r");
+    s.term.expect("ENTER-TOKEN");
+    s.term.send("\x03");
+    s.term.expect("plugin failed");
+    // Still running and usable.
+    s.term.send(":ctx k9rs-fake\r");
+    s.term.expect("crashloop");
+}

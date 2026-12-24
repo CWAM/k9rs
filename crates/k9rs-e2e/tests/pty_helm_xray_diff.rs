@@ -109,3 +109,51 @@ fn diff_compares_an_object_across_namespaces() {
     s.term.expect("LOG_LEVEL: debug");
     s.term.expect("LOG_LEVEL: info");
 }
+
+#[test]
+fn diff_across_contexts_uses_the_selected_rows_namespace() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    command(&mut s, "cm -A /app-config");
+    s.term.expect("kube-system");
+    // The rows are sorted by namespace: the second one is kube-system.
+    s.term.send("j");
+    command(&mut s, "diff cm/app-config default");
+    s.term.expect("app-config kube-system → default");
+    s.term.send("q");
+    command(&mut s, "diff cm/app-config @k9rs-fake-system");
+    s.term.expect("@k9rs-fake-system kube-system");
+    s.term.expect("no differences");
+}
+
+#[test]
+fn a_diff_with_an_unreachable_context_can_be_cancelled() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    // Accepts connections and never answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", silent.local_addr().expect("address"));
+    let text = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
+    let text = text
+        .replace(
+            "clusters:\n",
+            &format!("clusters:\n- name: silent\n  cluster:\n    server: {url}\n"),
+        )
+        .replace(
+            "contexts:\n",
+            "contexts:\n- name: silent\n  context:\n    cluster: silent\n    user: fake\n",
+        );
+    std::fs::write(s.kubeconfig(), text).expect("write kubeconfig");
+    command(&mut s, "ctx");
+    s.term.expect("silent");
+    s.term.send("q");
+    command(&mut s, "diff cm/app-config @silent");
+    s.term.expect("connecting to @silent");
+    s.term.send("\x1b");
+    s.term.expect_gone("connecting to @silent");
+    // The controller was never waiting for that connection.
+    command(&mut s, "deploy");
+    s.term.expect("UP-TO-DATE");
+}

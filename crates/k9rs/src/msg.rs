@@ -210,6 +210,8 @@ pub enum UiCmd {
         /// The dialog.
         dialog: Box<dyn Dialog>,
     },
+    /// Take the dialog with this token away (a job it watched has ended).
+    CloseDialog(u64),
     /// Footer hints (actions and plugins) of the table view `view`.
     Hints {
         /// The view's unique GVR.

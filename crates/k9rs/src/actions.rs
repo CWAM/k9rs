@@ -27,23 +27,27 @@ use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
 use k9rs_core::{Action, Gvr, Key, ObjectKey};
-use k9rs_kube::AccessCache;
 use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResult, Propagation};
+use k9rs_kube::{AccessCache, Discovery};
 use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
 use k9rs_resources::Descriptor;
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
+use k9rs_resources::descriptor::Capability;
 use k9rs_tui::keymap::{Preset, ids, normalize};
 
 use crate::keys::{Keys, Press};
 use k9rs_tui::{
     ConfirmDialog, Dialog, DialogValue, FieldKind, FieldSpec, InputDialog, KeyHint, KeySpec,
-    Keymap, Selection, TypeNameDialog,
+    Keymap, ProgressDialog, ProgressLines, Selection, TypeNameDialog,
 };
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
+use crate::cluster;
+use crate::drafts::Drafts;
 use crate::live::Store;
 use crate::msg::UiCmd;
 use crate::plugin_exec::{self, Runner, SystemRunner};
@@ -136,6 +140,8 @@ pub struct Runtime {
     pub plugins: Arc<PluginSet>,
     /// The key bindings, for footer hints and help.
     pub keys: Arc<Keys>,
+    /// Where edits that did not reach the cluster are kept.
+    pub drafts: Drafts,
     /// Plugins that already got their one-time warning.
     pub warned: Arc<Mutex<std::collections::HashSet<String>>>,
 }
@@ -148,6 +154,7 @@ impl Default for Runtime {
             editor: crate::editor::resolve_editor(|k| std::env::var(k).ok()),
             plugins: Arc::new(PluginSet::default()),
             keys: Arc::default(),
+            drafts: Drafts::default(),
             warned: Arc::default(),
         }
     }
@@ -269,6 +276,31 @@ impl Io {
         rx.await.ok().flatten().filter(|_| !self.stale())
     }
 
+    /// Show a dialog that stays while a job runs. The receiver completes when
+    /// the user dismisses it (or the session changes); [`Io::close`] takes it
+    /// away. `None` when this flow is from an older session.
+    pub(crate) fn watch(
+        &self,
+        dialog: impl Dialog + 'static,
+    ) -> Option<(u64, oneshot::Receiver<Option<DialogValue>>)> {
+        if self.stale() {
+            return None;
+        }
+        let (token, rx) = self.broker.register();
+        self.busy.store(false, Ordering::SeqCst);
+        self.ui(UiCmd::Dialog {
+            token,
+            dialog: Box::new(dialog),
+        });
+        Some((token, rx))
+    }
+
+    /// Take a [`Io::watch`] dialog away.
+    pub(crate) fn close(&self, token: u64) {
+        self.broker.resolve(token, None);
+        self.ui(UiCmd::CloseDialog(token));
+    }
+
     /// Answer a dialog (called by the controller).
     pub fn answer(&self, token: u64, value: Option<DialogValue>) {
         self.broker.resolve(token, value);
@@ -295,6 +327,11 @@ impl Io {
     /// Error flash.
     pub fn error(&self, s: impl AsRef<str>) {
         let _ = self.actions.send(Action::Error(one_line(s.as_ref())));
+    }
+
+    /// Ask for a redraw.
+    pub(crate) fn redraw(&self) {
+        let _ = self.actions.send(Action::Render);
     }
 
     /// Send a UI command and ask for a redraw.
@@ -363,6 +400,8 @@ pub struct ViewCtx {
     pub store: Arc<Mutex<Store>>,
     /// API client.
     pub client: Client,
+    /// The kinds the cluster serves.
+    pub discovery: Arc<Discovery>,
     /// RBAC cache.
     pub access: Arc<AccessCache>,
     /// `--readonly`.
@@ -383,6 +422,22 @@ pub struct ViewCtx {
 }
 
 impl ViewCtx {
+    /// What actions are offered by: the kind's descriptor, or for a resource
+    /// table without one (the server renders its columns) the generic actions
+    /// that need none.
+    fn action_descriptor(&self) -> Option<Arc<Descriptor>> {
+        if let Some(d) = &self.descriptor {
+            return Some(d.clone());
+        }
+        if !self.plain {
+            return None;
+        }
+        let namespaced = self.discovery.get(&self.gvr).is_none_or(|i| i.namespaced);
+        let mut generic = Descriptor::new(self.gvr.clone(), namespaced, Vec::new());
+        generic.capabilities = vec![Capability::Yaml, Capability::Edit, Capability::Delete];
+        Some(Arc::new(generic))
+    }
+
     fn object(&self, ns: Option<&str>, name: &str) -> Option<Arc<Value>> {
         let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         st.get(&(ns.map(str::to_owned), name.to_owned())).cloned()
@@ -616,7 +671,8 @@ impl ActionService {
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
     pub fn on_key(&self, ctx: ViewCtx, press: Press, sel: Selection) {
         let (io, rt) = (self.io.for_flow(), self.rt.clone());
-        if sel.key.is_some() && ctx.descriptor.is_some() && could_be_bound(&rt, press.key) {
+        if sel.key.is_some() && ctx.action_descriptor().is_some() && could_be_bound(&rt, press.key)
+        {
             // Sent from here, before any waiting, so no later key slips through.
             io.hold_keys();
         }
@@ -628,7 +684,7 @@ impl ActionService {
 
     /// The keys of the `override: true` plugins of `ctx`'s view.
     pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Key> {
-        if ctx.descriptor.is_none() {
+        if ctx.action_descriptor().is_none() {
             return Vec::new();
         }
         let gvr = scope_gvr(ctx);
@@ -663,7 +719,7 @@ impl ActionService {
         let (io, rt) = (self.io.clone(), self.rt.clone());
         tokio::spawn(async move {
             let mut hints = Vec::new();
-            if let Some(desc) = ctx.descriptor.clone() {
+            if let Some(desc) = ctx.action_descriptor() {
                 let acts = ctx.actions(&desc, ctx.scope_ctx_ns(), ctx.read_only).await;
                 hints = hints_for(&ctx, &rt, &acts);
             }
@@ -727,10 +783,10 @@ fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> 
 
 async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Selection) {
     let key = press.key;
-    if press.allows("shell") && crate::shell::on_key(ctx, rt, io, key, sel).await {
+    if crate::shell::on_key(ctx, rt, io, press, sel).await {
         return;
     }
-    let Some(desc) = &ctx.descriptor else {
+    let Some(desc) = &ctx.action_descriptor() else {
         return;
     };
     let ns = ctx
@@ -892,24 +948,34 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
                 crate::cp::dialog(&env, io, ns, pod, container).await;
             }
         }
-        "edit" => {
-            let Some(obj) = ctx.object(first.ns.as_deref(), &first.name) else {
-                return io.error(format!("{} is gone", first.label()));
-            };
-            crate::editor::edit_object(
-                &ctx.client,
-                rt,
-                io,
-                &ctx.gvr,
-                first.ns.as_deref(),
-                (*obj).clone(),
-            )
-            .await;
-        }
+        "edit" => edit(ctx, rt, io, first).await,
         // Opened by the root as `CtlMsg::Select`; nothing to run here.
         "yaml" | "describe" | "decode" | "logs" | "logs_previous" => {}
         _ => io.status(format!("{} is not implemented yet", def.label)),
     }
+}
+
+async fn edit(ctx: &ViewCtx, rt: &Runtime, io: &Io, t: &Target) {
+    let ns = t.ns.as_deref();
+    // A table without a descriptor holds only what its rows show.
+    let obj = if ctx.descriptor.is_none() {
+        match cluster::fetch_object(&ctx.client, &ctx.gvr, ns, &t.name).await {
+            Ok(o) => o,
+            Err(e) => return io.error(e),
+        }
+    } else if let Some(o) = ctx.object(ns, &t.name) {
+        (*o).clone()
+    } else {
+        return io.error(format!("{} is gone", t.label()));
+    };
+    let slot = rt.drafts.slot(&[
+        ctx.cluster.context.as_deref().unwrap_or_default(),
+        "edit",
+        &ctx.gvr.to_string(),
+        ns.unwrap_or_default(),
+        &t.name,
+    ]);
+    crate::editor::edit_object(&ctx.client, rt, io, &ctx.gvr, ns, obj, &slot).await;
 }
 
 /// Resources whose deletion needs the name typed back.
@@ -1213,20 +1279,78 @@ async fn drain(ctx: &ViewCtx, io: &Io, t: &Target) {
     if io.ask(d).await.is_none() {
         return;
     }
+    run_drain(&ctx.client, io, &t.name, &opts).await;
+}
+
+/// Counts of a running drain, as its progress dialog shows them.
+#[derive(Default)]
+struct DrainStatus {
+    planned: usize,
+    evicted: usize,
+    gone: usize,
+    failed: usize,
+    last: String,
+}
+
+impl DrainStatus {
+    fn record(&mut self, ev: &DrainEvent) {
+        match ev {
+            DrainEvent::Planned { evict, .. } => self.planned = *evict,
+            DrainEvent::Evicted(_) => self.evicted += 1,
+            DrainEvent::Gone(_) => self.gone += 1,
+            DrainEvent::Failed { .. } => self.failed += 1,
+            _ => {}
+        }
+        self.last = drain_progress(ev);
+    }
+
+    fn lines(&self, cancelling: bool) -> Vec<String> {
+        vec![
+            format!(
+                "{} to evict · {} accepted · {} gone · {} failed",
+                self.planned, self.evicted, self.gone, self.failed
+            ),
+            if cancelling {
+                "cancelling…".to_owned()
+            } else {
+                self.last.clone()
+            },
+        ]
+    }
+}
+
+/// Drain `node` behind a progress dialog whose Esc cancels.
+async fn run_drain(client: &Client, io: &Io, node: &str, opts: &DrainOpts) {
+    let lines = ProgressLines::default();
+    let dialog = ProgressDialog::new(format!("Draining node {node}"), lines.clone());
+    let Some((token, mut dismissed)) = io.watch(dialog) else {
+        return;
+    };
+    let cancel = CancellationToken::new();
     let (tx, mut rx) = unbounded_channel::<DrainEvent>();
-    let progress = io.clone();
-    let fwd = tokio::spawn(async move {
-        while let Some(ev) = rx.recv().await {
-            match ev {
-                DrainEvent::Failed { .. } => progress.error(drain_progress(&ev)),
-                _ => progress.status(drain_progress(&ev)),
+    let mut status = DrainStatus::default();
+    let run = ops::drain(client, node, opts, &cancel, Some(&tx));
+    tokio::pin!(run);
+    let result = loop {
+        lines.set(status.lines(cancel.is_cancelled()));
+        io.redraw();
+        tokio::select! {
+            r = &mut run => break r,
+            Some(ev) = rx.recv() => {
+                status.record(&ev);
+                if matches!(ev, DrainEvent::Failed { .. }) {
+                    io.error(drain_progress(&ev));
+                }
+            }
+            // Esc, or the session changed.
+            _ = &mut dismissed, if !cancel.is_cancelled() => {
+                cancel.cancel();
+                io.status(format!("cancelling the drain of {node}…"));
             }
         }
-    });
-    let r = ops::drain(&ctx.client, &t.name, &opts, Some(&tx)).await;
-    drop(tx);
-    let _ = fwd.await;
-    io.report(&r);
+    };
+    io.close(token);
+    io.report(&result);
 }
 
 #[cfg(test)]
@@ -1336,5 +1460,57 @@ mod tests {
         assert!(needs_type_name(&Gvr::nodes(), 1));
         assert!(needs_type_name(&Gvr::pods(), 2));
         assert!(!needs_type_name(&Gvr::pods(), 1));
+    }
+
+    #[tokio::test]
+    async fn dismissing_the_progress_dialog_cancels_the_drain() {
+        use k9rs_testkit::fake_api::{FakeServer, Reply, mock_client};
+        let (client, handle) = mock_client();
+        let _server = FakeServer::spawn(handle, |req| match req.path.as_str() {
+            "/api/v1/pods" => Reply::list(
+                vec![
+                    serde_json::json!({"apiVersion": "v1", "kind": "Pod", "metadata": {
+                    "name": "p", "namespace": "ns", "uid": "u",
+                    "ownerReferences": [{"apiVersion": "apps/v1", "kind": "ReplicaSet",
+                        "name": "r", "uid": "r", "controller": true}]}}),
+                ],
+                "1",
+            ),
+            "/api/v1/nodes/n1" => Reply::ok(serde_json::json!(
+                {"apiVersion": "v1", "kind": "Node", "metadata": {"name": "n1"}})),
+            _ => Reply::status(429, "TooManyRequests", "disruption budget"),
+        });
+        let (ui, mut ui_rx) = unbounded_channel();
+        let (act, mut act_rx) = unbounded_channel();
+        let io = Io::new(ui, act);
+        let opts = DrainOpts {
+            timeout: None,
+            retry_interval: Duration::from_millis(5),
+            ..DrainOpts::default()
+        };
+        let flow = tokio::spawn({
+            let io = io.for_flow();
+            async move { run_drain(&client, &io, "n1", &opts).await }
+        });
+        let Some(UiCmd::Dialog { token, .. }) = ui_rx.recv().await else {
+            panic!("no progress dialog");
+        };
+        io.answer(token, None);
+        flow.await.expect("flow");
+        assert!(
+            std::iter::from_fn(|| ui_rx.try_recv().ok())
+                .any(|c| matches!(c, UiCmd::CloseDialog(t) if t == token))
+        );
+        let report = std::iter::from_fn(|| act_rx.try_recv().ok())
+            .filter_map(|a| match a {
+                Action::Error(e) => Some(e),
+                _ => None,
+            })
+            .last()
+            .expect("report");
+        assert!(
+            report.contains("cancelled") && report.contains("ns/p"),
+            "{report}"
+        );
     }
 }

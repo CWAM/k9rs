@@ -314,7 +314,8 @@ async fn build_client(
     .await;
     let interactive = wait
         .await
-        .map_err(|_| Error::Discovery("the credential plugin did not run".into()))??;
+        .map_err(|_| Error::Discovery("the credential plugin did not run".into()))?
+        .map_err(Error::CredentialPlugin)?;
     match quiet_client(kubeconfigs.non_interactive(), context, opts).await {
         Ok(quiet) => Ok(quiet),
         Err(_) => Ok((interactive, default_namespace)),

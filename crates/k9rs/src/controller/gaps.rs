@@ -15,6 +15,7 @@ use crate::command::ReadOnlyArg;
 use crate::live::{Store, TaskGuard};
 use crate::msg::{CtlMsg, UiCmd};
 use crate::multi::Namespaces;
+use crate::signals;
 use crate::{degraded, events_tab, kubeconfig_watch};
 
 /// Do not ask for credentials again sooner than this.
@@ -267,7 +268,16 @@ impl AppController {
     /// cluster a way the user ruled out.
     pub(super) fn connect_options(&self, context: Option<&str>) -> Result<ConnectOptions, String> {
         let suspend = self.svc.suspender();
-        let gate: TerminalGate = Arc::new(move |job| suspend.run(job));
+        let gate: TerminalGate = Arc::new(move |job| {
+            // Ctrl-C at the prompt is for the plugin: its failure then comes
+            // back as the connection error.
+            let guard = signals::hold_interrupt();
+            let run = suspend.run(Box::new(job));
+            Box::pin(async move {
+                run.await;
+                drop(guard);
+            })
+        });
         let kubeconfigs = &self.cfg.kubeconfigs;
         let name = context.or_else(|| kubeconfigs.current_context());
         let proxy_url = match (self.cfg.config_dir.as_deref(), name) {
@@ -295,6 +305,7 @@ impl AppController {
             }
         };
         let old = self.cfg.kubeconfigs.clone();
+        self.forget_peers();
         // A file caught between truncation and writing reads as empty.
         if new.is_empty() {
             return;

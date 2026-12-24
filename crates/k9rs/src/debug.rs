@@ -18,7 +18,7 @@ const NO_TARGET: &str = "(none)";
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// `k9rs.debug.image`, else [`DEFAULT_IMAGE`].
-fn image_or_default(configured: &str) -> String {
+pub(crate) fn image_or_default(configured: &str) -> String {
     match configured.trim() {
         "" => DEFAULT_IMAGE.to_owned(),
         image => image.to_owned(),

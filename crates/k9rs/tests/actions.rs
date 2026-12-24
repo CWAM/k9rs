@@ -644,6 +644,25 @@ mod editor {
     }
 
     #[tokio::test]
+    async fn ctrl_n_uses_the_discovery_of_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = harness(false, &[], no_extra()).await;
+        set_editor(&mut h, script(dir.path(), "true"));
+        h.open("deploy", "web").await;
+        let discovery = |h: &Harness| {
+            h.requests(Method::GET)
+                .iter()
+                .filter(|r| r.path == "/apis" || r.path == "/api/v1")
+                .count()
+        };
+        let before = discovery(&h);
+        h.press(Key::ctrl('n'));
+        h.settle("flash", |h| h.screen().contains("create cancelled"))
+            .await;
+        assert_eq!(discovery(&h), before);
+    }
+
+    #[tokio::test]
     async fn unchanged_edit_says_so_and_sends_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness(false, &[], no_extra()).await;

@@ -1,4 +1,5 @@
-//! A pretend container filesystem behind `exec` of `tar` and `test -d`.
+//! A pretend container filesystem behind `exec` of `tar`, `test -d`, `mkdir`,
+//! `mv`, `cp` and `rm`.
 //!
 //! Only regular files are stored; a directory exists when a file is below it.
 
@@ -41,6 +42,45 @@ impl Fs {
                 .files
                 .keys()
                 .any(|(c, p)| c == container && p.starts_with(&prefix))
+    }
+
+    /// `rm -rf path`.
+    pub(crate) fn remove(&mut self, container: &str, path: &str) {
+        let below = format!("{}/", path.trim_end_matches('/'));
+        self.files
+            .retain(|(c, p), _| c != container || (p != path && !p.starts_with(&below)));
+    }
+
+    /// `mv from to`, or with `keep` `cp -Rp from/. to`. `false` if there is no
+    /// `from`.
+    pub(crate) fn transfer(&mut self, container: &str, from: &str, to: &str, keep: bool) -> bool {
+        let below = format!("{from}/");
+        let moved: Vec<(String, Vec<u8>)> = self
+            .files
+            .iter()
+            .filter(|((c, p), _)| c == container && (p == from || p.starts_with(&below)))
+            .map(|((_, p), data)| (p.clone(), data.clone()))
+            .collect();
+        for (path, data) in &moved {
+            if !keep {
+                self.files.remove(&(container.into(), path.clone()));
+            }
+            self.put(
+                container,
+                &format!("{to}{}", &path[from.len()..]),
+                data.clone(),
+            );
+        }
+        !moved.is_empty()
+    }
+
+    /// Paths of the files of `container`.
+    pub(crate) fn paths(&self, container: &str) -> Vec<String> {
+        self.files
+            .keys()
+            .filter(|(c, _)| c == container)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
 
     /// `tar cf - -C dir name`.
@@ -92,10 +132,10 @@ impl Fs {
             let path = entry.path().map_err(|e| format!("tar: {e}"))?;
             let path = join(dir, &path.to_string_lossy());
             let mut body = Vec::new();
-            entry
-                .read_to_end(&mut body)
-                .map_err(|e| format!("tar: {e}"))?;
+            let read = entry.read_to_end(&mut body);
+            // A truncated entry leaves a partial file, as with real `tar`.
             self.put(container, &path, body);
+            read.map_err(|e| format!("tar: {e}"))?;
         }
         Ok(())
     }

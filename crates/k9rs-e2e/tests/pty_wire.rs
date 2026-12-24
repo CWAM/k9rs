@@ -157,7 +157,7 @@ fn capacity_shows_node_rows_with_percentages() {
         return;
     };
     s.term.expect("crashloop");
-    s.term.send(":cap\r");
+    s.term.send(":cap all\r");
     s.term.expect("Cluster totals");
     let screen = s.term.expect("k9rs-worker");
     let row = screen
@@ -168,4 +168,20 @@ fn capacity_shows_node_rows_with_percentages() {
     s.term.expect("kube-system");
     s.term.send("\x1b");
     s.term.expect_gone("Cluster totals");
+}
+
+#[test]
+fn capacity_keeps_to_the_current_namespace_until_0_shows_all() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":capacity\r");
+    s.term.expect("pods of default only");
+    s.term.send("\t");
+    s.term.expect("Namespaces (tab: nodes)");
+    s.term.expect_gone("kube-system");
+    s.term.send("0");
+    s.term.expect_gone("pods of default only");
+    s.term.send("\t");
+    s.term.expect("kube-system");
 }

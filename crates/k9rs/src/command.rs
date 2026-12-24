@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! command  := special | resource { arg }
-//! panel    := ("pulses" | "pu") [namespace] | "capacity" | "cap" | "pipe"
+//! panel    := ("pulses" | "pu") [namespace] | ("capacity" | "cap") [namespace] | "pipe"
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "history" | "ctx" [name] | "ns" [nss]
 //! xray     := "xray" resource [namespace]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
@@ -164,7 +164,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(
         Verb::Capacity,
         &["capacity", "cap"],
-        "",
+        "[ns|all]",
         "requests, limits and usage per node",
     ),
     spec(
@@ -361,7 +361,7 @@ pub enum Command {
     /// `:pulses [ns]`, `:pu`.
     Pulses(Option<NsArg>),
     /// `:capacity`, `:cap`.
-    Capacity,
+    Capacity(Option<NsArg>),
     /// `:pipe` (also the `|` key of the log view).
     Pipe,
     /// `:ctx [name]`.
@@ -566,7 +566,9 @@ pub fn parse(input: &str) -> Option<Command> {
         Some(Verb::History) => return Some(Command::History),
         Some(Verb::PortForwards) => return Some(Command::PortForwards),
         Some(Verb::Pulses) => return Some(Command::Pulses(rest.first().map(|s| ns_arg(s)))),
-        Some(Verb::Capacity) => return Some(Command::Capacity),
+        Some(Verb::Capacity) => {
+            return Some(Command::Capacity(rest.first().map(|s| ns_arg(s))));
+        }
         Some(Verb::Pipe) => return Some(Command::Pipe),
         Some(Verb::Ctx) => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));

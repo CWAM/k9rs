@@ -118,3 +118,55 @@ fn create_from_a_template_and_apply_a_file() {
     s.term.expect("applied-two");
     s.term.expect("applied-one");
 }
+
+/// `widgets` have no descriptor (their columns come from the server), and keep
+/// the generic actions. An edit that fails is kept and offered again.
+#[test]
+fn a_custom_resource_table_edits_creates_and_deletes_and_keeps_drafts() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let fail_flag = tmp.path().join("fail");
+    std::fs::write(&fail_flag, "").expect("flag");
+    let flag = fail_flag.display().to_string();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let editor = home.join("editor.sh");
+        std::fs::write(
+            &editor,
+            format!(
+                "#!/bin/sh\nsed 's/size: 3/size: 4/' \"$1\" > \"$1.new\" && cat \"$1.new\" > \"$1\"\n\
+                 rm -f \"$1.new\"\ntest ! -e '{flag}'\n"
+            ),
+        )
+        .expect("script");
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        vec![("EDITOR".into(), editor.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":widgets\r");
+    s.term.expect("sprocket");
+    s.term.send("e");
+    s.term.expect("your text is kept in");
+    std::fs::remove_file(&fail_flag).expect("remove flag");
+
+    s.term.send("e");
+    s.term.expect("Reopen the draft");
+    s.term.send("\r");
+    // Nothing was typed this time: the draft is not applied without asking.
+    s.term.expect("Apply the draft as it is?");
+    s.term.send("y");
+    s.term.expect("Edited");
+    // The server has it (the object was fetched: a CRD row holds only cells).
+    let (_, widgets) = s
+        .api
+        .store()
+        .list("demo.k9rs.dev", "widgets", Some("default"));
+    assert_eq!(widgets[0]["spec"]["size"], 4, "{widgets:?}");
+
+    std::fs::write(&fail_flag, "").expect("flag");
+    s.term.send("\x0e");
+    s.term.expect("nothing created");
+    s.term.send("\x04");
+    s.term.expect("Delete widget");
+}

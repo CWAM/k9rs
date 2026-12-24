@@ -10,6 +10,7 @@ use k9rs_core::Gvr;
 use k9rs_kube::ops::{self, ApplyOpts, DeleteOpts, DrainEvent, DrainOpts, OpError, Propagation};
 use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn status_ok() -> Reply {
     Reply::ok(json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success"}))
@@ -383,6 +384,10 @@ fn pod(name: &str, extra: Value) -> Value {
     p
 }
 
+fn never() -> CancellationToken {
+    CancellationToken::new()
+}
+
 fn drain_opts() -> DrainOpts {
     DrainOpts {
         ignore_daemonsets: true,
@@ -436,7 +441,7 @@ async fn drain_retries_429_skips_ds_and_mirror_and_reports_progress() {
         }
     });
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let out = ops::drain(&client, "n1", &drain_opts(), Some(&tx))
+    let out = ops::drain(&client, "n1", &drain_opts(), &never(), Some(&tx))
         .await
         .unwrap();
     assert_eq!(out.message, "Drained node n1: 1 pod(s) evicted, 2 skipped");
@@ -496,7 +501,7 @@ async fn drain_blocked_changes_nothing() {
         ),
         _ => Reply::not_found(),
     });
-    let err = ops::drain(&client, "n1", &drain_opts(), None)
+    let err = ops::drain(&client, "n1", &drain_opts(), &never(), None)
         .await
         .unwrap_err();
     match err {
@@ -522,7 +527,9 @@ async fn drain_times_out_when_pdb_never_allows() {
         timeout: Some(Duration::from_millis(40)),
         ..drain_opts()
     };
-    let err = ops::drain(&client, "n1", &opts, None).await.unwrap_err();
+    let err = ops::drain(&client, "n1", &opts, &never(), None)
+        .await
+        .unwrap_err();
     match err {
         OpError::DrainIncomplete(v) => assert!(v[0].contains("timed out"), "{v:?}"),
         e => panic!("{e}"),
@@ -710,4 +717,83 @@ async fn edit_apply_sends_only_the_diff_then_removals() {
     .unwrap();
     assert!(out.message.starts_with("No changes"));
     assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_cancelled_drain_stops_retrying_and_says_what_was_evicted() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, move |req: &RecordedRequest| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/pods") => {
+                Reply::list(vec![pod("done", json!({})), pod("blocked", json!({}))], "1")
+            }
+            ("PATCH", "/api/v1/nodes/n1") => {
+                Reply::ok(json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"n1"}}))
+            }
+            ("POST", "/api/v1/namespaces/ns/pods/done/eviction") => {
+                Reply::ok(json!({"kind":"Status","apiVersion":"v1","status":"Success","code":201}))
+            }
+            // A PodDisruptionBudget that never lets go.
+            ("POST", "/api/v1/namespaces/ns/pods/blocked/eviction") => {
+                Reply::status(429, "TooManyRequests", "disruption budget")
+            }
+            // `done` is accepted but never goes away.
+            ("GET", "/api/v1/namespaces/ns/pods/done") => Reply::ok(pod("done", json!({}))),
+            _ => Reply::not_found(),
+        }
+    });
+    let cancel = CancellationToken::new();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let opts = DrainOpts {
+        timeout: None,
+        retry_interval: Duration::from_millis(5),
+        ..DrainOpts::default()
+    };
+    let flow = {
+        let (client, cancel) = (client.clone(), cancel.clone());
+        tokio::spawn(async move { ops::drain(&client, "n1", &opts, &cancel, Some(&tx)).await })
+    };
+    let (mut evicted, mut retrying) = (false, false);
+    while !(evicted && retrying) {
+        match rx.recv().await.expect("progress") {
+            DrainEvent::Evicted(_) => evicted = true,
+            DrainEvent::Retrying(_) => retrying = true,
+            _ => {}
+        }
+    }
+    cancel.cancel();
+    let err = flow.await.unwrap().unwrap_err();
+    match &err {
+        OpError::DrainCancelled {
+            cordoned,
+            evicted,
+            pending,
+        } => {
+            assert!(cordoned);
+            assert_eq!(evicted, &["ns/done"]);
+            assert_eq!(pending, &["ns/blocked"]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        err.to_string().contains("1 pod(s) evicted (ns/done)"),
+        "{err}"
+    );
+    // Nothing is sent once the drain has returned.
+    let sent = server.requests().len();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(server.requests().len(), sent);
+}
+
+#[tokio::test]
+async fn a_drain_cancelled_before_it_starts_changes_nothing() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_: &RecordedRequest| Reply::not_found());
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let err = ops::drain(&client, "n1", &drain_opts(), &cancel, None)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not changed"), "{err}");
+    assert!(server.requests().is_empty());
 }

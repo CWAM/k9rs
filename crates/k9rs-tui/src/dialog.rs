@@ -9,6 +9,8 @@
 //! guards something destructive ([`InputDialog::destructive`]) starts on
 //! *Cancel*.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use k9rs_core::{Key, KeyCode};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -257,6 +259,68 @@ impl Dialog for ConfirmDialog {
             Span::raw("  "),
             button("No (n)", !self.yes, &self.theme),
         ]));
+        draw_box(frame, area, &self.title, lines, &self.theme);
+    }
+}
+
+// ------------------------------------------------------------------ progress
+
+/// The status lines of a [`ProgressDialog`], written by the job it watches.
+#[derive(Debug, Clone, Default)]
+pub struct ProgressLines(Arc<Mutex<Vec<String>>>);
+
+impl ProgressLines {
+    /// Replace what the dialog shows (redraw afterwards).
+    pub fn set(&self, lines: Vec<String>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = lines;
+    }
+
+    /// What the dialog shows.
+    pub fn get(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+/// A running job: its status, and Esc to cancel it. Whoever opened it closes
+/// it when the job ends.
+#[derive(Debug, Clone)]
+pub struct ProgressDialog {
+    title: String,
+    lines: ProgressLines,
+    theme: Theme,
+}
+
+impl ProgressDialog {
+    /// A dialog titled `title` showing whatever is written to `lines`.
+    pub fn new(title: impl Into<String>, lines: ProgressLines) -> Self {
+        Self {
+            title: title.into(),
+            lines,
+            theme: Theme::default(),
+        }
+    }
+}
+
+impl Dialog for ProgressDialog {
+    fn handle_key(&mut self, key: &Key) -> DialogEvent {
+        if key.code == KeyCode::Esc || (key.ctrl && key.code == KeyCode::Char('c')) {
+            DialogEvent::Cancel
+        } else {
+            DialogEvent::Pending
+        }
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        let mut lines = text_lines(&self.lines.get(), &self.theme);
+        lines.push(Line::default());
+        lines.push(Line::from(button("Cancel (Esc)", true, &self.theme)));
         draw_box(frame, area, &self.title, lines, &self.theme);
     }
 }

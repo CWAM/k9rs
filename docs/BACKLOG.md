@@ -7,10 +7,7 @@ may have been fixed in passing; check before working on it.
 ## Bugs and unreachable features
 
 - **Exec:**
-  - On Windows the stdin reader thread swallows the first key after a session.
-  - A node-shell pod is left behind if k9rs is killed mid-session.
   - Restored forwards show an empty CONTAINER column.
-- **Multi-namespace views:** `:diff` takes its namespaces from the command, not the selection; `:capacity` is cluster-wide.
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **Logs:** "no pods match" is checked when the view opens; pods that all disappear later are not announced.
 - **`ui.reactive`:** open tables keep their columns and sort until reopened; a new `noExitOnCtrlC`, mouse or frame-rate setting needs a restart.
@@ -36,7 +33,6 @@ may have been fixed in passing; check before working on it.
   - the ConfigMap storage driver;
   - subchart and `global` values merge for "all values";
   - a live-refreshing diff view.
-- **Cross-context `:diff`:** connect without blocking the controller.
 - **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
 - **Port-forward:** annotation auto-forwards (`k9scli.io/auto-port-forwards`); service, workload, restore and resize paths are untested in the app.
 - **Logs:**
@@ -45,11 +41,8 @@ may have been fixed in passing; check before working on it.
   - a test for the interactive pipe mode;
   - a PTY test for the `P` source list.
 - **Pulses:** the pods tile should open a phase-filtered list.
-- **Debug containers:** no node debug.
-- **File copy:** symlinks are skipped; uploads can leave a partial file if cancelled; no real-cluster test of `tar` variants (GNU, busybox).
-- **Create/apply:** `ctrl-n` runs discovery again on each use; no fallback-table (no descriptor) key.
-- **Drain:** a cancel handle.
-- **Editor:** keep the draft on a cancelled or rejected edit.
+- **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
+- **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
   - secrets and other descriptor kinds use full watches (no `metadata_watcher`, #4248); RBAC changes are not watched; the reflector does not coalesce queued upserts for lagging subscribers;
@@ -64,7 +57,6 @@ may have been fixed in passing; check before working on it.
 - **Phase 1 leftovers:**
   - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
   - a per-row event marker column;
-  - Ctrl-C at a credential prompt ends k9rs instead of cancelling the plugin.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;

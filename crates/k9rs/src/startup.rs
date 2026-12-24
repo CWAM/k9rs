@@ -19,6 +19,7 @@ use crate::clipboard::SystemClipboard;
 use crate::command::NsArg;
 use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ConfigSource, ControllerConfig};
+use crate::drafts::Drafts;
 use crate::import_ui::{Decision, ImportPreview, Outcome};
 use crate::keys::Keys;
 use crate::msg::CtlMsg;
@@ -215,6 +216,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .is_some_and(|v| matches!(v, "1" | "true"));
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
+    let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
     // k9rs watches, so there is no view to refresh: `--refresh` paces the one
     // thing that is polled.
     ccfg.metrics_interval = match cli.refresh.filter(|r| r.is_finite() && *r > 0.0) {
@@ -315,6 +317,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         )),
         plugins: plugin_set,
         keys,
+        drafts,
         ..Runtime::default()
     });
     for text in announcements {

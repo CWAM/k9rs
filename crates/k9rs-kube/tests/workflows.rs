@@ -66,6 +66,52 @@ async fn files_go_up_and_down() {
 }
 
 #[tokio::test]
+async fn a_cancelled_upload_leaves_the_old_file_and_no_temporary_one() {
+    let (api, client) = start().await;
+    api.put_file(FS, "/tmp/big", "old");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("big");
+    std::fs::write(&src, vec![7; 32 << 20]).expect("write");
+    let count = Arc::new(AtomicU64::new(0));
+    {
+        let (client, target) = (client.clone(), target());
+        let upload = upload(&client, &target, &src, "/tmp/big", count.clone());
+        tokio::pin!(upload);
+        loop {
+            tokio::select! {
+                r = &mut upload => panic!("finished before the cancel: {r:?}"),
+                () = tokio::time::sleep(Duration::from_millis(1)) => {}
+            }
+            if count.load(Ordering::Relaxed) > 1 << 20 {
+                break;
+            }
+        }
+    }
+    let requests = |what: &str| {
+        api.stream_requests()
+            .iter()
+            .filter(|r| r.contains(what))
+            .count()
+    };
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while requests("command=rm") < 2 || api.files(FS) != ["/tmp/big"] {
+        assert!(tokio::time::Instant::now() < end, "{:?}", api.files(FS));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(api.file(FS, "/tmp/big").as_deref(), Some(&b"old"[..]));
+
+    upload_again(&client, &src).await;
+    assert_eq!(api.file(FS, "/tmp/big").map(|f| f.len()), Some(32 << 20));
+    assert_eq!(api.files(FS), ["/tmp/big"]);
+}
+
+async fn upload_again(client: &kube::Client, src: &std::path::Path) {
+    upload(client, &target(), src, "/tmp/big", Arc::default())
+        .await
+        .expect("upload");
+}
+
+#[tokio::test]
 async fn a_debug_container_is_added_and_runs() {
     let (api, client) = start().await;
     let spec = DebugSpec {

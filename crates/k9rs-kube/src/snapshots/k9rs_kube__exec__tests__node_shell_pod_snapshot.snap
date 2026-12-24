@@ -7,12 +7,14 @@ expression: "serde_json::to_string_pretty(&pod).unwrap_or_default()"
   "kind": "Pod",
   "metadata": {
     "labels": {
+      "app.kubernetes.io/managed-by": "k9rs",
       "team": "sre"
     },
     "name": "k9rs-shell-1",
     "namespace": "default"
   },
   "spec": {
+    "activeDeadlineSeconds": 14400,
     "containers": [
       {
         "image": "busybox:1.37.0",

@@ -56,20 +56,24 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `d` | describe | any |
 | `x` | decode | secrets |
 | `l` / `p` | logs / previous logs | pods, containers, workloads |
-| `e` | edit ✎ | editable kinds |
+| `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
 | `ctrl-d` | delete ✎ | deletable kinds |
 | `ctrl-k` | kill ✎ | pods |
 | `s` | shell ✎ | pods, containers |
-| `s` | node shell ✎ (needs the `nodeShell` feature gate) | nodes |
+| `s` | node shell ✎ (needs the `nodeShell` feature gate; type the node name) | nodes |
+| `shift-d` | node debug ✎: a pod of the debug image on the node with its namespaces and `/host`, deleted afterwards (same gate and confirmation) | nodes |
 | `s` | scale ✎ | deployments, statefulsets, replicasets |
 | `s` | suspend or resume ✎ | cronjobs |
 | `a` | attach ✎ | pods, containers |
 | `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
 | `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
 | `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
+
+Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n` and plugins.
+A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `shift-f` | port-forward | pods, containers, services |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
-| `r` | drain ✎ (type the name to confirm) | nodes |
+| `r` | drain ✎ (type the name to confirm; `esc` in the progress dialog cancels and reports what was evicted) | nodes |
 | `ctrl-l` | rollback ✎ | deployments, replicasets |
 | `i` | set image ✎ | pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs |
 | `t` | trigger ✎ | cronjobs |
@@ -206,7 +210,7 @@ prompts and dialogs are not remappable.
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
-| `table` | `table.events`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
+| `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.collapse`, `table.enter` |
@@ -246,9 +250,9 @@ and k9rs says so.
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |
 | `:pulses [ns]`, `:pu` | live cluster health tiles |
-| `:capacity`, `:cap` | requests, limits and usage per node and namespace |
-| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects |
+| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects; another context is connected in the background (`esc` cancels); in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:capacity [ns\|all]`, `:cap` | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column; `Enter` shows the line |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |

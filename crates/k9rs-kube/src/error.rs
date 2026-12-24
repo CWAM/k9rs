@@ -9,6 +9,10 @@ pub enum Error {
     /// Could not build a client or talk to the API server.
     #[error("cannot connect to cluster: {0}")]
     Connect(#[from] kube::Error),
+    /// An exec credential plugin that had the terminal failed (or was ended
+    /// with ctrl-c).
+    #[error("the credential plugin failed: {0}")]
+    CredentialPlugin(#[source] kube::Error),
     /// The kubeconfig could not be parsed.
     #[error("cannot read kubeconfig: {0}")]
     Kubeconfig(#[from] kube::config::KubeconfigError),

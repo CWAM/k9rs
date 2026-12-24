@@ -54,7 +54,7 @@ pub(crate) fn command(
 ) -> Response {
     let words: Vec<&str> = command.iter().map(String::as_str).collect();
     match words.as_slice() {
-        ["tar", ..] | ["test", "-d", _] => upgrade
+        ["tar" | "mkdir" | "mv" | "cp" | "rm", ..] | ["test", "-d", _] => upgrade
             .protocols(EXEC_PROTOCOLS)
             .on_upgrade(move |ws| run_tool(ws, fs, container, command)),
         _ => exec(upgrade),
@@ -87,6 +87,21 @@ async fn run_tool(mut ws: WebSocket, fs: SharedFs, container: String, command: V
                 Err((1, String::new()))
             }
         }
+        // Directories exist while they hold files, so there is nothing to make.
+        ["mkdir", _] => Ok(()),
+        ["mv", "-f", from, to] | ["cp", "-Rp", from, to] => {
+            let keep = words[0] == "cp";
+            let from = from.trim_end_matches("/.");
+            if lock(&fs).transfer(&container, from, to, keep) {
+                Ok(())
+            } else {
+                Err((1, String::new()))
+            }
+        }
+        ["rm", "-rf", path] => {
+            lock(&fs).remove(&container, path);
+            Ok(())
+        }
         ["tar", "cf", "-", "-C", dir, name] => {
             let archive = lock(&fs).archive(&container, dir, name);
             match archive {
@@ -108,6 +123,8 @@ async fn run_tool(mut ws: WebSocket, fs: SharedFs, container: String, command: V
             let mut data = Vec::new();
             while !complete(&data) {
                 let Some(Ok(msg)) = ws.recv().await else {
+                    // Cut off: like `tar`, keep what had arrived.
+                    let _ = lock(&fs).unpack(&container, dir, &data);
                     return;
                 };
                 let Message::Binary(b) = msg else { continue };

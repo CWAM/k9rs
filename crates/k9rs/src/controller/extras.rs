@@ -3,15 +3,18 @@
 
 use crate::keys::Press;
 use crate::multi::{Namespaces, Watch};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
-use k9rs_kube::ClusterSession;
-use k9rs_tui::{Selection, TreeView};
+use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
+use k9rs_tui::{ProgressDialog, ProgressLines, Selection, TreeView};
 use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{AppController, Special, ViewKind, ViewState, view_gvr};
+use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::diff_view;
 use crate::helm_view::{self, Content, Page, SharedHelm};
@@ -445,77 +448,352 @@ impl AppController {
         }
     }
 
-    /// `:diff kind/name a [b]`.
-    pub(super) async fn open_diff(&mut self, cmd: DiffCmd) {
-        match self.compare(&cmd).await {
-            Ok((title, text, gutter)) => {
-                let gvr = self.resolve(&cmd.resource).unwrap_or_else(Gvr::pods);
-                self.views.push(blank(ViewKind::Detail, gvr));
+    /// `:diff kind/name a [b]`. Comparing with another context connects and
+    /// reads on a background task, behind a progress dialog whose Esc cancels.
+    pub(super) fn open_diff(&mut self, cmd: DiffCmd) {
+        self.cancel_compare();
+        let plan = match self.plan_diff(cmd) {
+            Ok(p) => p,
+            Err(e) => return self.err(e),
+        };
+        let token = DIFF_TOKENS + self.next_id;
+        self.next_id += 1;
+        let lines = ProgressLines::default();
+        let others = plan.contexts();
+        if !others.is_empty() {
+            let dialog = ProgressDialog::new(format!("Compare with {others}"), lines.clone());
+            self.ui(UiCmd::Dialog {
+                token,
+                dialog: Box::new(dialog),
+            });
+        }
+        let done = self.compare.done.0.clone();
+        let actions = self.actions.clone();
+        let task = tokio::spawn(async move {
+            let (result, peers) = plan.run(&lines, &actions).await;
+            let _ = done.send(Compared {
+                token,
+                result,
+                peers,
+            });
+        });
+        self.compare.running = Some((token, TaskGuard(task)));
+    }
+
+    /// Who is compared with what, from what the controller knows now.
+    fn plan_diff(&self, cmd: DiffCmd) -> Result<DiffPlan, String> {
+        let live = self.live.as_ref().ok_or("not connected")?;
+        let gvr = self
+            .resolve(&cmd.resource)
+            .ok_or_else(|| format!("unknown resource {:?}", cmd.resource))?;
+        let namespaced = self.namespaced(&gvr);
+        let current = self
+            .selected_namespace()
+            .unwrap_or_else(|| match &self.namespace {
+                Scope::Namespace(n) => n.clone(),
+                _ => live.session.default_namespace().to_owned(),
+            });
+        let here = DiffSide::Namespace(current.clone());
+        let (left, right) = match &cmd.right {
+            Some(right) => (cmd.left.clone(), right.clone()),
+            // One side given: compare what we are looking at with it.
+            None => (here, cmd.left.clone()),
+        };
+        let local = |ns: Option<String>, label: String| Side::Here {
+            client: live.session.client().clone(),
+            gvr: gvr.clone(),
+            ns,
+            label,
+        };
+        let remote_ns = cmd.namespace.clone().unwrap_or(current);
+        let mut sides = Vec::new();
+        for side in [left, right] {
+            sides.push(match side {
+                DiffSide::Namespace(ns) => {
+                    if !namespaced {
+                        return Err(format!("{} have no namespace", gvr.resource));
+                    }
+                    local(Some(ns.clone()), ns)
+                }
+                // The context we are on needs no second connection.
+                DiffSide::Context(ctx) if ctx == live.context => {
+                    let ns = namespaced.then(|| remote_ns.clone());
+                    let label = side_label(&ctx, ns.as_deref());
+                    local(ns, label)
+                }
+                DiffSide::Context(ctx) => Side::Other {
+                    known: self.compare.peers.get(&ctx).cloned(),
+                    connect: Box::new(self.connect_options(Some(&ctx))),
+                    context: ctx,
+                    ns: remote_ns.clone(),
+                },
+            });
+        }
+        Ok(DiffPlan {
+            resource: cmd.resource,
+            name: cmd.name,
+            gvr,
+            sides,
+            kubeconfigs: self.cfg.kubeconfigs.clone(),
+            cache_dir: self.cfg.cache_dir.clone(),
+        })
+    }
+
+    /// The namespace of the row under the cursor, in a table that lists
+    /// several (or all) namespaces.
+    fn selected_namespace(&self) -> Option<String> {
+        let top = self.views.last()?;
+        if !matches!(top.kind, ViewKind::Table) || top.scope_ns.is_some() {
+            return None;
+        }
+        top.loc.as_ref()?.selected.as_ref()?.0.clone()
+    }
+
+    /// A background comparison has finished.
+    pub(super) fn compared(&mut self, done: Compared) {
+        self.compare.peers.extend(done.peers);
+        let Some((token, _)) = &self.compare.running else {
+            return;
+        };
+        if *token != done.token {
+            return;
+        }
+        self.compare.running = None;
+        self.ui(UiCmd::CloseDialog(done.token));
+        match done.result {
+            Ok(d) => {
+                self.views.push(blank(ViewKind::Detail, d.gvr));
                 self.ui(UiCmd::PushDiff {
-                    title,
-                    text,
-                    gutter,
+                    title: d.title,
+                    text: d.text,
+                    gutter: d.gutter,
                 });
             }
             Err(e) => self.err(e),
         }
     }
 
-    async fn compare(&self, cmd: &DiffCmd) -> Result<(String, String, diff_view::Gutter), String> {
-        let live = self.live.as_ref().ok_or("not connected")?;
-        let gvr = self
-            .resolve(&cmd.resource)
-            .ok_or_else(|| format!("unknown resource {:?}", cmd.resource))?;
-        let namespaced = self.namespaced(&gvr);
-        let current = match &self.namespace {
-            Scope::Namespace(n) => n.clone(),
-            _ => live.session.default_namespace().to_owned(),
+    /// Stop a comparison in progress (Esc, or the session it was for is gone).
+    pub(super) fn cancel_compare(&mut self) {
+        if let Some((token, _)) = self.compare.running.take() {
+            self.ui(UiCmd::CloseDialog(token));
+        }
+    }
+
+    /// Kubeconfigs changed: sessions made for comparing may be out of date.
+    pub(super) fn forget_peers(&mut self) {
+        self.compare.peers.clear();
+    }
+}
+
+/// Dialog tokens of `:diff` start here (below the pipe prompt's).
+const DIFF_TOKENS: u64 = 1 << 61;
+
+/// A connection to another context, kept to compare with it again.
+#[derive(Clone)]
+pub(super) struct Peer {
+    session: ClusterSession,
+    discovery: Arc<Discovery>,
+}
+
+/// The `:diff` in progress and the sessions of earlier ones.
+pub(super) struct CompareState {
+    running: Option<(u64, TaskGuard)>,
+    peers: HashMap<String, Peer>,
+    pub(super) done: (UnboundedSender<Compared>, UnboundedReceiver<Compared>),
+}
+
+impl Default for CompareState {
+    fn default() -> Self {
+        Self {
+            running: None,
+            peers: HashMap::new(),
+            done: unbounded_channel(),
+        }
+    }
+}
+
+impl CompareState {
+    pub(super) fn owns(&self, token: u64) -> bool {
+        self.running.as_ref().is_some_and(|(t, _)| *t == token)
+    }
+}
+
+/// The outcome of one comparison.
+pub(super) struct Compared {
+    token: u64,
+    result: Result<Comparison, String>,
+    /// Connections it made.
+    peers: Vec<(String, Peer)>,
+}
+
+struct Comparison {
+    gvr: Gvr,
+    title: String,
+    text: String,
+    gutter: diff_view::Gutter,
+}
+
+/// One of the two objects.
+enum Side {
+    /// On the connected cluster.
+    Here {
+        client: kube::Client,
+        gvr: Gvr,
+        ns: Option<String>,
+        label: String,
+    },
+    /// In another context.
+    Other {
+        context: String,
+        /// Used if the kind turns out to be namespaced there.
+        ns: String,
+        known: Option<Peer>,
+        /// With that context's proxy; an error only matters if we connect.
+        connect: Box<Result<ConnectOptions, String>>,
+    },
+}
+
+struct DiffPlan {
+    resource: String,
+    name: String,
+    gvr: Gvr,
+    sides: Vec<Side>,
+    kubeconfigs: Arc<Kubeconfigs>,
+    cache_dir: Option<PathBuf>,
+}
+
+fn side_label(context: &str, ns: Option<&str>) -> String {
+    match ns {
+        Some(ns) => format!("@{context} {ns}"),
+        None => format!("@{context}"),
+    }
+}
+
+/// `gvr`'s resource as another cluster serves it (its preferred version may
+/// differ), and whether it is namespaced there.
+fn served(discovery: &Discovery, gvr: &Gvr) -> Option<(Gvr, bool)> {
+    let same = |g: &Gvr| g.group == gvr.group && g.resource == gvr.resource;
+    let name = if gvr.group.is_empty() {
+        gvr.resource.clone()
+    } else {
+        format!("{}.{}", gvr.resource, gvr.group)
+    };
+    let found = discovery
+        .resolve(&name)
+        .filter(same)
+        .or_else(|| discovery.iter().map(|(g, _)| g).find(|g| same(g)).cloned())?;
+    let namespaced = discovery.get(&found)?.namespaced;
+    Some((found, namespaced))
+}
+
+impl DiffPlan {
+    /// `@a, @b`: the contexts that need their own connection.
+    fn contexts(&self) -> String {
+        let names: Vec<String> = self
+            .sides
+            .iter()
+            .filter_map(|s| match s {
+                Side::Other { context, .. } => Some(format!("@{context}")),
+                Side::Here { .. } => None,
+            })
+            .collect();
+        names.join(", ")
+    }
+
+    async fn peer(&self, context: &str, connect: &ConnectOptions) -> Result<Peer, String> {
+        let session = ClusterSession::connect_with(&self.kubeconfigs, Some(context), connect)
+            .await
+            .map_err(|e| format!("@{context}: {e}"))?;
+        let client = session.client();
+        let discovery = match &self.cache_dir {
+            Some(dir) => Discovery::load_or_fetch(client, dir, context, DISCOVERY_TTL).await,
+            None => Discovery::fetch(client).await,
+        }
+        .map_err(|e| format!("@{context}: {e}"))?;
+        Ok(Peer {
+            session,
+            discovery: Arc::new(discovery),
+        })
+    }
+
+    async fn run(
+        self,
+        progress: &ProgressLines,
+        redraw: &UnboundedSender<k9rs_core::Action>,
+    ) -> (Result<Comparison, String>, Vec<(String, Peer)>) {
+        let mut made: Vec<(String, Peer)> = Vec::new();
+        let result = self.compare(progress, redraw, &mut made).await;
+        (result, made)
+    }
+
+    async fn compare(
+        &self,
+        progress: &ProgressLines,
+        redraw: &UnboundedSender<k9rs_core::Action>,
+        made: &mut Vec<(String, Peer)>,
+    ) -> Result<Comparison, String> {
+        let say = |line: String| {
+            progress.set(vec![line]);
+            let _ = redraw.send(k9rs_core::Action::Render);
         };
-        let here = DiffSide::Namespace(current.clone());
-        let (left, right) = match &cmd.right {
-            Some(right) => (&cmd.left, right),
-            // One side given: compare what we are looking at with it.
-            None => (&here, &cmd.left),
-        };
-        let mut sides: Vec<(String, Value)> = Vec::new();
-        for side in [left, right] {
-            let (client, ns, label) = match side {
-                DiffSide::Namespace(ns) => {
-                    if !namespaced {
-                        return Err(format!("{} have no namespace", gvr.resource));
-                    }
-                    (live.session.client().clone(), Some(ns.clone()), ns.clone())
-                }
-                DiffSide::Context(ctx) => {
-                    // TODO(phase-3): reuse sessions and resolve the kind on the
-                    // other cluster (its preferred version may differ).
-                    let other = ClusterSession::connect_with(
-                        &self.cfg.kubeconfigs,
-                        Some(ctx),
-                        &self.cfg.connect,
-                    )
-                    .await
-                    .map_err(|e| format!("@{ctx}: {e}"))?;
-                    let ns = namespaced
-                        .then(|| cmd.namespace.clone().unwrap_or_else(|| current.clone()));
-                    let label = match &ns {
-                        Some(ns) => format!("@{ctx} {ns}"),
-                        None => format!("@{ctx}"),
+        let mut objects: Vec<(String, Value)> = Vec::new();
+        for side in &self.sides {
+            let (client, gvr, ns, label) = match side {
+                Side::Here {
+                    client,
+                    gvr,
+                    ns,
+                    label,
+                } => (client.clone(), gvr.clone(), ns.clone(), label.clone()),
+                Side::Other {
+                    context,
+                    ns,
+                    known,
+                    connect,
+                } => {
+                    let cached = made
+                        .iter()
+                        .find(|(c, _)| c == context)
+                        .map(|(_, p)| p.clone())
+                        .or_else(|| known.clone());
+                    let peer = if let Some(p) = cached {
+                        p
+                    } else {
+                        say(format!("connecting to @{context}…"));
+                        let connect = connect
+                            .as_ref()
+                            .as_ref()
+                            .map_err(|e| format!("@{context}: {e}"))?;
+                        let p = self.peer(context, connect).await?;
+                        made.push((context.clone(), p.clone()));
+                        p
                     };
-                    (other.client().clone(), ns, label)
+                    let (gvr, namespaced) =
+                        served(&peer.discovery, &self.gvr).ok_or_else(|| {
+                            format!("@{context} does not serve {}", self.gvr.resource)
+                        })?;
+                    let ns = namespaced.then(|| ns.clone());
+                    let label = side_label(context, ns.as_deref());
+                    (peer.session.client().clone(), gvr, ns, label)
                 }
             };
-            let obj = k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), &cmd.name)
+            say(format!("reading {label}…"));
+            let obj = k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), &self.name)
                 .await
                 .map_err(|e| format!("{label}: {e}"))?;
-            sides.push((label, obj));
+            objects.push((label, obj));
         }
-        let [(a_label, a), (b_label, b)] = sides.as_slice() else {
+        let [(a_label, a), (b_label, b)] = objects.as_slice() else {
             return Err("nothing to compare".to_owned());
         };
         let d = k9rs_resources::diff::diff_objects_across(a_label, a, b_label, b);
         let (text, gutter) = diff_view::across(&d);
-        let title = format!("diff {}/{} {a_label} → {b_label}", cmd.resource, cmd.name);
-        Ok((title, text, gutter))
+        Ok(Comparison {
+            gvr: self.gvr.clone(),
+            title: format!("diff {}/{} {a_label} → {b_label}", self.resource, self.name),
+            text,
+            gutter,
+        })
     }
 }

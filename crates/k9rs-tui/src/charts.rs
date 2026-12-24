@@ -535,6 +535,8 @@ pub struct CapacityView {
     page: usize,
     filter: String,
     theme: Theme,
+    /// The namespaces the report is limited to.
+    scope: Option<String>,
 }
 
 impl Default for CapacityView {
@@ -560,12 +562,20 @@ impl CapacityView {
             page: 10,
             filter: String::new(),
             theme: Theme::default(),
+            scope: None,
         }
     }
 
     /// Replace the theme.
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
+        self
+    }
+
+    /// The report only counts the pods of `scope` (`ns` or `ns1,ns2`): say so,
+    /// and offer `0` for the whole cluster.
+    pub fn with_scope(mut self, scope: Option<String>) -> Self {
+        self.scope = scope;
         self
     }
 
@@ -662,6 +672,9 @@ impl CapacityView {
             KeyCode::Right | KeyCode::Char('l') => {
                 self.hscroll = (self.hscroll + 1).min(self.columns().len().saturating_sub(2));
             }
+            KeyCode::Char('0') if self.scope.is_some() => {
+                return vec![Action::Command("capacity all".to_owned())];
+            }
             KeyCode::Char('N') => self.sort_by(match self.tab {
                 CapacityTab::Nodes => "NODE",
                 CapacityTab::Namespaces => "NAMESPACE",
@@ -697,7 +710,13 @@ impl CapacityView {
 
         let block = Block::bordered()
             .border_style(theme.border)
-            .title(Span::styled(" Cluster totals ", theme.title));
+            .title(Span::styled(
+                match &self.scope {
+                    Some(s) => format!(" Cluster totals · pods of {s} only (0: all) "),
+                    None => " Cluster totals ".to_owned(),
+                },
+                theme.title,
+            ));
         let inner = block.inner(totals);
         frame.render_widget(block, totals);
         if !self.loaded {
@@ -779,17 +798,26 @@ impl Component for CapacityView {
     }
 
     fn title(&self) -> String {
-        "capacity".to_owned()
+        match &self.scope {
+            Some(s) => format!("capacity({s})"),
+            None => "capacity".to_owned(),
+        }
     }
 
     fn hints(&self) -> Vec<KeyHint> {
-        vec![
+        let all = self
+            .scope
+            .is_some()
+            .then(|| KeyHint::new("0", "all namespaces"));
+        let mut hints = vec![
             KeyHint::new("tab", "nodes/namespaces"),
             KeyHint::new("enter", "open"),
             KeyHint::new("N/C/M/P", "sort"),
             KeyHint::new("I", "reverse"),
             KeyHint::new("h/l", "columns"),
-        ]
+        ];
+        hints.extend(all);
+        hints
     }
 }
 

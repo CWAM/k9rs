@@ -102,19 +102,30 @@ impl AppController {
         self.ui(UiCmd::PushPulses(view));
     }
 
-    /// `:capacity`.
-    pub(super) fn open_capacity(&mut self) {
+    /// `:capacity [ns|all]`: the pods of the current namespaces, or of `ns`.
+    pub(super) fn open_capacity(&mut self, ns: Option<NsArg>) {
         let Some(live) = &self.live else {
             self.err("not connected; use :ctx to pick a context");
             return;
         };
+        let scope = self.scope_for(&Gvr::pods(), ns);
+        let label = match scope.label() {
+            l if l == "all" => None,
+            l => Some(l),
+        };
         let mgr = live.session.reflectors();
-        let view = SharedCapacity::new(self.cfg.theme.clone());
+        let view = SharedCapacity::new(self.cfg.theme.clone(), label.clone());
+        let pod_metrics = match scope.covering() {
+            Scope::Namespace(n) => Some(n),
+            _ => None,
+        };
         let args = CapacityArgs {
             nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
-            pods: mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces),
-            node_metrics: live.metrics.subscribe(MetricsTarget::Nodes),
-            pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(None)),
+            pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
+            node_metrics: label
+                .is_none()
+                .then(|| live.metrics.subscribe(MetricsTarget::Nodes)),
+            pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(pod_metrics)),
             view: view.clone(),
             tx: self.actions.clone(),
         };

@@ -46,7 +46,7 @@ pub use component::{Component, KeyHint, Selection};
 pub use detail::{DetailView, Highlighter};
 pub use dialog::{
     ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog,
-    PickerDialog, TypeNameDialog,
+    PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
 };
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};

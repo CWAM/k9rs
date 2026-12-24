@@ -71,6 +71,7 @@ const GLOBAL: Fixed = &[
 
 const TABLE: Fixed = &[
     ("table.events", &["shift-e"]),
+    ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
     ("table.xray", &["shift-x"]),
     ("table.save", &["ctrl-s"]),
@@ -388,6 +389,9 @@ impl Keys {
     fn applies(&self, id: &str, resource: &str) -> bool {
         if id.starts_with("helm.") {
             return resource == "releases";
+        }
+        if id == "node.debug" {
+            return resource == "nodes";
         }
         if id == ids::HIDE_COMPLETED {
             return resource == "pods";
@@ -936,8 +940,8 @@ mod tests {
 
     #[test]
     fn keys_on_different_kinds_do_not_clash() {
-        // Drain is nodes only, the debug container pods only.
-        let (_, problems) = load("table:\n  drain: shift-d\n");
+        // Drain is nodes only, kill pods only.
+        let (_, problems) = load("table:\n  drain: ctrl-k\n");
         assert!(problems.is_empty(), "{problems:?}");
         let (_, problems) = load("table:\n  drain: d\n");
         assert_eq!(problems.len(), 1, "{problems:?}");

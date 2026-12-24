@@ -9,7 +9,7 @@ use std::time::Duration;
 use k9rs::actions::{ActionService, Runtime, ViewCtx};
 use k9rs::shell::{ExecEnv, ExecSettings, Kubectl};
 use k9rs_core::{Action, Gvr, Key, KeyCode, ObjectKey};
-use k9rs_kube::AccessCache;
+use k9rs_kube::{AccessCache, Discovery};
 use k9rs_resources::Registry;
 use k9rs_testkit::fake_api::{FakeServer, Reply, mock_client};
 use k9rs_tui::Selection;
@@ -58,6 +58,8 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
             json!({"apiVersion": "authorization.k8s.io/v1", "kind": "SelfSubjectAccessReview",
                    "spec": {}, "status": {"allowed": allow}}),
         ),
+        "/api" => Reply::ok(json!({"kind": "APIVersions", "versions": []})),
+        "/apis" => Reply::ok(json!({"kind": "APIGroupList", "groups": []})),
         // A server (or proxy) that cannot upgrade to WebSocket.
         _ => Reply::Json(400, json!("upgrade not supported")),
     });
@@ -74,6 +76,8 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
         descriptor: Some(Arc::new(descriptor)),
         scope_ns: Some("default".into()),
         store: Arc::default(),
+        // Built from the mock: nothing here asks for it.
+        discovery: Arc::new(Discovery::fetch(&client).await.expect("discovery")),
         access: Arc::new(AccessCache::new(client.clone())),
         client,
         read_only,

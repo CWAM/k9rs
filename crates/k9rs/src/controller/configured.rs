@@ -62,6 +62,7 @@ impl AppController {
             self.filters.clear();
             self.pick = None;
             self.pipe.forget();
+            self.cancel_compare();
             self.ui(UiCmd::ResetAll);
         }
         self.command(line).await;
@@ -78,7 +79,7 @@ impl AppController {
                 | Command::Aliases
                 | Command::PortForwards
                 | Command::Pulses(_)
-                | Command::Capacity
+                | Command::Capacity(_)
                 | Command::Crd
                 | Command::History
                 | Command::Ctx(None)

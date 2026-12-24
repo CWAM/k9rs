@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use k8s_openapi::api::core::v1::Pod;
 use kube::Client;
@@ -476,9 +477,147 @@ async fn is_remote_dir(client: &Client, target: &PodTarget, path: &str) -> bool 
     status.success()
 }
 
+/// Run `argv` in the container to completion.
+async fn run_tool(client: &Client, target: &PodTarget, argv: &[&str]) -> Result<(), ToolError> {
+    let command = argv.iter().map(|a| (*a).to_owned()).collect();
+    let mut process = exec(client, target, command, false)
+        .await
+        .map_err(ToolError::Other)?;
+    let (out, stderr) = (process.0.stdout(), process.0.stderr());
+    let status = finish(&mut process);
+    let (_, errors, status) = tokio::join!(read_text(out), read_text(stderr), status);
+    let tool = argv.first().copied().unwrap_or_default();
+    let why = match status {
+        ExitStatus::Success => return Ok(()),
+        ExitStatus::Code(127) => return Err(ToolError::Missing),
+        ExitStatus::Failed(m) if m.contains("executable file not found") => {
+            return Err(ToolError::Missing);
+        }
+        ExitStatus::Failed(m) => m,
+        ExitStatus::Code(c) => format!("exited with status {c}"),
+    };
+    let why = errors.lines().next().map_or(why, str::to_owned);
+    Err(ToolError::Other(CopyError::Remote(format!(
+        "{tool}: {why}"
+    ))))
+}
+
+enum ToolError {
+    /// The container has no such program.
+    Missing,
+    Other(CopyError),
+}
+
+impl ToolError {
+    fn into_copy(self, tool: &str) -> CopyError {
+        match self {
+            Self::Missing => CopyError::Remote(format!("the container has no `{tool}`")),
+            Self::Other(e) => e,
+        }
+    }
+}
+
+/// The temporary directory an upload is unpacked into. Dropping it before
+/// [`Staging::remove`] (a cancelled upload) removes it in the background.
+struct Staging {
+    client: Client,
+    target: PodTarget,
+    path: String,
+    armed: bool,
+}
+
+impl Staging {
+    /// Make one inside `dir`; `None` if the container cannot (no `mkdir`).
+    async fn create(
+        client: &Client,
+        target: &PodTarget,
+        dir: &str,
+    ) -> Result<Option<Self>, CopyError> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let unique = format!(
+            "{:x}-{:x}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        // Armed before the call: it may succeed although we stop waiting.
+        let mut staging = Self {
+            client: client.clone(),
+            target: target.clone(),
+            path: format!("{}/.k9rs-upload-{unique}", dir.trim_end_matches('/')),
+            armed: true,
+        };
+        match run_tool(client, target, &["mkdir", &staging.path]).await {
+            Ok(()) => Ok(Some(staging)),
+            Err(e) => {
+                staging.armed = false;
+                match e {
+                    ToolError::Missing => Ok(None),
+                    ToolError::Other(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    /// Move the unpacked `name` to `dir/name`. A directory that already exists
+    /// there is merged into, as `tar` would have done.
+    async fn commit(&self, dir: &str, name: &str, is_dir: bool) -> Result<(), CopyError> {
+        let from = format!("{}/{name}", self.path);
+        let to = format!("{}/{name}", dir.trim_end_matches('/'));
+        let exists_as_dir = is_remote_dir(&self.client, &self.target, &to).await;
+        let contents = format!("{from}/.");
+        let argv: [&str; 4] = match (is_dir, exists_as_dir) {
+            (true, true) => ["cp", "-Rp", &contents, &to],
+            (false, true) => {
+                return Err(CopyError::Remote(format!("{to} is a directory")));
+            }
+            _ => ["mv", "-f", &from, &to],
+        };
+        run_tool(&self.client, &self.target, &argv)
+            .await
+            .map_err(|e| e.into_copy(argv[0]))
+    }
+
+    async fn remove(mut self) {
+        self.armed = false;
+        remove_tree(&self.client, &self.target, &self.path).await;
+    }
+}
+
+async fn remove_tree(client: &Client, target: &PodTarget, path: &str) {
+    if let Err(ToolError::Other(e)) = run_tool(client, target, &["rm", "-rf", path]).await {
+        tracing::warn!(error = %e, path, "cannot remove the upload's temporary directory");
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (client, target, path) = (self.client.clone(), self.target.clone(), self.path.clone());
+        runtime.spawn(async move {
+            remove_tree(&client, &target, &path).await;
+            // The remote `tar` may still have been writing.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            remove_tree(&client, &target, &path).await;
+        });
+    }
+}
+
 /// Copy the local file or directory `source` to `remote` in the container:
 /// into it if it is a directory there (or ends with `/`), else as it.
 /// `progress` counts file bytes; drop the future to cancel.
+///
+/// The archive is unpacked under a temporary name in the destination directory
+/// and moved into place once it is complete, so a cancelled or failed copy
+/// leaves what was there before. A container without `mkdir` gets the archive
+/// unpacked in place.
 pub async fn upload(
     client: &Client,
     target: &PodTarget,
@@ -486,7 +625,7 @@ pub async fn upload(
     remote: &str,
     progress: Arc<AtomicU64>,
 ) -> Result<CopyStats, CopyError> {
-    fs::metadata(source).map_err(local(source))?;
+    let is_dir = fs::metadata(source).map_err(local(source))?.is_dir();
     let into = remote.ends_with('/') || is_remote_dir(client, target, remote).await;
     let (dir, name) = if into {
         let name = source
@@ -499,7 +638,11 @@ pub async fn upload(
     } else {
         split_remote(remote)?
     };
-    let command = ["tar", "xf", "-", "-C", &dir].map(str::to_owned).to_vec();
+    let staging = Staging::create(client, target, &dir).await?;
+    let unpack_in = staging.as_ref().map_or(dir.as_str(), |s| s.path.as_str());
+    let command = ["tar", "xf", "-", "-C", unpack_in]
+        .map(str::to_owned)
+        .to_vec();
     let mut process = exec(client, target, command, true).await?;
     let mut stdin = process
         .0
@@ -508,8 +651,10 @@ pub async fn upload(
     let (out, stderr) = (process.0.stdout(), process.0.stderr());
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(4);
     let source = source.to_path_buf();
-    let packing =
-        tokio::task::spawn_blocking(move || pack(ChannelWriter(tx), &source, &name, &progress));
+    let packed_as = name.clone();
+    let packing = tokio::task::spawn_blocking(move || {
+        pack(ChannelWriter(tx), &source, &packed_as, &progress)
+    });
     let pump = async move {
         let mut sent = true;
         while let Some(chunk) = rx.recv().await {
@@ -536,10 +681,17 @@ pub async fn upload(
     let packed = packing
         .await
         .map_err(|e| CopyError::Local(format!("packing failed: {e}")))?;
-    match packed {
+    let sent = match packed {
         Err(e @ CopyError::Local(_)) => Err(e),
         other => check(target, status, &errors).and(other),
-    }
+    };
+    let Some(staging) = staging else { return sent };
+    let done = match sent {
+        Ok(stats) => staging.commit(&dir, &name, is_dir).await.map(|()| stats),
+        Err(e) => Err(e),
+    };
+    staging.remove().await;
+    done
 }
 
 #[cfg(test)]

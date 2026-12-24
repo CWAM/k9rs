@@ -508,6 +508,7 @@ impl Root {
                     self.busy = false;
                     self.modals.push_back((token, dialog));
                 }
+                UiCmd::CloseDialog(token) => self.modals.retain(|(t, _)| *t != token),
                 UiCmd::Hints { view, hints } => {
                     if let Some(m) = self
                         .views
