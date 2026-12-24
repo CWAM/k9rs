@@ -20,6 +20,7 @@ use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::diff_view;
 use crate::helm_view::{self, Content, Page, SharedHelm};
+use crate::history::Target;
 use crate::live::{Store, TaskGuard};
 use crate::live_diff::LiveDiff;
 use crate::msg::{Intent, UiCmd};
@@ -380,7 +381,56 @@ impl AppController {
             }
             return true;
         }
+        if plain_table
+            && press.allows("table.warnings")
+            && !key.ctrl
+            && !key.alt
+            && key.code == KeyCode::Char('W')
+            && matches!(top.kind, ViewKind::Table)
+        {
+            self.toggle_event_marks(sel);
+            return true;
+        }
         false
+    }
+
+    /// Do tables mark the rows with recent warnings?
+    pub(super) fn marks_events(&self) -> bool {
+        self.event_marks
+            .unwrap_or(self.cfg.settings.ui.event_markers)
+    }
+
+    /// `shift-w`: show or hide the `EV` column, by opening the table again with
+    /// the same filter and cursor.
+    fn toggle_event_marks(&mut self, sel: &Selection) {
+        let Some(top) = self.views.last() else { return };
+        let Some(loc) = top.loc.clone() else { return };
+        let Target::Table {
+            gvr,
+            rows,
+            containers_of: None,
+        } = loc.target
+        else {
+            return;
+        };
+        let on = !self.marks_events();
+        self.event_marks = Some(on);
+        self.restriction = self.restrictions.get(&top.view_gvr).cloned();
+        let selected = sel
+            .key
+            .as_ref()
+            .map(|k| (k.namespace.clone(), k.name.clone()));
+        self.restore = Some((sel.filter.clone(), selected));
+        self.replace_top();
+        self.open_table(gvr, loc.scope, rows, None, None);
+        self.act(k9rs_core::Action::Status(
+            if on {
+                "warning marks on"
+            } else {
+                "warning marks off"
+            }
+            .into(),
+        ));
     }
 
     // -------------------------------------------------------------- xray

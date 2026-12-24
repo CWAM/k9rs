@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 
 use crate::cluster::fetch_tables;
 use crate::drill::{RowFilter, row_matches};
+use crate::event_marks::{self, EventColumn, EventMarks};
 use crate::multi::Watch;
 use crate::pf;
 
@@ -72,6 +73,8 @@ pub struct LiveArgs {
     /// A full watch (not metadata-only) is needed because `spec.nodeName` is
     /// not part of object metadata. It lives and dies with the nodes view.
     pub pods: Option<SharedSubscription>,
+    /// Objects with recent warnings, for the `EV` column; `None` without it.
+    pub warnings: Option<EventMarks>,
     /// Active port-forwards (pods and services get a `PF` column).
     pub forwards: Option<watch::Receiver<Arc<pf::Marks>>>,
     /// Shared object store.
@@ -214,6 +217,8 @@ struct Renderer {
     containers: bool,
     /// Where the `PF` column is, and what to mark in it.
     marks: Option<(pf::PfColumn, Arc<pf::Marks>)>,
+    /// The `EV` column, if the table has it.
+    events: Option<EventColumn>,
     resource: String,
 }
 
@@ -222,6 +227,9 @@ impl Renderer {
         let mut row = present_row(row, &self.view_gvr);
         if let Some((column, marks)) = &self.marks {
             column.fill(&mut row, &self.resource, marks);
+        }
+        if let Some(events) = &self.events {
+            events.fill(&mut row);
         }
         row
     }
@@ -282,7 +290,10 @@ impl Renderer {
             all_namespaces: self.all_ns,
             metrics,
         };
-        let column = |i| self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
+        let column = |i| {
+            let i = self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
+            self.events.as_ref().map_or(i, |c| c.shifted(i))
+        };
         let mut out = Vec::new();
         for o in objs {
             let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
@@ -376,6 +387,7 @@ pub async fn run(mut a: LiveArgs) {
     if marks.is_none() {
         a.forwards = None;
     }
+    let events = a.warnings.as_ref().map(|_| EventColumn::add(&mut cols));
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let mut r = Renderer {
         desc: desc.clone(),
@@ -383,6 +395,7 @@ pub async fn run(mut a: LiveArgs) {
         all_ns,
         containers: a.containers_of.is_some(),
         marks,
+        events,
         resource: match &a.containers_of {
             Some((_, pod)) => pf::container_resource(pod),
             None => a.data_gvr.resource.clone(),
@@ -456,6 +469,20 @@ pub async fn run(mut a: LiveArgs) {
                 if let Some((_, old)) = &mut r.marks {
                     *old = marks;
                     dirty_all = true;
+                }
+            }
+            marked = event_marks::changed(&mut a.warnings) => {
+                if let Some(column) = &mut r.events {
+                    // Only the rows whose mark flips are sent again.
+                    let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    pending.extend(
+                        column
+                            .marked
+                            .symmetric_difference(&marked)
+                            .filter(|k| st.contains_key(*k))
+                            .cloned(),
+                    );
+                    column.marked = marked;
                 }
             }
             changed = metrics_changed(&mut a.metrics) => {
@@ -676,6 +703,7 @@ mod tests {
             sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
             metrics: Vec::new(),
             pods: None,
+            warnings: None,
             forwards: None,
             store: Arc::default(),
             tx,
@@ -781,6 +809,7 @@ mod tests {
             all_ns: true,
             containers: false,
             marks: Some((column, Arc::default())),
+            events: None,
             resource: "pods".into(),
         };
         let usage = |a: &str, b: &str| {

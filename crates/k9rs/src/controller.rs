@@ -29,6 +29,7 @@ use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
+use crate::event_marks;
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
 use crate::hotkeys::Hotkeys;
@@ -299,6 +300,8 @@ pub struct AppController {
     recent: Recent,
     next_id: u64,
     show_managed: bool,
+    /// The `EV` column as last toggled; `None` follows `ui.eventMarkers`.
+    event_marks: Option<bool>,
     /// Favourite namespaces of the connected context.
     favorites: Favorites,
     /// How each table view (by view GVR) restricts its rows, to reopen it in
@@ -380,6 +383,7 @@ impl AppController {
             recent: Recent::default(),
             next_id: 1,
             show_managed: false,
+            event_marks: None,
             favorites: Favorites::default(),
             filters: HashMap::new(),
             pick: None,
@@ -1109,7 +1113,18 @@ impl AppController {
         let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
             .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
+        let marked =
+            self.marks_events() && containers_of.is_none() && data_gvr.resource != "events";
+        let warnings = live
+            .discovery
+            .get(&data_gvr)
+            .filter(|_| marked)
+            .map(|info| {
+                let client = live.session.client();
+                event_marks::watch(client, &info.kind, &listed.scopes(), self.actions.clone())
+            });
         let args = LiveArgs {
+            warnings,
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
             scope: scope.clone(),
@@ -1400,6 +1415,7 @@ impl AppController {
             ("{port_forward}", "port-forward"),
             ("{delete} (:pf)", "stop a port-forward"),
             ("{table.xray}", "relationship tree of the selected object"),
+            ("{table.warnings}", "mark rows with recent warning events"),
             (
                 "enter (:helm)",
                 "release history; {helm.values}/{helm.manifest}/{helm.notes}: values, manifest, notes",

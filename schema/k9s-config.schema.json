@@ -200,6 +200,7 @@
             "crumbsless": false,
             "defaultsToFullScreen": false,
             "enableMouse": false,
+            "eventMarkers": false,
             "headless": false,
             "invert": false,
             "logo": "",
@@ -427,6 +428,11 @@
           "description": "Enable mouse support.",
           "type": "boolean"
         },
+        "eventMarkers": {
+          "default": false,
+          "description": "Mark rows with recent `Warning` events in an `EV` column (k9rs). Costs\nan events watch per open table.",
+          "type": "boolean"
+        },
         "headless": {
           "default": false,
           "description": "Hide the header.",
@@ -525,6 +531,7 @@
           "crumbsless": false,
           "defaultsToFullScreen": false,
           "enableMouse": false,
+          "eventMarkers": false,
           "headless": false,
           "invert": false,
           "logo": "",

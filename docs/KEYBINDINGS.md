@@ -44,6 +44,7 @@ and the footer and `?` show the keys in effect.
 | `shift-x` | xray the selected object |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
 | `shift-h` | hide or show completed pods (pod tables) |
+| `shift-w` | add or remove the `EV` column, which marks with `⚠` the objects with a `Warning` event in the last hour (on from the start with `ui.eventMarkers: true`; it costs an events watch per open table) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
 ## Actions on the selected row

@@ -74,6 +74,7 @@ const TABLE: Fixed = &[
     ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
     ("table.xray", &["shift-x"]),
+    ("table.warnings", &["shift-w"]),
     ("table.save", &["ctrl-s"]),
     ("namespace.all", &["0"]),
     ("namespace.favorite_1", &["1"]),
