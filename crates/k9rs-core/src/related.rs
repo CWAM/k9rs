@@ -11,12 +11,20 @@ pub struct Related {
     pub events: Vec<Value>,
     /// Why the events could not be read.
     pub events_error: Option<String>,
-    /// Pods: those on a node, or those of a claim's namespace.
+    /// Pods: those on a node, those of a claim's namespace, or those a
+    /// controller's selector matches.
     pub pods: Option<Vec<Value>>,
-    /// The `discovery.k8s.io/v1` slices of a service.
+    /// The `discovery.k8s.io/v1` slices of a service, or of the services an
+    /// ingress names.
     pub endpoint_slices: Option<Vec<Value>>,
     /// A namespace's resource quotas.
     pub quotas: Vec<Value>,
     /// A namespace's limit ranges.
     pub limit_ranges: Vec<Value>,
+    /// The replica sets a deployment's selector matches.
+    pub replica_sets: Option<Vec<Value>>,
+    /// The services an ingress names that exist.
+    pub services: Option<Vec<Value>>,
+    /// A node's lease (`kube-node-lease`).
+    pub lease: Option<Value>,
 }

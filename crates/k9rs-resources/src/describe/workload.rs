@@ -78,6 +78,105 @@ pub(super) fn deployment(cx: &Cx<'_>, out: &mut Out) {
     }
     pod_template(cx, out);
     conditions(o, &DEPLOYMENT_CONDITIONS, out);
+    replica_sets(cx, out);
+}
+
+/// Is `child`'s controller the object `parent`, a `kind`?
+fn owned(child: &Value, kind: &str, parent: &Value) -> bool {
+    arr_at(child, "/metadata/ownerReferences")
+        .iter()
+        .filter(|r| bool_at(r, "/controller"))
+        .any(|r| {
+            let uid = str_at(r, "/uid");
+            if uid.is_empty() {
+                field_str(r, "kind") == kind
+                    && field_str(r, "name") == str_at(parent, "/metadata/name")
+            } else {
+                uid == str_at(parent, "/metadata/uid")
+            }
+        })
+}
+
+/// A pod template as compared between a deployment and its replica sets.
+fn comparable(template: Option<&Value>) -> Option<Value> {
+    let mut t = template?.clone();
+    if let Some(meta) = t.get_mut("metadata").and_then(Value::as_object_mut) {
+        if meta.get("creationTimestamp").is_some_and(Value::is_null) {
+            meta.remove("creationTimestamp");
+        }
+        if let Some(labels) = meta.get_mut("labels").and_then(Value::as_object_mut) {
+            labels.remove("pod-template-hash");
+        }
+    }
+    Some(t)
+}
+
+/// `OldReplicaSets` (those that still want pods) and `NewReplicaSet` (the one
+/// made from the current template, the oldest if several).
+fn replica_sets(cx: &Cx<'_>, out: &mut Out) {
+    let Some(sets) = &cx.related.replica_sets else {
+        return;
+    };
+    let mut mine: Vec<&Value> = sets
+        .iter()
+        .filter(|s| owned(s, "Deployment", cx.obj))
+        .collect();
+    mine.sort_by_key(|s| {
+        (
+            str_at(s, "/metadata/creationTimestamp"),
+            str_at(s, "/metadata/name"),
+        )
+    });
+    let template = comparable(cx.obj.pointer("/spec/template"));
+    let new = mine
+        .iter()
+        .position(|s| comparable(s.pointer("/spec/template")) == template)
+        .map(|i| mine.remove(i));
+    let shown = |s: &Value| {
+        format!(
+            "{} ({}/{} replicas created)",
+            str_at(s, "/metadata/name"),
+            or(s, "/status/replicas", "0"),
+            or(s, "/spec/replicas", "0"),
+        )
+    };
+    let old: Vec<String> = mine
+        .iter()
+        .filter(|s| i64_at(s, "/spec/replicas") > 0)
+        .map(|s| shown(s))
+        .collect();
+    let listed = |v: &[String]| {
+        if v.is_empty() {
+            NONE.to_owned()
+        } else {
+            v.join(", ")
+        }
+    };
+    out.field(0, "OldReplicaSets", listed(&old));
+    let new: Vec<String> = new.into_iter().map(shown).collect();
+    out.field(0, "NewReplicaSet", listed(&new));
+}
+
+/// `Pods Status:` of the pods a `kind` controls, when they could be read.
+fn pods_status(cx: &Cx<'_>, kind: &str, out: &mut Out) {
+    let Some(pods) = &cx.related.pods else { return };
+    let mine: Vec<&Value> = pods.iter().filter(|p| owned(p, kind, cx.obj)).collect();
+    let count = |phase: &str| {
+        mine.iter()
+            .filter(|p| str_at(p, "/status/phase") == phase)
+            .count()
+    };
+    out.field(
+        0,
+        "Pods Status",
+        format!(
+            "{} Running / {} Waiting / {} Succeeded / {} Failed",
+            count("Running"),
+            count("Pending"),
+            count("Succeeded"),
+            count("Failed"),
+        ),
+    );
 }
 
 pub(super) fn replica_set(cx: &Cx<'_>, out: &mut Out) {
@@ -90,6 +189,12 @@ pub(super) fn replica_set(cx: &Cx<'_>, out: &mut Out) {
     );
     out.field(0, "Replicas", replicas);
     out.field(0, "Ready", or(cx.obj, "/status/readyReplicas", "0"));
+    let kind = if str_at(cx.obj, "/kind") == "ReplicationController" {
+        "ReplicationController"
+    } else {
+        "ReplicaSet"
+    };
+    pods_status(cx, kind, out);
     pod_template(cx, out);
     conditions(cx.obj, &DEPLOYMENT_CONDITIONS, out);
 }
@@ -113,6 +218,7 @@ pub(super) fn stateful_set(cx: &Cx<'_>, out: &mut Out) {
     if let Some(p) = at(o, "/spec/updateStrategy/rollingUpdate/partition") {
         out.field(1, "Partition", p);
     }
+    pods_status(cx, "StatefulSet", out);
     pod_template(cx, out);
     let claims = arr_at(o, "/spec/volumeClaimTemplates");
     if claims.is_empty() {
@@ -167,6 +273,7 @@ pub(super) fn daemon_set(cx: &Cx<'_>, out: &mut Out) {
     ] {
         out.field(0, key, or(o, &format!("/status/{field}"), "0"));
     }
+    pods_status(cx, "DaemonSet", out);
     pod_template(cx, out);
     conditions(o, &DEPLOYMENT_CONDITIONS, out);
 }

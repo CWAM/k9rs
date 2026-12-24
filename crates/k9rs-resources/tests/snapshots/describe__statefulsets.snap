@@ -13,6 +13,7 @@ Ready:              2
 Service Name:       db
 Update Strategy:    RollingUpdate
   Partition:        1
+Pods Status:        1 Running / 0 Waiting / 0 Succeeded / 0 Failed
 Pod Template:
   Labels:  app=db
   Containers:

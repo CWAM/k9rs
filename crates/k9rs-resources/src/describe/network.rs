@@ -7,14 +7,22 @@ use super::generic::{annotations, head, labels, name};
 use super::writer::*;
 use crate::funcs::util::map_to_str;
 
-/// `ip:port` of every ready endpoint serving the port called `port_name`;
-/// `<unknown>` when the slices could not be read.
-fn endpoints(cx: &Cx<'_>, port_name: &str) -> String {
+/// `ip:port` of every ready endpoint serving the port called `port_name`, in
+/// the slices of `service` (of any, without one); `<unknown>` when the slices
+/// could not be read.
+fn endpoints(cx: &Cx<'_>, service: Option<&str>, port_name: &str) -> String {
     let Some(slices) = &cx.related.endpoint_slices else {
         return "<unknown>".to_owned();
     };
     let mut out = Vec::new();
-    for slice in slices {
+    let of_service = |s: &&Value| {
+        service.is_none_or(|name| {
+            s.pointer("/metadata/labels/kubernetes.io~1service-name")
+                .and_then(Value::as_str)
+                == Some(name)
+        })
+    };
+    for slice in slices.iter().filter(of_service) {
         let ports = arr_at(slice, "/ports")
             .iter()
             .filter(|p| field_str(p, "name") == port_name);
@@ -87,7 +95,7 @@ pub(super) fn service(cx: &Cx<'_>, out: &mut Out) {
         if let Some(node_port) = at(p, "/nodePort") {
             out.field(0, "NodePort", format!("{shown}  {node_port}/{proto}"));
         }
-        out.field(0, "Endpoints", endpoints(cx, port_name));
+        out.field(0, "Endpoints", endpoints(cx, None, port_name));
     }
     out.field(
         0,
@@ -118,6 +126,33 @@ fn backend(b: &Value) -> String {
     }
 }
 
+/// [`backend`] followed, for a service, by where it leads: `web:80
+/// (10.0.0.7:8080)`, as `kubectl` writes it.
+fn backend_with_endpoints(cx: &Cx<'_>, b: &Value) -> String {
+    let shown = backend(b);
+    let (Some(to), Some(services)) = (b.get("service"), &cx.related.services) else {
+        return shown;
+    };
+    let name = field_str(to, "name");
+    let Some(service) = services
+        .iter()
+        .find(|s| str_at(s, "/metadata/name") == name)
+    else {
+        return format!("{shown} (<error: services \"{name}\" not found>)");
+    };
+    let wanted = |p: &&Value| match at(to, "/port/number") {
+        Some(number) => at(p, "/port") == Some(number),
+        None => field_str(p, "name") == str_at(to, "/port/name"),
+    };
+    match arr_at(service, "/spec/ports").iter().find(wanted) {
+        Some(port) => format!(
+            "{shown} ({})",
+            endpoints(cx, Some(name), field_str(port, "name"))
+        ),
+        None => format!("{shown} (<error: the service has no such port>)"),
+    }
+}
+
 pub(super) fn ingress(cx: &Cx<'_>, out: &mut Out) {
     let o = cx.obj;
     name(cx, out);
@@ -128,7 +163,7 @@ pub(super) fn ingress(cx: &Cx<'_>, out: &mut Out) {
         0,
         "Default backend",
         o.pointer("/spec/defaultBackend")
-            .map_or_else(|| "<default>".to_owned(), backend),
+            .map_or_else(|| "<default>".to_owned(), |b| backend_with_endpoints(cx, b)),
     );
     let tls = arr_at(o, "/spec/tls");
     if !tls.is_empty() {
@@ -149,7 +184,9 @@ pub(super) fn ingress(cx: &Cx<'_>, out: &mut Out) {
             rows.push(vec![
                 String::new(),
                 str_at(p, "/path").to_owned(),
-                p.get("backend").map(backend).unwrap_or_default(),
+                p.get("backend")
+                    .map(|b| backend_with_endpoints(cx, b))
+                    .unwrap_or_default(),
             ]);
         }
     }

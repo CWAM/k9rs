@@ -10,6 +10,10 @@ Annotations:        <none>
 CreationTimestamp:  Mon, 01 Dec 2025 00:00:00 +0000
 Taints:             dedicated=web:NoSchedule
 Unschedulable:      false
+Lease:
+  HolderIdentity:  worker-1
+  AcquireTime:     <unset>
+  RenewTime:       Fri, 02 Jan 2026 11:59:55 +0000
 Conditions:
   Type   Status  LastHeartbeatTime                LastTransitionTime               Reason        Message
   ----   ------  -----------------                ------------------               ------        -------

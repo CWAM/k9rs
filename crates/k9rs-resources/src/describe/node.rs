@@ -34,6 +34,25 @@ fn columns(requests: Amounts, limits: Amounts, whole: Amounts) -> [String; 4] {
     ]
 }
 
+fn lease(cx: &Cx<'_>, out: &mut Out) {
+    let Some(lease) = &cx.related.lease else {
+        return;
+    };
+    let when = |ptr: &str| {
+        let t = time_at(lease, ptr);
+        if t.is_empty() {
+            "<unset>".to_owned()
+        } else {
+            t
+        }
+    };
+    out.header(0, "Lease:");
+    let holder = or(lease, "/spec/holderIdentity", "<unset>");
+    out.field(1, "HolderIdentity", holder);
+    out.field(1, "AcquireTime", when("/spec/acquireTime"));
+    out.field(1, "RenewTime", when("/spec/renewTime"));
+}
+
 fn pods(cx: &Cx<'_>, out: &mut Out) {
     let Some(pods) = &cx.related.pods else { return };
     let allocatable = Amounts {
@@ -127,6 +146,7 @@ pub(super) fn node(cx: &Cx<'_>, out: &mut Out) {
         "Unschedulable",
         bool_at(o, "/spec/unschedulable").to_string(),
     );
+    lease(cx, out);
     conditions(
         o,
         &[

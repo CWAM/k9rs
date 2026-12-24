@@ -28,6 +28,11 @@ metadata:
 spec:
   replicas: 2
   selector: {matchLabels: {app: web, pod-template-hash: 7d9f8b6c5}}
+  template:
+    metadata: {labels: {app: web, pod-template-hash: 7d9f8b6c5}}
+    spec:
+      containers:
+        - {name: nginx, image: "nginx:1.27", ports: [{containerPort: 80}]}
 status: {replicas: 2, readyReplicas: 2, availableReplicas: 2}
 ---
 apiVersion: v1
