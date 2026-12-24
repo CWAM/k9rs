@@ -613,7 +613,7 @@ async fn marks_changed(m: &mut Option<watch::Receiver<Arc<pf::Marks>>>) -> Arc<p
 }
 
 /// Wait for any poll to answer, then merge what all of them last said.
-async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<MetricsSet> {
+pub(crate) async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<MetricsSet> {
     if subs.is_empty() {
         return std::future::pending().await;
     }

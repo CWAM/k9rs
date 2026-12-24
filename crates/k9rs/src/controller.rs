@@ -13,7 +13,7 @@ use k9rs_core::{
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget, PermissionWatcher, fetch,
+    MetricsClient, MetricsConfig, PermissionWatcher, fetch,
 };
 use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
@@ -1069,20 +1069,7 @@ impl AppController {
             .as_ref()
             .map_or(DataSource::ServerTable, |d| d.source());
         let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
-        let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
-        let metrics = listed
-            .scopes()
-            .iter()
-            // Nodes are cluster-wide; pods are asked for namespace by namespace,
-            // which is all a namespaced user may do.
-            .map(|s| match (data_gvr.resource.as_str(), s) {
-                ("nodes", _) => MetricsTarget::Nodes,
-                (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
-                _ => MetricsTarget::Pods(None),
-            })
-            .filter(|_| uses_metrics)
-            .map(|target| live.metrics.subscribe(target))
-            .collect();
+        let metrics = nav::metrics(live, desc.as_deref(), &data_gvr, &listed);
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {

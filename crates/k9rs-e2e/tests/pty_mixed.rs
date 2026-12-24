@@ -105,3 +105,33 @@ fn a_mixed_row_scales_opens_a_shell_and_runs_the_plugins_of_its_kind() {
     s.term.send("exit\r");
     s.term.expect("exited");
 }
+
+#[test]
+fn pod_and_node_rows_show_usage_and_deleted_rows_go() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":pods,nodes\r");
+    let header = s.term.expect("KIND");
+    assert!(header.contains("CPU") && header.contains("MEM"), "{header}");
+    // A pod row and a node row both get the two figures before the age.
+    let used = |screen: &str, name: &str| {
+        screen.lines().filter(|l| l.contains(name)).any(|l| {
+            let words: Vec<&str> = l.trim_matches([' ', '│']).split_whitespace().collect();
+            words.len() > 3
+                && words
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .take(2)
+                    .all(|w| w.parse::<u64>().is_ok())
+        })
+    };
+    s.term
+        .wait_until(WAIT, |sc| used(sc, "crashloop") && used(sc, "k9rs-worker "))
+        .expect("usage of both kinds");
+    s.term.send("/crash\r");
+    s.term.expect_gone("pending-pod");
+    s.term.send("\x04y");
+    s.term.expect_gone("CrashLoopBackOff");
+}
