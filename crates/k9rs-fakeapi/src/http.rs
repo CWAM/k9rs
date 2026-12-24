@@ -676,22 +676,15 @@ impl Ctx<'_> {
         let (rv, items) = if res.stored {
             store.list(&res.group, &res.plural, ns)
         } else if res.group == "metrics.k8s.io" {
-            let (rv, src) = if res.plural == "pods" {
-                store.list("", "pods", ns)
+            let (plural, ns, f): (_, _, fn(&Value) -> Option<Value>) = if res.plural == "pods" {
+                ("pods", ns, synth::pod_metrics)
             } else {
-                store.list("", "nodes", None)
-            };
-            let f = if res.plural == "pods" {
-                synth::pod_metrics
-            } else {
-                synth::node_metrics
+                ("nodes", None, synth::node_metrics)
             };
             // Selectors apply to the underlying pods / nodes.
-            let src: Vec<Value> = src
-                .into_iter()
-                .filter(|o| ls.matches(o) && fs.matches(o))
-                .collect();
-            return (rv, src.iter().filter_map(f).collect());
+            return store.filter_map("", plural, ns, |o| {
+                (ls.matches(&o) && fs.matches(&o)).then(|| f(&o)).flatten()
+            });
         } else {
             (store.rv(), vec![])
         };

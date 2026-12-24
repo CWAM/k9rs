@@ -1,5 +1,6 @@
 //! The in-memory object store with a resource-version counter and a watch event log.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -132,11 +133,52 @@ pub enum WatchStart {
 const HISTORY: usize = 20_000;
 const BASE_RV: u64 = 1000;
 
+/// A stored object, or one of the synthetic pods, which are only built when
+/// they are asked for: 100 000 of them as JSON would not fit a small machine.
+enum Obj {
+    Full(Value),
+    Synthetic { index: u32, uid: u64 },
+}
+
+/// What synthetic pods are built from.
+#[derive(Default)]
+struct Synth {
+    nodes: Vec<String>,
+    /// Creation times are relative to when they were added.
+    at: jiff::Timestamp,
+    rv: u64,
+}
+
+impl Synth {
+    /// Borrow or build the object.
+    fn view<'a>(&self, obj: &'a Obj) -> Cow<'a, Value> {
+        match obj {
+            Obj::Full(v) => Cow::Borrowed(v),
+            Obj::Synthetic { index, uid } => Cow::Owned(self.pod(*index, *uid)),
+        }
+    }
+
+    fn value(&self, obj: &Obj) -> Value {
+        self.view(obj).into_owned()
+    }
+
+    fn pod(&self, index: u32, uid: u64) -> Value {
+        let mut pod = crate::synth::synthetic_pod(index as usize, &self.nodes);
+        rewrite_relative(&mut pod, self.at);
+        let meta = &mut pod["metadata"];
+        meta["uid"] = json!(uid_string(uid));
+        meta["generation"] = json!(1);
+        meta["resourceVersion"] = json!(self.rv.to_string());
+        pod
+    }
+}
+
 struct Inner {
+    synth: Synth,
     rv: u64,
     floor: u64,
     uid: u64,
-    objects: BTreeMap<Key, Value>,
+    objects: BTreeMap<Key, Obj>,
     history: VecDeque<Arc<Event>>,
     crds: Vec<Res>,
 }
@@ -184,6 +226,7 @@ impl Store {
                 rv: BASE_RV,
                 floor: BASE_RV,
                 uid: 0,
+                synth: Synth::default(),
                 objects: BTreeMap::new(),
                 history: VecDeque::new(),
                 crds: vec![],
@@ -261,12 +304,15 @@ impl Store {
             .take_while(|(k, _)| {
                 k.group == group && k.plural == plural && ns.is_none_or(|n| k.ns == n)
             })
-            .filter(|(_, v)| keep(v));
+            .filter_map(|(k, v)| {
+                let v = g.synth.view(v);
+                keep(&v).then_some((k, v))
+            });
         let mut items = Vec::new();
         let mut last = None;
         for (k, v) in rest.by_ref().take(limit) {
             last = Some((k.ns.clone(), k.name.clone()));
-            items.push(v.clone());
+            items.push(v.into_owned());
         }
         let next = if rest.next().is_some() { last } else { None };
         (g.rv, items, next)
@@ -274,7 +320,8 @@ impl Store {
 
     /// One object.
     pub fn get(&self, key: &Key) -> Option<Value> {
-        self.lock().objects.get(key).cloned()
+        let g = self.lock();
+        g.objects.get(key).map(|o| g.synth.value(o))
     }
 
     /// Add an object without emitting events (initial population). The object must carry
@@ -298,7 +345,7 @@ impl Store {
         } else {
             String::new()
         };
-        rewrite_relative(&mut obj);
+        rewrite_relative(&mut obj, jiff::Timestamp::now());
         let mut g = self.lock();
         resolve_owners(&g, &ns, &mut obj);
         stamp(&mut g, &res, &ns, &name, &mut obj, true);
@@ -308,9 +355,51 @@ impl Store {
             ns,
             name,
         };
-        g.objects.insert(key.clone(), obj);
+        g.objects.insert(key.clone(), Obj::Full(obj));
         refresh_crds(&mut g, &key);
         Ok(())
+    }
+
+    /// Add the synthetic pods `0..count` on `nodes` without emitting events:
+    /// what [`Self::seed`] of [`crate::synth::synthetic_pod`] would add, except
+    /// that each is only built when it is read.
+    pub(crate) fn seed_synthetic(&self, count: usize, nodes: Vec<String>) {
+        let mut g = self.lock();
+        g.synth = Synth {
+            nodes,
+            at: jiff::Timestamp::now(),
+            rv: g.rv,
+        };
+        for i in 0..count {
+            let Ok(index) = u32::try_from(i) else { break };
+            g.uid += 1;
+            let uid = g.uid;
+            let key = Key {
+                group: String::new(),
+                plural: "pods".into(),
+                ns: crate::synth::synthetic_namespace(i),
+                name: crate::synth::synthetic_name(i),
+            };
+            g.objects.insert(key, Obj::Synthetic { index, uid });
+        }
+    }
+
+    /// `f` of every object of `group`/`plural` in `ns`, one built at a time.
+    pub(crate) fn filter_map<T>(
+        &self,
+        group: &str,
+        plural: &str,
+        ns: Option<&str>,
+        f: impl FnMut(Value) -> Option<T>,
+    ) -> (u64, Vec<T>) {
+        let g = self.lock();
+        (
+            g.rv,
+            collect(&g, group, plural, ns)
+                .map(|(_, v)| v)
+                .filter_map(f)
+                .collect(),
+        )
     }
 
     /// Create an object (emits `ADDED`).
@@ -375,7 +464,7 @@ impl Store {
         let mut obj = g
             .objects
             .get(&key)
-            .cloned()
+            .map(|o| g.synth.value(o))
             .ok_or_else(|| ApiError::not_found(format!("{} \"{name}\"", res.plural)))?;
         let spec_before = obj.get("spec").cloned();
         f(&mut obj)?;
@@ -407,6 +496,7 @@ impl Store {
             .objects
             .remove(&key)
             .ok_or_else(|| ApiError::not_found(format!("{} \"{name}\"", res.plural)))?;
+        let obj = g.synth.value(&obj);
         Ok(commit(&mut g, &self.tx, EvKind::Deleted, key, obj))
     }
 
@@ -445,7 +535,7 @@ fn collect<'a>(
         .take_while(move |(k, _)| {
             k.group == group && k.plural == plural && ns.as_ref().is_none_or(|n| &k.ns == n)
         })
-        .map(|(k, v)| (k, v.clone()))
+        .map(|(k, v)| (k, g.synth.value(v)))
 }
 
 fn commit(
@@ -461,7 +551,8 @@ fn commit(
     let old = if kind == EvKind::Deleted {
         None
     } else {
-        g.objects.insert(key.clone(), obj.clone())
+        let old = g.objects.insert(key.clone(), Obj::Full(obj.clone()));
+        old.map(|o| g.synth.value(&o))
     };
     refresh_crds(g, &key);
     let ev = Arc::new(Event {
@@ -490,6 +581,15 @@ fn refresh_crds(g: &mut Inner, key: &Key) {
     }
 }
 
+/// The `metadata.uid` of the `n`-th object.
+fn uid_string(n: u64) -> String {
+    format!(
+        "{:08x}-0000-4000-8000-{:012x}",
+        n.wrapping_mul(2_654_435_761) & 0xffff_ffff,
+        n
+    )
+}
+
 /// Fill in the metadata the real server owns.
 fn stamp(g: &mut Inner, res: &Res, ns: &str, name: &str, obj: &mut Value, seeding: bool) {
     g.uid += 1;
@@ -507,14 +607,10 @@ fn stamp(g: &mut Inner, res: &Res, ns: &str, name: &str, obj: &mut Value, seedin
     if res.namespaced {
         m["namespace"] = json!(ns);
     }
-    m["uid"] = json!(format!(
-        "{:08x}-0000-4000-8000-{:012x}",
-        uid.wrapping_mul(2_654_435_761) & 0xffff_ffff,
-        uid
-    ));
+    m["uid"] = json!(uid_string(uid));
     m["generation"] = json!(1);
     let ts = match m["creationTimestamp"].as_str() {
-        Some(rel) if seeding && rel.starts_with('-') => relative_ts(rel),
+        Some(rel) if seeding && rel.starts_with('-') => relative_ts(rel, jiff::Timestamp::now()),
         Some(abs) if seeding && !abs.is_empty() => abs.to_owned(),
         _ => now_rfc3339(),
     };
@@ -525,8 +621,8 @@ fn stamp(g: &mut Inner, res: &Res, ns: &str, name: &str, obj: &mut Value, seedin
     }
 }
 
-/// `-90m` → timestamp 90 minutes ago (units `s`, `m`, `h`, `d`).
-fn relative_ts(rel: &str) -> String {
+/// `-90m` → timestamp 90 minutes before `now` (units `s`, `m`, `h`, `d`).
+fn relative_ts(rel: &str, now: jiff::Timestamp) -> String {
     let body = rel.trim_start_matches('-');
     let (num, unit) = body.split_at(body.len().saturating_sub(1));
     let n: i64 = num.parse().unwrap_or(0);
@@ -536,7 +632,7 @@ fn relative_ts(rel: &str) -> String {
         "d" => 86_400,
         _ => 1,
     };
-    (jiff::Timestamp::now() - jiff::SignedDuration::from_secs(secs))
+    (now - jiff::SignedDuration::from_secs(secs))
         .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
 }
@@ -559,6 +655,8 @@ impl Store {
             .objects
             .iter()
             .filter(|(_, o)| {
+                // Synthetic pods have no owners.
+                let Obj::Full(o) = o else { return false };
                 o.pointer("/metadata/ownerReferences")
                     .and_then(Value::as_array)
                     .is_some_and(|rs| rs.iter().any(|r| r["uid"] == uid))
@@ -571,6 +669,7 @@ impl Store {
     pub fn delete_key(&self, key: &Key) -> Option<Value> {
         let mut g = self.lock();
         let obj = g.objects.remove(key)?;
+        let obj = g.synth.value(&obj);
         Some(commit(&mut g, &self.tx, EvKind::Deleted, key.clone(), obj))
     }
 }
@@ -595,15 +694,17 @@ fn resolve_owners(g: &Inner, ns: &str, obj: &mut Value) {
         let found = g
             .objects
             .iter()
-            .find(|(k, o)| k.name == name && (k.ns == ns || k.ns.is_empty()) && o["kind"] == kind);
-        if let Some((_, o)) = found {
+            .filter(|(k, _)| k.name == name && (k.ns == ns || k.ns.is_empty()))
+            .map(|(_, o)| g.synth.view(o))
+            .find(|o| o["kind"] == kind);
+        if let Some(o) = found {
             r["uid"] = o["metadata"]["uid"].clone();
         }
     }
 }
 
 /// Replace strings like `-90m` (seconds/minutes/hours/days ago) with absolute timestamps.
-fn rewrite_relative(v: &mut Value) {
+fn rewrite_relative(v: &mut Value, now: jiff::Timestamp) {
     match v {
         Value::String(s) => {
             let b = s.as_bytes();
@@ -612,11 +713,64 @@ fn rewrite_relative(v: &mut Value) {
                 && b[1..b.len() - 1].iter().all(u8::is_ascii_digit)
                 && matches!(b[b.len() - 1], b's' | b'm' | b'h' | b'd')
             {
-                *s = relative_ts(s);
+                *s = relative_ts(s, now);
             }
         }
-        Value::Array(a) => a.iter_mut().for_each(rewrite_relative),
-        Value::Object(m) => m.values_mut().for_each(rewrite_relative),
+        Value::Array(a) => a.iter_mut().for_each(|v| rewrite_relative(v, now)),
+        Value::Object(m) => m.values_mut().for_each(|v| rewrite_relative(v, now)),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthetic_pods_are_what_seeding_them_would_store() {
+        let nodes = vec!["n1".to_owned(), "n2".to_owned()];
+        let (eager, lazy) = (Store::new(), Store::new());
+        for i in 0..60 {
+            eager
+                .seed(crate::synth::synthetic_pod(i, &nodes))
+                .expect("seeds");
+        }
+        lazy.seed_synthetic(60, nodes);
+        let strip = |store: &Store| {
+            let (_, mut pods) = store.list("", "pods", None);
+            for p in &mut pods {
+                // Times are relative to the moment of seeding.
+                let text = p.to_string();
+                let stamp = without_times(&text);
+                *p = serde_json::from_str(&stamp).expect("json");
+            }
+            pods
+        };
+        assert_eq!(strip(&lazy), strip(&eager));
+        let res = lazy.find("", "v1", "pods").expect("pods");
+        let changed = lazy
+            .update(&res, Some("load-3"), "synthetic-00003", |p| {
+                p["metadata"]["labels"]["x"] = json!("y");
+                Ok(())
+            })
+            .expect("updates");
+        let key = Key {
+            group: String::new(),
+            plural: "pods".into(),
+            ns: "load-3".into(),
+            name: "synthetic-00003".into(),
+        };
+        assert_eq!(lazy.get(&key), Some(changed));
+    }
+
+    /// `text` with every RFC 3339 timestamp blanked.
+    fn without_times(text: &str) -> String {
+        let mut parts = text.split('"').map(str::to_owned).collect::<Vec<_>>();
+        for p in &mut parts {
+            if p.parse::<jiff::Timestamp>().is_ok() {
+                p.clear();
+            }
+        }
+        parts.join("\"")
     }
 }

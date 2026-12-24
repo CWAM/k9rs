@@ -1507,7 +1507,8 @@ mod tests {
         let mut v = LogView::new(LogViewConfig::default());
         v.push(line.clone());
         // 8e9 additions: far longer than anyone waits.
-        let slow = ".a as $a | reduce $a[] as $x (0; reduce $a[] as $y (.; reduce $a[] as $z (.; . + 1)))";
+        let slow =
+            ".a as $a | reduce $a[] as $x (0; reduce $a[] as $y (.; reduce $a[] as $z (.; . + 1)))";
         let started = Instant::now();
         v.set_jaq(slow).unwrap();
         // Neither new lines nor redraws wait for it.

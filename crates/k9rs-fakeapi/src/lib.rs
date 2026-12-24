@@ -333,9 +333,7 @@ fn load(store: &Store, opts: &Options) -> Result<(), String> {
         for i in 0..10 {
             store.seed(serde_json::json!({"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": format!("load-{i}")}}))?;
         }
-        for i in 0..opts.pods {
-            store.seed(synth::synthetic_pod(i, &nodes))?;
-        }
+        store.seed_synthetic(opts.pods, nodes);
     }
     Ok(())
 }
