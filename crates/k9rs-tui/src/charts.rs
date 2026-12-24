@@ -314,6 +314,7 @@ pub struct PulseView {
     latest: Option<PulseSample>,
     focus: Option<usize>,
     no_metrics: bool,
+    denied: [bool; Self::TILES],
 }
 
 impl PulseView {
@@ -335,6 +336,12 @@ impl PulseView {
         self.no_metrics = unavailable;
     }
 
+    /// Say which tiles RBAC does not let this user fill, in tile order: they
+    /// read `no access`.
+    pub fn set_denied(&mut self, denied: [bool; Self::TILES]) {
+        self.denied = denied;
+    }
+
     /// A pulse grid keeping `capacity` samples per chart.
     pub fn new(capacity: usize) -> Self {
         Self {
@@ -348,6 +355,7 @@ impl PulseView {
             latest: None,
             focus: None,
             no_metrics: false,
+            denied: [false; Self::TILES],
         }
     }
 
@@ -377,13 +385,18 @@ impl PulseView {
         let [deploy, events] = Layout::horizontal([Constraint::Ratio(1, 2); 2]).areas(bottom);
         let s = self.latest.unwrap_or_default();
         let have = self.latest.is_some();
-        let dash = |text: String| if have { text } else { "-".to_owned() };
+        let denied = self.denied;
+        let dash = |text: String, i: usize| match (denied[i], have) {
+            (true, _) => "no access (RBAC)".to_owned(),
+            (false, true) => text,
+            (false, false) => "-".to_owned(),
+        };
 
-        let usage = |text: String| {
-            if self.no_metrics {
+        let usage = |text: String, i: usize| {
+            if self.no_metrics && !denied[i] {
                 "n/a".to_owned()
             } else {
-                dash(text)
+                dash(text, i)
             }
         };
         let tile = |frame: &mut Frame, area, title, i| {
@@ -395,7 +408,7 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &usage(AxisFormat::Cpu.format(s.cpu_cores)),
+            &usage(AxisFormat::Cpu.format(s.cpu_cores), 0),
             &self.cpu,
             AxisFormat::Cpu,
         );
@@ -405,16 +418,19 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &usage(AxisFormat::Memory.format(s.memory_bytes)),
+            &usage(AxisFormat::Memory.format(s.memory_bytes), 1),
             &self.memory,
             AxisFormat::Memory,
         );
 
         let inner = tile(frame, pods, "PODS", 2);
-        let header = dash(format!(
-            "run {}  pend {}  fail {}",
-            s.pods_running, s.pods_pending, s.pods_failed
-        ));
+        let header = dash(
+            format!(
+                "run {}  pend {}  fail {}",
+                s.pods_running, s.pods_pending, s.pods_failed
+            ),
+            2,
+        );
         let (_, body) = split_header(frame, inner, theme, &header);
         let rows = [
             ("R ", &self.running),
@@ -443,10 +459,10 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &dash(format!(
-                "ready {}/{}",
-                s.deployments_ready, s.deployments_total
-            )),
+            &dash(
+                format!("ready {}/{}", s.deployments_ready, s.deployments_total),
+                3,
+            ),
             &self.deployments,
             AxisFormat::Count,
         );
@@ -456,7 +472,7 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &dash(format!("{}", s.warning_events)),
+            &dash(format!("{}", s.warning_events), 4),
             &self.events,
             AxisFormat::Count,
         );

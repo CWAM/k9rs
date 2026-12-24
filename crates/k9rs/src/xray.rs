@@ -105,15 +105,9 @@ fn events(i: usize, sub: Watch) -> BoxStream<'static, (usize, SharedEvent)> {
 }
 
 impl Xray {
-    /// Subscribe to every kind the cluster serves. `root` objects head the
-    /// trees; `only` restricts them to one object (`namespace`, `name`).
-    pub fn subscribe(
-        reflectors: &ReflectorManager,
-        discovery: &Discovery,
-        root: Gvr,
-        namespaces: &Namespaces,
-        only: Option<(Option<String>, String)>,
-    ) -> Self {
+    /// The kinds a tree of `root` objects is made of, with whether their
+    /// metadata is enough.
+    pub fn kinds(discovery: &Discovery, root: &Gvr) -> Vec<(Gvr, bool)> {
         let mut wanted: Vec<(Gvr, bool)> = KINDS
             .iter()
             .filter_map(|&(r, meta)| Some((discovery.resolve(r)?, meta)))
@@ -125,14 +119,30 @@ impl Xray {
         {
             wanted.push((root.clone(), false));
         }
+        wanted
+    }
+
+    /// Subscribe to [`Self::kinds`], each in the namespaces `listed` gives for
+    /// it (`None`: not watched). `root` objects head the trees; `only`
+    /// restricts them to one object (`namespace`, `name`).
+    pub fn subscribe(
+        reflectors: &ReflectorManager,
+        discovery: &Discovery,
+        root: Gvr,
+        listed: impl Fn(&Gvr) -> Option<Namespaces>,
+        only: Option<(Option<String>, String)>,
+    ) -> Self {
         let mut sources = Vec::new();
         let mut streams = Vec::new();
-        for (i, (gvr, meta)) in wanted.into_iter().enumerate() {
+        for (gvr, meta) in Self::kinds(discovery, &root) {
+            let Some(namespaces) = listed(&gvr) else {
+                continue;
+            };
             let info = discovery.get(&gvr);
             let namespaces = if info.is_some_and(|i| !i.namespaced) {
                 Scope::Cluster.into()
             } else {
-                namespaces.clone()
+                namespaces
             };
             let subs = namespaces
                 .scopes()
@@ -145,7 +155,7 @@ impl Xray {
                     }
                 })
                 .collect();
-            streams.push(events(i, Watch::new(subs)));
+            streams.push(events(sources.len(), Watch::new(subs)));
             sources.push(Source {
                 kind: info.map(|i| i.kind.clone()).unwrap_or_default(),
                 gvr,

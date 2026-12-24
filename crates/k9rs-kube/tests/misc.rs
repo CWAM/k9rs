@@ -37,6 +37,17 @@ async fn metrics_unavailable_is_not_an_error() {
 }
 
 #[tokio::test]
+async fn forbidden_metrics_are_told_apart() {
+    let (client, handle) = mock_client();
+    let _s = FakeServer::spawn(handle, |_| Reply::status(403, "Forbidden", "no"));
+    let m = MetricsClient::new(client, MetricsConfig::default());
+    assert_eq!(m.fetch_nodes().await.unwrap(), None);
+    let mut sub = m.subscribe(MetricsTarget::Nodes);
+    sub.rx.changed().await.unwrap();
+    assert_eq!(sub.latest(), MetricsState::Forbidden);
+}
+
+#[tokio::test]
 async fn metrics_poll_only_while_subscribed() {
     let (client, handle) = mock_client();
     let server = FakeServer::spawn(handle, |req| {

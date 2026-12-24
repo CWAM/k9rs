@@ -82,6 +82,19 @@ pub fn forbidden_message(resource: &str, tried: &[String]) -> String {
     )
 }
 
+/// The message of a view of several kinds that leaves some out (`hidden`) or
+/// shows some in fewer namespaces (`narrowed`, `resource (namespaces)`).
+pub fn partial_message(hidden: &[String], narrowed: &[String]) -> Option<String> {
+    let mut parts = Vec::new();
+    if !hidden.is_empty() {
+        parts.push(format!("you may not list {}", hidden.join(", ")));
+    }
+    if !narrowed.is_empty() {
+        parts.push(format!("showing only {}", narrowed.join(", ")));
+    }
+    (!parts.is_empty()).then(|| format!("RBAC: {}", parts.join("; ")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

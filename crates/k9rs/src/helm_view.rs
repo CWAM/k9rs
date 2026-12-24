@@ -79,18 +79,29 @@ impl Storage {
     /// Watch the release records in `namespaces`. `selector` must keep them to
     /// helm's own (`owner=helm`, possibly narrowed further).
     pub fn subscribe(mgr: &ReflectorManager, namespaces: &Namespaces, selector: &str) -> Self {
-        let watch = |driver| {
+        Self::subscribe_listed(mgr, [Some(namespaces), Some(namespaces)], selector)
+    }
+
+    /// [`Self::subscribe`] where each driver (secrets, config maps) has its own
+    /// namespaces; `None` for a resource that may not be listed.
+    pub fn subscribe_listed(
+        mgr: &ReflectorManager,
+        [secrets, config_maps]: [Option<&Namespaces>; 2],
+        selector: &str,
+    ) -> Self {
+        let watch = |driver, namespaces: Option<&Namespaces>| {
             Watch::new(
                 namespaces
-                    .scopes()
+                    .map(Namespaces::scopes)
+                    .unwrap_or_default()
                     .iter()
                     .map(|s| mgr.subscribe_metadata_selected(&storage_gvr(driver), s, selector))
                     .collect(),
             )
         };
         Self {
-            secrets: watch(Driver::Secret),
-            config_maps: watch(Driver::ConfigMap),
+            secrets: watch(Driver::Secret, secrets),
+            config_maps: watch(Driver::ConfigMap, config_maps),
         }
     }
 

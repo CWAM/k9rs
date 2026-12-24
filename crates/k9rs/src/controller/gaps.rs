@@ -22,6 +22,60 @@ use crate::{degraded, events_tab, kubeconfig_watch};
 /// Do not ask for credentials again sooner than this.
 const REAUTH_PAUSE: Duration = Duration::from_secs(30);
 
+/// How to open a view again once its permissions changed.
+#[derive(Clone)]
+pub(super) enum Reopen {
+    Mixed {
+        title: String,
+        kinds: Vec<Gvr>,
+    },
+    Xray {
+        root: Gvr,
+        only: Option<(Option<String>, String)>,
+    },
+    Helm {
+        page: crate::helm_view::Page,
+        data: crate::helm_view::SharedHelm,
+    },
+    Pulses,
+}
+
+/// What RBAC lets a view made of several kinds show.
+#[derive(Clone)]
+pub(super) struct Limits {
+    /// The namespaces asked for.
+    pub asked: Namespaces,
+    /// Per kind, the namespaces it may be listed in (`None`: none of those).
+    kinds: Vec<(Gvr, Option<Namespaces>)>,
+    /// What to tell the user, when something is left out.
+    pub note: Option<String>,
+    pub reopen: Reopen,
+}
+
+impl Limits {
+    /// The namespaces `gvr` may be listed in.
+    pub fn listed(&self, gvr: &Gvr) -> Option<&Namespaces> {
+        self.kinds
+            .iter()
+            .find(|(g, _)| g == gvr)
+            .and_then(|(_, n)| n.as_ref())
+    }
+
+    /// Is anything left out?
+    pub fn limited(&self) -> bool {
+        self.note.is_some()
+    }
+
+    /// `title`, marked if the view shows less than was asked for.
+    pub fn title(&self, title: String) -> String {
+        if self.limited() {
+            format!("{title} {}", degraded::TITLE_MARK)
+        } else {
+            title
+        }
+    }
+}
+
 impl AppController {
     // ----------------------------------------------------------- events tab
 
@@ -70,6 +124,7 @@ impl AppController {
             task: Some(TaskGuard(task)),
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PrepareSort {
             column: events_tab::SORT_COLUMN.into(),
@@ -267,9 +322,78 @@ impl AppController {
         Some(r)
     }
 
+    /// What may be shown of `kinds` when `asked` was asked for, telling the
+    /// user what is left out.
+    pub(super) async fn limits(&self, kinds: &[Gvr], asked: Namespaces, reopen: Reopen) -> Limits {
+        let found =
+            futures::future::join_all(kinds.iter().map(|g| self.restriction_of(g, asked.clone())))
+                .await;
+        let (mut hidden, mut narrowed) = (Vec::new(), Vec::new());
+        let kinds: Vec<(Gvr, Option<Namespaces>)> = kinds
+            .iter()
+            .zip(found)
+            .map(|(gvr, found)| {
+                let listed = match found {
+                    Some(r) if r.limited => {
+                        narrowed.push(format!("{} ({})", gvr.resource, r.listed.label()));
+                        Some(r.listed)
+                    }
+                    Some(r) if !r.permitted => {
+                        hidden.push(gvr.resource.clone());
+                        None
+                    }
+                    Some(r) => Some(r.listed),
+                    None => Some(asked.clone()),
+                };
+                (gvr.clone(), listed)
+            })
+            .collect();
+        let note = degraded::partial_message(&hidden, &narrowed);
+        if let Some(note) = &note {
+            self.err(note.clone());
+        }
+        Limits {
+            asked,
+            kinds,
+            note,
+            reopen,
+        }
+    }
+
+    /// Open the top view again if it shows less than asked for and RBAC now
+    /// says otherwise.
+    pub(super) async fn recheck_limits(&mut self) {
+        let Some(before) = self.views.last().and_then(|v| v.limits.clone()) else {
+            return;
+        };
+        if !before.limited() {
+            return;
+        }
+        let kinds: Vec<Gvr> = before.kinds.iter().map(|(g, _)| g.clone()).collect();
+        let now = self
+            .limits(&kinds, before.asked.clone(), before.reopen.clone())
+            .await;
+        if now.kinds == before.kinds {
+            return;
+        }
+        self.replace_top();
+        match before.reopen {
+            Reopen::Mixed { title, kinds } => {
+                self.open_mixed_again(title, kinds, before.asked).await;
+            }
+            Reopen::Xray { root, only } => self.push_xray(root, before.asked, only).await,
+            Reopen::Helm { page, data } => {
+                self.open_helm_table(page, before.asked, data).await;
+            }
+            Reopen::Pulses => self.open_pulses_in(before.asked).await,
+        }
+        self.act(Action::Status("your permissions changed".into()));
+    }
+
     /// RBAC objects changed (or may have): bring the key hints, the badge and a
     /// degraded table up to date.
     pub(super) async fn on_permissions_changed(&mut self) {
+        self.recheck_limits().await;
         let Some(ctx) = self.view_ctx() else { return };
         let Some(top) = self.views.last() else { return };
         let (view, gvr) = (top.view_gvr.clone(), top.gvr.clone());

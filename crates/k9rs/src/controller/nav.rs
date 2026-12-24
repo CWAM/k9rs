@@ -13,6 +13,7 @@ use k9rs_tui::palette::PaletteDialog;
 use k9rs_tui::{DialogValue, KeyHint};
 use kube::api::{Api, ListParams};
 
+use super::gaps::Reopen;
 use super::{AppController, Live, PICKER_TOKENS, Special, ViewKind, view_gvr};
 use crate::command;
 use crate::drill::RowFilter;
@@ -246,7 +247,7 @@ impl AppController {
             }
             Target::Mixed { title, kinds } => {
                 self.restore = Some((loc.filter.clone(), loc.selected.clone()));
-                self.open_mixed_again(title, kinds, loc.scope.clone());
+                self.open_mixed_again(title, kinds, loc.scope.clone()).await;
             }
             Target::Command(c) => Box::pin(self.command(&c)).await,
         }
@@ -364,7 +365,7 @@ impl AppController {
     }
 
     /// Is `resource` a list or a view name? Then open it and return `true`.
-    pub(super) fn open_kinds(
+    pub(super) async fn open_kinds(
         &mut self,
         resource: &str,
         ns: Option<crate::command::NsArg>,
@@ -400,15 +401,20 @@ impl AppController {
             }
         }
         let scope = ns.map_or_else(|| self.active(), Namespaces::from);
-        self.open_mixed(title, kinds, scope, text_filter);
+        self.open_mixed(title, kinds, scope, text_filter).await;
         true
     }
 
-    pub(super) fn open_mixed_again(&mut self, title: String, kinds: Vec<Gvr>, scope: Namespaces) {
-        self.open_mixed(title, kinds, scope, None);
+    pub(super) async fn open_mixed_again(
+        &mut self,
+        title: String,
+        kinds: Vec<Gvr>,
+        scope: Namespaces,
+    ) {
+        self.open_mixed(title, kinds, scope, None).await;
     }
 
-    fn open_mixed(
+    async fn open_mixed(
         &mut self,
         title: String,
         kinds: Vec<Gvr>,
@@ -416,6 +422,11 @@ impl AppController {
         text_filter: Option<String>,
     ) {
         self.prepare_table(&title, text_filter.is_some());
+        let reopen = Reopen::Mixed {
+            title: title.clone(),
+            kinds: kinds.clone(),
+        };
+        let limits = self.limits(&kinds, scope.clone(), reopen).await;
         let Some(live) = &self.live else { return };
         let id = self.next_id;
         self.next_id += 1;
@@ -424,10 +435,11 @@ impl AppController {
         let mut stores = Vec::new();
         let sources: Vec<Source> = kinds
             .iter()
-            .map(|gvr| {
+            .filter_map(|gvr| Some((gvr, limits.listed(gvr)?)))
+            .map(|(gvr, listed)| {
                 let desc = self.descriptor(gvr);
                 let namespaces = if self.namespaced(gvr) {
-                    scope.clone()
+                    listed.clone()
                 } else {
                     Scope::Cluster.into()
                 };
@@ -456,6 +468,7 @@ impl AppController {
         view.special = Special::Mixed;
         view.mixed = stores;
         view.task = Some(TaskGuard(task));
+        view.limits = Some(limits.clone());
         self.views.push(view);
         let shown = match &scope {
             Namespaces::One(Scope::Namespace(_)) | Namespaces::Many(_) => {
@@ -465,7 +478,7 @@ impl AppController {
         };
         self.ui(UiCmd::PushTable {
             gvr: vg,
-            title: shown,
+            title: limits.title(shown),
         });
         if let Some(f) = text_filter {
             self.act(Action::SetFilter(f));

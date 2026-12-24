@@ -125,7 +125,9 @@ pub fn fill_metrics(set: &mut MetricsSet, state: &MetricsState) -> bool {
                 set.insert_object(key, sample);
             }
         }
-        MetricsState::Pending | MetricsState::Unavailable => return false,
+        MetricsState::Pending | MetricsState::Unavailable | MetricsState::Forbidden => {
+            return false;
+        }
     }
     true
 }
@@ -397,6 +399,7 @@ pub async fn run(mut a: LiveArgs) {
     let mut metrics_now: Option<MetricsSet> = None;
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
+    let mut told_denied = false;
     // A relist must not shrink a table already on screen: the view would drop
     // the marks and the cursor of the rows missing from a first screen.
     let mut painted = false;
@@ -457,6 +460,12 @@ pub async fn run(mut a: LiveArgs) {
             }
             changed = metrics_changed(&mut a.metrics) => {
                 metrics_now = changed;
+                if !told_denied
+                    && let Some(why) = metrics_denied(&a.metrics, &a.data_gvr.resource)
+                {
+                    told_denied = true;
+                    let _ = a.tx.send(Action::Error(why));
+                }
                 if a.pods.is_some() {
                     pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
                 }
@@ -613,6 +622,13 @@ async fn marks_changed(m: &mut Option<watch::Receiver<Arc<pf::Marks>>>) -> Arc<p
 }
 
 /// Wait for any poll to answer, then merge what all of them last said.
+/// What to say when RBAC refuses a usage poll of `subs`.
+pub(crate) fn metrics_denied(subs: &[MetricsSubscription], resource: &str) -> Option<String> {
+    subs.iter()
+        .any(|s| matches!(*s.rx.borrow(), MetricsState::Forbidden))
+        .then(|| format!("RBAC: you may not list {resource}.metrics.k8s.io; CPU and MEM are empty"))
+}
+
 pub(crate) async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<MetricsSet> {
     if subs.is_empty() {
         return std::future::pending().await;

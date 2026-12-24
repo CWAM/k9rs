@@ -242,6 +242,8 @@ struct ViewState {
     loc: Option<Location>,
     /// Mixed views: the kinds and their objects.
     mixed: nav::MixedStores,
+    /// Views of several kinds: what RBAC lets them show.
+    limits: Option<gaps::Limits>,
 }
 
 /// The content of a YAML or describe view.
@@ -504,6 +506,7 @@ impl AppController {
             CtlMsg::Depth(n) => {
                 self.views.truncate(n.max(1));
                 self.closed_views();
+                self.recheck_limits().await;
             }
             CtlMsg::Snapshot { filter, selected } => self.snapshot(filter, selected),
             CtlMsg::Back => self.history_back().await,
@@ -890,7 +893,7 @@ impl AppController {
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
-            Command::Pulses(ns) => self.open_pulses(ns),
+            Command::Pulses(ns) => self.open_pulses(ns).await,
             Command::Capacity(ns) => self.open_capacity(ns),
             Command::Pipe => self.ask_pipe(),
             Command::Jaq => self.ask_jaq(),
@@ -953,11 +956,14 @@ impl AppController {
 
     async fn open_resource_cmd(&mut self, r: ResourceCmd) {
         if crate::helm_view::is_helm_alias(&r.resource) {
-            self.open_helm(r);
+            self.open_helm(r).await;
             return;
         }
         let ns = r.namespace.clone();
-        if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
+        if self
+            .open_kinds(&r.resource, ns.clone(), r.filter.clone())
+            .await
+        {
             return;
         }
         let filter = r
@@ -1137,6 +1143,7 @@ impl AppController {
             task: Some(TaskGuard(task)),
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         if containers_of_kind.is_none()
             && let Some(sort) = self.cfg.sorts.get(&data_gvr)
@@ -1295,6 +1302,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -1592,13 +1600,14 @@ impl AppController {
                 crate::helm_view::Page::Releases,
                 scope,
                 crate::helm_view::SharedHelm::default(),
-            );
+            )
+            .await;
             return;
         }
         if let Some(Target::Mixed { title, kinds }) = top.loc.as_ref().map(|l| l.target.clone()) {
             self.replace_top();
             let scope = self.active();
-            self.open_mixed_again(title, kinds, scope);
+            self.open_mixed_again(title, kinds, scope).await;
             return;
         }
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
@@ -1808,6 +1817,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushDetail { title, text });
     }
@@ -1831,6 +1841,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushDetail {
             title: title.to_owned(),
@@ -1965,6 +1976,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushLog(shared));
     }

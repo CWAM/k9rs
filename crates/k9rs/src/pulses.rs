@@ -268,6 +268,8 @@ pub struct PulseArgs {
     pub events: Watch,
     /// Node metrics.
     pub metrics: MetricsSubscription,
+    /// The tiles RBAC does not let be filled; their watches are empty.
+    pub denied: [bool; PulseView::TILES],
     /// Sampling interval.
     pub interval: Duration,
     /// The view to feed.
@@ -279,6 +281,15 @@ pub struct PulseArgs {
 /// Feed the view until a watch closes (or the task is aborted).
 pub async fn run(mut a: PulseArgs) {
     let mut data = PulseData::default();
+    // What may not be listed never lists: do not wait for it.
+    a.view.lock().set_denied(a.denied);
+    for (denied, mirror) in [
+        (a.denied[2], &mut data.pods.synced),
+        (a.denied[3], &mut data.deployments.synced),
+        (a.denied[4], &mut data.events.synced),
+    ] {
+        *mirror |= denied;
+    }
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut recorded: Option<tokio::time::Instant> = None;
@@ -297,9 +308,14 @@ pub async fn run(mut a: PulseArgs) {
                 }
                 let state = a.metrics.rx.borrow_and_update().clone();
                 data.metrics(&state);
-                a.view
-                    .lock()
-                    .set_metrics_unavailable(matches!(state, MetricsState::Unavailable));
+                let mut view = a.view.lock();
+                view.set_metrics_unavailable(matches!(state, MetricsState::Unavailable));
+                let mut denied = a.denied;
+                let no_usage = matches!(state, MetricsState::Forbidden);
+                denied[0] |= no_usage;
+                denied[1] |= no_usage;
+                view.set_denied(denied);
+                drop(view);
                 let _ = a.tx.send(Action::Render);
             }
             _ = tick.tick() => {

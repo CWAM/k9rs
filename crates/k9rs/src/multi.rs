@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::command::NsArg;
-use crate::live::{FLUSH, Store, StoreKey, TaskGuard, metrics_changed};
+use crate::live::{FLUSH, Store, StoreKey, TaskGuard, metrics_changed, metrics_denied};
 
 /// Which namespaces a view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -481,10 +481,11 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
             pending: Pending::default(),
         });
         if polled {
+            let resource = kinds[i].renderer.gvr.resource.clone();
             polls.push(
-                stream::unfold(s.metrics, |mut m| async move {
+                stream::unfold((s.metrics, resource), |(mut m, r)| async move {
                     let set = metrics_changed(&mut m).await;
-                    Some((set, m))
+                    Some(((set, metrics_denied(&m, &r)), (m, r)))
                 })
                 .map(move |set| (i, set))
                 .boxed(),
@@ -502,6 +503,12 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
     let mut all = stream::select_all(streams);
     // The first flush resets the table, so that an empty one is shown as such.
     let (mut shown, mut synced) = (false, false);
+    let mut told_denied = false;
+    if kinds.is_empty() {
+        // Nothing may be listed: an empty table rather than none.
+        let _ = tx.send(Action::TableDelta(view.clone(), Delta::reset(Vec::new())));
+        return;
+    }
     let mut tick = tokio::time::interval(FLUSH);
     loop {
         tokio::select! {
@@ -513,7 +520,12 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 synced |= matches!(ev, SharedEvent::InitDone);
                 kinds[i].apply(ev);
             }
-            Some((i, set)) = polls.next() => {
+            Some((i, (set, denied))) = polls.next() => {
+                if let Some(why) = denied
+                    && !std::mem::replace(&mut told_denied, true)
+                {
+                    let _ = tx.send(Action::Error(why));
+                }
                 kinds[i].renderer.metrics = set;
                 kinds[i].pending.usage = true;
             }

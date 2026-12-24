@@ -44,6 +44,7 @@ pub struct TreeView {
     cursor: usize,
     offset: usize,
     theme: Theme,
+    note: Option<String>,
 }
 
 impl TreeView {
@@ -57,7 +58,15 @@ impl TreeView {
             cursor: 0,
             offset: 0,
             theme: Theme::default(),
+            note: None,
         }
+    }
+
+    /// Show `note` above the tree (why parts of it are missing).
+    #[must_use]
+    pub fn with_note(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
     }
 
     /// Use `theme` for health colours and the selection.
@@ -279,7 +288,16 @@ impl Component for TreeView {
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    fn draw(&mut self, frame: &mut Frame, mut area: Rect) {
+        if let Some(note) = &self.note
+            && area.height > 1
+        {
+            let line = Rect { height: 1, ..area };
+            let text = Paragraph::new(note.clone()).style(self.theme.flash_info);
+            frame.render_widget(text, line);
+            area.y += 1;
+            area.height -= 1;
+        }
         let rows = self.rows();
         let height = usize::from(area.height);
         if rows.is_empty() {

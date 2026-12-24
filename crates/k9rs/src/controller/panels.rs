@@ -4,9 +4,11 @@
 use k9rs_config::state::StateFile;
 use k9rs_core::{Action, Gvr, Scope};
 use k9rs_kube::MetricsTarget;
+use k9rs_tui::charts::PulseView;
 use k9rs_tui::{DialogValue, FieldKind, FieldSpec, InputDialog};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use super::gaps::Reopen;
 use super::{AppController, Extra, Special, ViewKind, ViewState};
 use crate::actions::suspended;
 use crate::capacity_view::{self, CapacityArgs, SharedCapacity};
@@ -15,7 +17,7 @@ use crate::live::TaskGuard;
 use crate::logs::SharedLog;
 use crate::logs::{self, LogRequest, LogSession, Matching};
 use crate::msg::UiCmd;
-use crate::multi::Namespaces;
+use crate::multi::{Namespaces, Watch};
 use crate::pipe::{self, PipeDialog, PipeRequest};
 use crate::pulses::{self, PulseArgs, SharedPulses};
 
@@ -84,31 +86,52 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
         task,
         loc: None,
         mixed: Vec::new(),
+        limits: None,
     }
 }
 
 impl AppController {
     /// `:pulses [ns]`.
-    pub(super) fn open_pulses(&mut self, ns: Option<NsArg>) {
-        let Some(live) = &self.live else {
+    pub(super) async fn open_pulses(&mut self, ns: Option<NsArg>) {
+        if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
-        };
+        }
         let scope = self.scope_for(&Gvr::pods(), ns);
+        self.open_pulses_in(scope).await;
+    }
+
+    pub(super) async fn open_pulses_in(&mut self, scope: Namespaces) {
+        let kinds = [Gvr::pods(), Gvr::deployments(), Gvr::core("v1", "events")];
+        let limits = self.limits(&kinds, scope, Reopen::Pulses).await;
+        let Some(live) = &self.live else { return };
         let mgr = live.session.reflectors();
         let view = SharedPulses::new(self.cfg.theme.clone());
+        // A kind that may not be listed is not watched at all.
+        let watch = |gvr: &Gvr| match limits.listed(gvr) {
+            Some(scope) => super::nav::watch(mgr, gvr, scope, false),
+            None => Watch::new(Vec::new()),
+        };
+        let [pods, deployments, events] = &kinds;
+        let mut denied = [false; PulseView::TILES];
+        for (tile, gvr) in [(2, pods), (3, deployments), (4, events)] {
+            denied[tile] = limits.listed(gvr).is_none();
+        }
         let args = PulseArgs {
-            pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
-            deployments: super::nav::watch(mgr, &Gvr::deployments(), &scope, false),
-            events: super::nav::watch(mgr, &Gvr::core("v1", "events"), &scope, false),
+            pods: watch(pods),
+            deployments: watch(deployments),
+            events: watch(events),
             metrics: live.metrics.subscribe(MetricsTarget::Nodes),
+            denied,
             interval: self.cfg.metrics_interval,
             view: view.clone(),
             tx: self.actions.clone(),
         };
         let task = TaskGuard(tokio::spawn(pulses::run(args)));
-        self.views
-            .push(panel(ViewKind::Panel, "pulses", Some(task)));
+        self.views.push(ViewState {
+            limits: Some(limits),
+            ..panel(ViewKind::Panel, "pulses", Some(task))
+        });
         self.ui(UiCmd::PushPulses(view));
     }
 
