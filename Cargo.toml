@@ -64,6 +64,9 @@ similar = "2"
 tar = { version = "0.4", default-features = false }
 nucleo-matcher = "0.3"
 indexmap = "2"
+jaq-core = "3.1"
+jaq-json = { version = "2.0", features = ["sync"] }
+jaq-std = "3.0"
 jiff = "1"
 compact_str = { version = "0.9", features = ["serde"] }
 unicode-width = "0.2"

@@ -867,6 +867,8 @@ impl AppController {
             Command::Pulses(ns) => self.open_pulses(ns),
             Command::Capacity(ns) => self.open_capacity(ns),
             Command::Pipe => self.ask_pipe(),
+            Command::Jaq => self.ask_jaq(),
+            Command::Logs(logs) => self.open_matching_logs(logs),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
                     .await;
@@ -1364,6 +1366,7 @@ impl AppController {
                 "{logs:logs.pipe} (logs)",
                 "pipe the shown lines into a command",
             ),
+            ("{logs:logs.jaq} (logs)", "jaq expression over JSON lines"),
             ("{decode}", "decode a secret (again to toggle back)"),
             (
                 "{table.copy}",

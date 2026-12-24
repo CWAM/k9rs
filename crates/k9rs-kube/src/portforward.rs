@@ -1071,6 +1071,11 @@ pub struct SavedForward {
     /// Local port (the one that was bound, so a restore reuses it).
     #[serde(default)]
     pub local_port: u16,
+    /// Container the forwarded port belongs to; empty when unknown (and in
+    /// files written by older versions). Display only: it is not part of the
+    /// forward itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub container: String,
 }
 
 fn default_address() -> String {
@@ -1095,6 +1100,7 @@ impl SavedForward {
             container_port: spec.container_port,
             local_address: spec.local_address.clone(),
             local_port: spec.local_port,
+            container: String::new(),
         }
     }
 
@@ -1168,6 +1174,8 @@ pub fn parse_port_annotation(value: &str) -> Result<Vec<PortAnnotation>, String>
         };
         let (local, remote) = match rest.split_once(':') {
             Some((l, r)) => (l, r),
+            // A lone port *name* has no local number of its own.
+            None if rest.parse::<u16>().is_err() => ("", rest),
             None => (rest, rest),
         };
         let local_port = if local.is_empty() {

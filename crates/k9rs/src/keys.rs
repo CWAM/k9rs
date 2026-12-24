@@ -109,6 +109,7 @@ const LOGS: Fixed = &[
     ("logs.json", &["shift-j"]),
     ("logs.level", &["shift-l"]),
     ("logs.pipe", &["|"]),
+    ("logs.jaq", &["shift-e"]),
     ("logs.clear", &["c"]),
     ("logs.save", &["s"]),
     ("logs.tail", &["0"]),

@@ -108,6 +108,10 @@ impl Component for ViewStack {
         self.views.last().map_or_else(String::new, |v| v.title())
     }
 
+    fn owns_escape(&self) -> bool {
+        self.views.last().is_some_and(|v| v.owns_escape())
+    }
+
     fn selection(&self) -> Option<Selection> {
         self.views.last().and_then(|v| v.selection())
     }

@@ -80,6 +80,7 @@ impl AppController {
                 | Command::PortForwards
                 | Command::Pulses(_)
                 | Command::Capacity(_)
+                | Command::Logs(_)
                 | Command::Crd
                 | Command::History
                 | Command::Ctx(None)

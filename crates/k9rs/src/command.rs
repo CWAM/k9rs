@@ -6,6 +6,7 @@
 //! panel    := ("pulses" | "pu") [namespace] | ("capacity" | "cap") [namespace] | "pipe"
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "history" | "ctx" [name] | "ns" [nss]
 //! xray     := "xray" resource [namespace]
+//! logs     := "logs" ["-l" selector] ["/" regex] [nss | "-n" nss | "-A"]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
 //! side     := namespace | "@" context
 //! arg      := "-l" selector | key=value | "-n" nss | "-A" | "@" context | nss
@@ -50,6 +51,10 @@ pub enum Verb {
     Capacity,
     /// Pipe log lines into a command.
     Pipe,
+    /// Filter JSON log lines with `jaq`.
+    Jaq,
+    /// Logs of several pods.
+    Logs,
     /// Contexts.
     Ctx,
     /// Namespaces.
@@ -215,6 +220,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         "pipe the shown log lines",
     )
     .local(),
+    spec(
+        Verb::Logs,
+        &["logs"],
+        "-l <sel> | /<regex> [ns]",
+        "logs of several pods",
+    )
+    .needs_args(),
+    spec(
+        Verb::Jaq,
+        &[k9rs_tui::log_view::JAQ_COMMAND],
+        "",
+        "jaq expression over JSON lines (log view)",
+    ),
 ];
 
 /// The built-in command `word` names.
@@ -364,6 +382,10 @@ pub enum Command {
     Capacity(Option<NsArg>),
     /// `:pipe` (also the `|` key of the log view).
     Pipe,
+    /// `:jaq` (also the `E` key of the log view): filter JSON log lines.
+    Jaq,
+    /// `:logs -l <selector>`, `:logs /<regex>`: the logs of several pods.
+    Logs(LogsCmd),
     /// `:ctx [name]`.
     Ctx(Option<String>),
     /// `:ns [name]`.
@@ -388,6 +410,55 @@ pub enum Command {
     Invalid(String),
     /// Anything else: a resource list.
     Resource(ResourceCmd),
+}
+
+/// Which pods `:logs` reads; at least one of `selector` and `name` is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogsCmd {
+    /// `-l`: label selector, or empty.
+    pub selector: String,
+    /// `/regex` the pod name must match.
+    pub name: Option<String>,
+    /// Namespace override.
+    pub namespace: Option<NsArg>,
+}
+
+const LOGS_USAGE: &str = "usage: :logs -l <selector> | /<regex> [namespace|-A]";
+
+/// The arguments of `:logs`. The regex is one word starting with `/`.
+fn parse_logs(args: &str) -> Command {
+    let usage = || Command::Invalid(LOGS_USAGE.to_owned());
+    let mut cmd = LogsCmd::default();
+    let mut words = args.split_whitespace();
+    while let Some(word) = words.next() {
+        match word {
+            "-l" => match words.next() {
+                Some(s) => s.clone_into(&mut cmd.selector),
+                None => return usage(),
+            },
+            "-n" => match words.next() {
+                Some(s) => cmd.namespace = Some(NsArg::parse(s)),
+                None => return usage(),
+            },
+            "-A" | "--all-namespaces" => cmd.namespace = Some(NsArg::All),
+            w if w.starts_with('/') && w.len() > 1 => {
+                if let Err(e) = regex::Regex::new(&w[1..]) {
+                    let why = e.to_string();
+                    let why = why.lines().last().unwrap_or_default();
+                    return Command::Invalid(format!("bad pod name regex: {why}"));
+                }
+                cmd.name = Some(w[1..].to_owned());
+            }
+            w if !w.starts_with(['-', '/']) && cmd.namespace.is_none() => {
+                cmd.namespace = Some(NsArg::parse(w));
+            }
+            _ => return usage(),
+        }
+    }
+    if cmd.selector.is_empty() && cmd.name.is_none() {
+        return usage();
+    }
+    Command::Logs(cmd)
 }
 
 /// One side of a `:diff`.
@@ -525,6 +596,7 @@ pub fn parse(input: &str) -> Option<Command> {
         Some(Verb::Create) => return workflow("create"),
         Some(Verb::Apply) => return workflow("apply"),
         Some(Verb::Cp) => return workflow("cp"),
+        Some(Verb::Logs) => return Some(parse_logs(args)),
         _ => {}
     }
     if first.is_empty() || first.starts_with('/') {
@@ -570,6 +642,7 @@ pub fn parse(input: &str) -> Option<Command> {
             return Some(Command::Capacity(rest.first().map(|s| ns_arg(s))));
         }
         Some(Verb::Pipe) => return Some(Command::Pipe),
+        Some(Verb::Jaq) => return Some(Command::Jaq),
         Some(Verb::Ctx) => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }
@@ -609,6 +682,29 @@ mod tests {
         match parse(s) {
             Some(Command::Resource(r)) => r,
             other => panic!("not a resource command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn logs_grammar() {
+        let logs = |selector: &str, name: Option<&str>, namespace| {
+            Some(Command::Logs(LogsCmd {
+                selector: selector.into(),
+                name: name.map(str::to_owned),
+                namespace,
+            }))
+        };
+        assert_eq!(parse("logs -l app=web"), logs("app=web", None, None));
+        assert_eq!(
+            parse(":logs /^web-.*x kube-system"),
+            logs("", Some("^web-.*x"), Some(NsArg::parse("kube-system")))
+        );
+        assert_eq!(
+            parse("logs -l a=b /c -A"),
+            logs("a=b", Some("c"), Some(NsArg::All))
+        );
+        for bad in ["logs", "logs ns", "logs -l", "logs /(", "logs /a b c"] {
+            assert!(matches!(parse(bad), Some(Command::Invalid(_))), "{bad}");
         }
     }
 

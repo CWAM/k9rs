@@ -27,6 +27,9 @@ pub struct StateFile {
     /// Filters saved with `ctrl-s`, per resource (plural), oldest first.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, Vec<String>>,
+    /// Commands the log pipe has run, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pipe_history: Vec<String>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
@@ -73,6 +76,9 @@ pub struct SavedForwardConfig {
     pub local_address: String,
     /// Local port.
     pub local_port: u16,
+    /// Container the port belongs to; empty when unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub container: String,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,

@@ -68,16 +68,16 @@ Actions marked ✎ change the cluster and are absent in read-only mode.
 | `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
 | `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
 | `ctrl-n` | create an object of this kind from a template in `$EDITOR` ✎ | resource tables |
-
-Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n` and plugins.
-A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
-| `shift-f` | port-forward | pods, containers, services |
+| `shift-f` | port-forward (see [Port-forwards](#port-forwards)) | pods, containers, services, deployments, statefulsets, daemonsets, replicasets |
 | `r` | restart ✎ | deployments, statefulsets, daemonsets |
 | `r` | drain ✎ (type the name to confirm; `esc` in the progress dialog cancels and reports what was evicted) | nodes |
 | `ctrl-l` | rollback ✎ | deployments, replicasets |
 | `i` | set image ✎ | pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs |
 | `t` | trigger ✎ | cronjobs |
 | `c` / `u` | cordon / uncordon ✎ | nodes |
+
+Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n` and plugins.
+A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 
 ## YAML and describe views
 
@@ -93,6 +93,22 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `m` | show managed fields (YAML) |
 | `a` | all values (Helm values) |
 
+## Port-forwards
+
+The `PF` column shows `Ⓕ` on pods, services and containers with an active
+forward. A deployment, statefulset, daemonset or replicaset forwards to one of
+its ready pods and moves to another when that pod goes away. With
+`k9rs.restore_port_forwards: true`, saved forwards start again on connect.
+
+`shift-f` reads two k9s annotations from a pod or a workload's pod template
+(not from services). Their value is a comma-separated list of
+`[container::][local:]port`, where `port` is a number or a port name.
+
+| Annotation | On `shift-f` |
+|---|---|
+| `k9scli.io/auto-port-forwards` | starts the listed forwards without a dialog |
+| `k9scli.io/port-forwards` | preselects the listed ports in the dialog |
+
 ## Logs
 
 | Key | Does |
@@ -103,9 +119,18 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `w` | wrap |
 | `p` / `shift-p` | source prefix / source list (mute) |
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
+| `E` (or `:jaq`) | run a `jaq` (jq) expression on JSON lines; an empty one switches it off |
 | `/`, `n`, `N` | search |
 | `c` / `s` | clear / save |
-| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`) |
+| `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`). `up` recalls earlier commands, which are kept in `state.yaml` (so do not type secrets into them) |
+
+The `jaq` expression replaces each JSON line with what it yields (strings as
+they are, other values as compact JSON); a line it yields nothing for is hidden,
+and so are lines that are not JSON. `s` still saves the raw lines; `|` pipes what
+is shown. To keep the view responsive, `def`, `range`, `repeat`, `while`,
+`until`, `recurse`, `combinations`, `input`, `env`, `halt`, `debug` and `stderr`
+are refused, lines over 32 KiB are not evaluated, at most 16 outputs are taken
+per line, and a slow expression is switched off.
 
 ## Other views
 
@@ -212,7 +237,7 @@ prompts and dialogs are not remappable.
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy` |
-| `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
+| `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.collapse`, `table.enter` |
 | `panels` | `nav.*`, `table.enter`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 
@@ -253,6 +278,8 @@ and k9rs says so.
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects; another context is connected in the background (`esc` cancels); in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:capacity [ns\|all]`, `:cap` | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
+| `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined |
+| `:jaq` | filter JSON log lines with a `jaq` expression (in a log view, as `E`) |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column; `Enter` shows the line |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |

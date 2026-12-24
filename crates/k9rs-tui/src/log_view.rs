@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
@@ -48,8 +49,19 @@ use unicode_width::UnicodeWidthChar;
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
+use crate::log_jaq::Jaq;
 use crate::log_json::{self, JsonObject, JsonQuery, Level, LevelFilter};
 use crate::theme::Theme;
+
+/// The command the `E` key of the log view sends: ask for a `jaq` expression.
+pub const JAQ_COMMAND: &str = "jaq";
+
+/// Evaluating one line for longer than this counts as slow.
+const SLOW_LINE: Duration = Duration::from_millis(50);
+/// Slow lines after which the expression is switched off.
+const SLOW_LINES: u32 = 3;
+/// Longest a new expression may take on the whole buffer.
+const SLOW_BUFFER: Duration = Duration::from_secs(1);
 
 /// Default ring buffer size, as in k9s (`logger.buffer`).
 pub const DEFAULT_BUFFER: usize = 5000;
@@ -198,6 +210,17 @@ struct Entry {
     level: Option<Level>,
     /// The parsed record, when the line is a JSON object.
     json: Option<Box<JsonObject>>,
+    /// What the `jaq` expression made of the record; `None` hides the line
+    /// while an expression is active.
+    derived: Option<String>,
+}
+
+impl Entry {
+    /// The text on screen (before the JSON pretty form) with or without a
+    /// `jaq` expression.
+    fn body(&self) -> &str {
+        self.derived.as_deref().unwrap_or(&self.text)
+    }
 }
 
 /// One laid-out terminal cell.
@@ -229,6 +252,12 @@ pub struct LogView {
     /// Some line was a JSON record, so field clauses can mean something.
     json_seen: bool,
     level_filter: LevelFilter,
+    /// The `jaq` expression in force.
+    jaq: Option<Jaq>,
+    /// Lines that took longer than [`SLOW_LINE`] to evaluate.
+    jaq_slow: u32,
+    /// Why the expression was switched off.
+    jaq_notice: Option<String>,
     /// Muted sources, by name. Their lines are hidden.
     muted: BTreeSet<String>,
     /// `Some(cursor)` while the source list is open.
@@ -264,6 +293,9 @@ impl LogView {
             field_query: None,
             json_seen: false,
             level_filter: LevelFilter::default(),
+            jaq: None,
+            jaq_slow: 0,
+            jaq_notice: None,
             muted: BTreeSet::new(),
             sources_open: None,
             match_count: 0,
@@ -328,13 +360,15 @@ impl LogView {
         let json = log_json::detect(&text).map(Box::new);
         let level = json.as_deref().and_then(log_json::level_of);
         self.json_seen |= json.is_some();
-        let entry = Entry {
+        let mut entry = Entry {
             source,
             ts: line.ts,
             text,
             level,
             json,
+            derived: None,
         };
+        self.evaluate(&mut entry);
         if !self.query.is_empty() && self.entry_matches(&entry) {
             self.match_count += 1;
         }
@@ -350,6 +384,72 @@ impl LogView {
             self.dropped += 1;
         }
         self.dirty = true;
+    }
+
+    /// Run the expression on a new line, giving up on it after
+    /// [`SLOW_LINES`] slow ones.
+    fn evaluate(&mut self, entry: &mut Entry) {
+        let Some(jaq) = &self.jaq else { return };
+        if entry.json.is_none() {
+            return;
+        }
+        let started = Instant::now();
+        entry.derived = jaq.apply(&entry.text);
+        if started.elapsed() > SLOW_LINE {
+            self.jaq_slow += 1;
+            if self.jaq_slow >= SLOW_LINES {
+                self.drop_jaq();
+                self.jaq_notice = Some("jaq switched off: too slow".into());
+            }
+        }
+    }
+
+    fn drop_jaq(&mut self) {
+        self.jaq = None;
+        for e in &mut self.ring {
+            e.derived = None;
+        }
+    }
+
+    /// Show JSON records through the `jaq` expression `expr` (lines that are
+    /// not JSON are hidden meanwhile); an empty one switches it off.
+    ///
+    /// # Errors
+    /// The expression is refused (see [`Jaq::compile`]) or too slow on the
+    /// buffered lines. The view is then left as it was.
+    pub fn set_jaq(&mut self, expr: &str) -> Result<(), String> {
+        let jaq = match expr.trim() {
+            "" => None,
+            e => Some(Jaq::compile(e)?),
+        };
+        if let Some(jaq) = &jaq {
+            let started = Instant::now();
+            let mut derived = Vec::with_capacity(self.ring.len());
+            for e in &self.ring {
+                derived.push(e.json.as_ref().and_then(|_| jaq.apply(&e.text)));
+                if started.elapsed() > SLOW_BUFFER {
+                    return Err("jaq: the expression is too slow for this buffer".into());
+                }
+            }
+            for (e, d) in self.ring.iter_mut().zip(derived) {
+                e.derived = d;
+            }
+        } else {
+            self.drop_jaq();
+        }
+        self.jaq = jaq;
+        self.jaq_slow = 0;
+        self.jaq_notice = None;
+        self.current = None;
+        self.top_id = self.first_id;
+        self.recount();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// The `jaq` expression in force.
+    pub fn jaq_expr(&self) -> Option<&str> {
+        self.jaq.as_ref().map(Jaq::expr)
     }
 
     /// Append many lines.
@@ -416,7 +516,7 @@ impl LogView {
             if filtered && !self.shown_idx(i) {
                 continue;
             }
-            out.push_str(&e.text);
+            out.push_str(if filtered { e.body() } else { &e.text });
             out.push('\n');
         }
         out
@@ -499,7 +599,7 @@ impl LogView {
     fn entry_matches(&self, e: &Entry) -> bool {
         match &self.field_query {
             Some(q) if self.field_active() => q.matches(e.json.as_deref(), &e.text),
-            _ => self.spec.matches(&e.text),
+            _ => self.spec.matches(e.body()),
         }
     }
 
@@ -509,6 +609,7 @@ impl LogView {
         self.level_filter.allows(e.level)
             && !self.muted.contains(&*e.source)
             && (!self.field_active() || self.entry_matches(e))
+            && (self.jaq.is_none() || e.derived.is_some())
     }
 
     fn shown_idx(&self, idx: usize) -> bool {
@@ -752,6 +853,7 @@ impl LogView {
                     true
                 }
                 '|' => return vec![Action::Command(PIPE_COMMAND.to_owned())],
+                'E' => return vec![Action::Command(JAQ_COMMAND.to_owned())],
                 'f' => {
                     if self.follow {
                         self.pause_at_current();
@@ -839,6 +941,10 @@ impl LogView {
                 }
             }
             _ => vec![(e.text.clone(), plain)],
+        };
+        let body = match &e.derived {
+            Some(out) => vec![(out.clone(), plain)],
+            None => body,
         };
         let shown: String = body.iter().map(|(s, _)| s.as_str()).collect();
         let ranges = if self.query.is_empty() {
@@ -1028,8 +1134,10 @@ impl LogView {
             Span::styled(conn, style),
             Span::raw(format!(" {} lines", self.ring.len())),
         ];
-        let filtering =
-            self.level_filter != LevelFilter::All || !self.muted.is_empty() || self.field_active();
+        let filtering = self.level_filter != LevelFilter::All
+            || !self.muted.is_empty()
+            || self.field_active()
+            || self.jaq.is_some();
         if filtering {
             spans.push(Span::raw(format!(" showing {}", self.shown_count())));
         }
@@ -1041,6 +1149,12 @@ impl LogView {
         }
         if !self.muted.is_empty() {
             spans.push(Span::raw(format!(" muted:{}", self.muted.len())));
+        }
+        if let Some(expr) = self.jaq_expr() {
+            spans.push(Span::styled(format!(" jaq:{expr}"), self.theme.value));
+        }
+        if let Some(notice) = &self.jaq_notice {
+            spans.push(Span::styled(format!(" {notice}"), self.theme.flash_error));
         }
         if self.dropped > 0 {
             spans.push(Span::styled(
@@ -1127,6 +1241,10 @@ impl Component for LogView {
             MouseInput::Click { .. } => return Vec::new(),
         }
         vec![Action::Render]
+    }
+
+    fn owns_escape(&self) -> bool {
+        self.sources_open.is_some()
     }
 
     fn title(&self) -> String {
@@ -1288,6 +1406,32 @@ mod tests {
 
     fn draw(v: &mut LogView, w: u16, h: u16) -> String {
         render_to_string(w, h, |f| v.draw(f, f.area()))
+    }
+
+    #[test]
+    fn a_jaq_expression_rewrites_and_hides_lines() {
+        let line = |text: &str| LogLine {
+            source: "a".into(),
+            ts: None,
+            text: text.into(),
+        };
+        let mut v = LogView::new(LogViewConfig::default());
+        v.push_many([
+            line(r#"{"level":"info","msg":"up"}"#),
+            line("plain text"),
+            line(r#"{"level":"error","msg":"down"}"#),
+        ]);
+        v.set_jaq(r#"select(.level == "error") | .msg"#).unwrap();
+        assert_eq!(v.visible_text(true), "down\n");
+        // New lines go through it too, and the raw buffer is untouched.
+        v.push_many([line(r#"{"level":"error","msg":"again"}"#)]);
+        assert_eq!(v.visible_text(true), "down\nagain\n");
+        assert_eq!(v.visible_text(false).lines().count(), 4);
+        // A bad expression is reported and changes nothing.
+        assert!(v.set_jaq("nope(").is_err());
+        assert_eq!(v.shown_count(), 2);
+        v.set_jaq("").unwrap();
+        assert_eq!(v.shown_count(), 4);
     }
 
     #[test]

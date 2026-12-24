@@ -76,6 +76,14 @@ pub struct PipeDialog {
     theme: Theme,
 }
 
+/// Add `command` as the newest of at most [`HISTORY`] commands.
+pub fn remember(history: &mut Vec<String>, command: &str) {
+    history.retain(|c| c != command);
+    history.push(command.to_owned());
+    let excess = history.len().saturating_sub(HISTORY);
+    history.drain(..excess);
+}
+
 fn form(command: &str, shell: &str, interactive: &str) -> InputDialog {
     InputDialog::new(
         "Pipe log lines to command",
@@ -270,6 +278,34 @@ mod tests {
             ["sh", "-c", "a | b"]
         );
         assert!(request("grep 'x", false).argv().is_err());
+    }
+
+    #[test]
+    fn history_is_bounded_and_keeps_the_newest_once() {
+        let mut h = Vec::new();
+        for i in 0..HISTORY + 5 {
+            remember(&mut h, &i.to_string());
+        }
+        remember(&mut h, "7");
+        assert_eq!(h.len(), HISTORY);
+        assert_eq!(h.last().map(String::as_str), Some("7"));
+        assert_eq!(h.iter().filter(|c| *c == "7").count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_interactive_command_reads_the_lines_and_reports_failure_to_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let argv = [
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!("cat > '{}'", out.display()),
+        ];
+        run_interactive(&argv, "one\ntwo\n".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(out).unwrap(), "one\ntwo\n");
+        assert!(run_interactive(&["/nonexistent/k9rs".to_owned()], String::new()).is_err());
+        assert!(run_interactive(&[], String::new()).is_err());
     }
 
     #[test]

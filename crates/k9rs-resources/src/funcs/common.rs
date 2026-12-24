@@ -21,8 +21,8 @@ fn valid(c: &Ctx<'_>) -> CellValue {
     text(c.health.message.clone())
 }
 
-/// Port-forward marker column; filled in by the UI overlay.
-// TODO(phase-3): the TUI overlays "●" for active port-forwards.
+/// `PF`: empty here. The binary, which owns the forwards, overlays the marker
+/// (`crates/k9rs/src/pf.rs`).
 fn port_forward(_: &Ctx<'_>) -> CellValue {
     CellValue::Missing
 }

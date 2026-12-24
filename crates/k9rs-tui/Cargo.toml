@@ -12,6 +12,9 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+jaq-core.workspace = true
+jaq-json.workspace = true
+jaq-std.workspace = true
 k9rs-core.workspace = true
 k9rs-resources.workspace = true
 k9rs-filter.workspace = true

@@ -1,5 +1,5 @@
 //! Port-forwards in the app: the `shift-f` dialog, the session's
-//! `PortForwardManager`, the `:pf` view, the `●` markers and saved forwards.
+//! `PortForwardManager`, the `:pf` view, the `Ⓕ` markers and saved forwards.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -11,8 +11,8 @@ use k9rs_core::{
     Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Key, ObjectKey, Row,
 };
 use k9rs_kube::{
-    ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget, PortForwardManager,
-    PortForwardSpec, SavedForward,
+    ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget, PortAnnotation,
+    PortForwardManager, PortForwardSpec, PortRef, SavedForward, parse_port_annotation,
 };
 use k9rs_tui::{ConfirmDialog, FieldKind, FieldSpec, InputDialog, Selection};
 use kube::api::{Api, DynamicObject};
@@ -25,11 +25,17 @@ use tokio::task::JoinHandle;
 use crate::actions::{Io, ViewCtx, single_key};
 use crate::shell::allowed;
 
-/// Objects with an active forward: `(resource, namespace, name)`.
+/// Objects with an active forward: `(resource, namespace, name)`. Containers
+/// are listed under the resource [`container_resource`].
 pub type Marks = HashSet<(String, String, String)>;
 
-/// Text of a marked cell in the `PF` column.
-pub const MARK: &str = "●";
+/// Text of a marked cell in the `PF` column (k9s' marker).
+pub const MARK: &str = "Ⓕ";
+
+/// The [`Marks`] resource of the containers of `pod`.
+pub fn container_resource(pod: &str) -> String {
+    format!("containers/{pod}")
+}
 
 // ----------------------------------------------------------------- forwards
 
@@ -55,6 +61,7 @@ fn to_config(f: SavedForward) -> SavedForwardConfig {
         container_port: f.container_port,
         local_address: f.local_address,
         local_port: f.local_port,
+        container: f.container,
         extra: BTreeMap::new(),
     }
 }
@@ -71,7 +78,15 @@ fn from_config(f: &SavedForwardConfig) -> SavedForward {
             a => a.to_owned(),
         },
         local_port: f.local_port,
+        container: f.container.clone(),
     }
+}
+
+/// Do two records describe the same forward? The container is only a note.
+fn same(saved: &SavedForwardConfig, f: &SavedForward) -> bool {
+    let mut o = from_config(saved);
+    o.container.clone_from(&f.container);
+    o == *f
 }
 
 impl Saved {
@@ -113,13 +128,13 @@ impl Saved {
 
     fn remember(&self, f: SavedForward) {
         self.update(|list| {
-            list.retain(|o| from_config(o) != f);
+            list.retain(|o| !same(o, &f));
             list.push(to_config(f));
         });
     }
 
     fn forget(&self, f: &SavedForward) {
-        self.update(|list| list.retain(|o| from_config(o) != *f));
+        self.update(|list| list.retain(|o| !same(o, f)));
     }
 }
 
@@ -129,6 +144,7 @@ pub struct Forwards {
     manager: PortForwardManager,
     meta: Arc<Mutex<HashMap<ForwardId, Meta>>>,
     saved: Option<Saved>,
+    marks: watch::Sender<Arc<Marks>>,
 }
 
 impl Forwards {
@@ -143,6 +159,9 @@ impl Forwards {
                     started: jiff::Timestamp::now(),
                 },
             );
+        // The `Started` event may have been handled before the container
+        // was known.
+        publish(&self.marks, self.marks());
     }
 
     /// Start a forward and remember it.
@@ -155,13 +174,16 @@ impl Forwards {
         container: String,
     ) -> Result<ForwardInfo, String> {
         let id = self.manager.start(spec).await.map_err(|e| e.to_string())?;
-        self.note(id, container);
+        self.note(id, container.clone());
         let info = self
             .manager
             .get(id)
             .ok_or_else(|| "the forward was stopped".to_owned())?;
         if let Some(s) = &self.saved {
-            s.remember(SavedForward::from_info(&info));
+            s.remember(SavedForward {
+                container,
+                ..SavedForward::from_info(&info)
+            });
         }
         Ok(info)
     }
@@ -183,7 +205,7 @@ impl Forwards {
         for (s, res) in self.manager.restore(&saved.load()).await {
             match res {
                 Ok(id) => {
-                    self.note(id, String::new());
+                    self.note(id, s.container);
                     ok += 1;
                 }
                 Err(e) => failed.push(format!("{}/{}: {e}", s.namespace, s.name)),
@@ -215,6 +237,7 @@ impl Forwards {
 
     fn marks(&self) -> Marks {
         let mut out = Marks::new();
+        let meta = self.meta.lock().unwrap_or_else(PoisonError::into_inner);
         for i in self.list() {
             if matches!(i.state, ForwardState::Failed(_)) {
                 continue;
@@ -226,6 +249,9 @@ impl Forwards {
             };
             out.insert((resource.to_owned(), ns.clone(), name.clone()));
             if let Some(pod) = &i.pod {
+                if let Some(m) = meta.get(&i.id).filter(|m| !m.container.is_empty()) {
+                    out.insert((container_resource(pod), ns.clone(), m.container.clone()));
+                }
                 out.insert(("pods".to_owned(), ns.clone(), pod.clone()));
             }
         }
@@ -253,6 +279,7 @@ impl PfSession {
             manager: PortForwardManager::new(client),
             meta: Arc::default(),
             saved,
+            marks: marks.clone(),
         };
         let mut events = forwards.manager.subscribe();
         let (f, m) = (forwards.clone(), marks.clone());
@@ -565,6 +592,128 @@ pub fn port_choices(resource: &str, obj: &Value, only: Option<&str>) -> Vec<Port
     out
 }
 
+// -------------------------------------------------------------- annotations
+
+/// Starts the annotated forwards on `shift-f`, without a dialog (k9s).
+const AUTO_ANNOTATION: &str = "k9scli.io/auto-port-forwards";
+/// Ports preselected in the `shift-f` dialog (k9s).
+const PREFERRED_ANNOTATION: &str = "k9scli.io/port-forwards";
+
+/// An annotation of a pod, or of a workload's pod template (else of the
+/// workload itself). k9s does not read the annotations of services.
+fn annotation<'a>(resource: &str, obj: &'a Value, key: &str) -> Option<&'a str> {
+    let at = |base: &str| {
+        obj.pointer(base)
+            .and_then(|a| a.get(key))
+            .and_then(Value::as_str)
+    };
+    match resource {
+        "services" => None,
+        "pods" => at("/metadata/annotations"),
+        _ => at("/spec/template/metadata/annotations").or_else(|| at("/metadata/annotations")),
+    }
+}
+
+/// A forward an annotation asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Wanted {
+    container: String,
+    remote: u16,
+    local: u16,
+}
+
+/// The declared port an annotation entry names, if any.
+fn declared<'a>(a: &PortAnnotation, choices: &'a [PortChoice]) -> Option<&'a PortChoice> {
+    choices.iter().find(|c| {
+        a.container.as_ref().is_none_or(|n| *n == c.container)
+            && match &a.container_port {
+                PortRef::Num(n) => c.port == *n,
+                PortRef::Name(n) => c.name == *n,
+            }
+    })
+}
+
+/// The forwards of an annotation value. With `strict` (auto-forwards) every
+/// entry counts: a port number need not be declared, a port name must be.
+/// Otherwise only entries naming a declared port are kept. `only` limits the
+/// result to one container.
+fn wanted(
+    value: &str,
+    choices: &[PortChoice],
+    only: Option<&str>,
+    strict: bool,
+) -> Result<Vec<Wanted>, String> {
+    let mut out = Vec::new();
+    for a in parse_port_annotation(value)? {
+        if only.is_some() && a.container.is_some() && a.container.as_deref() != only {
+            continue;
+        }
+        let (container, remote) = match (declared(&a, choices), &a.container_port) {
+            (Some(c), _) => (c.container.clone(), c.port),
+            (None, PortRef::Num(n)) if strict => {
+                let owner = a.container.as_deref().or(only).unwrap_or_default();
+                (owner.to_owned(), *n)
+            }
+            (None, PortRef::Name(n)) if strict => return Err(format!("no container port {n:?}")),
+            (None, _) => continue,
+        };
+        if remote == 0 {
+            return Err("port 0 cannot be forwarded".into());
+        }
+        out.push(Wanted {
+            container,
+            remote,
+            local: a.local_port.unwrap_or(remote),
+        });
+    }
+    Ok(out)
+}
+
+/// The dropdown entry that stands for all of several annotated ports.
+fn all_label(all: &[Wanted]) -> String {
+    let ports: Vec<String> = all
+        .iter()
+        .map(|w| format!("{}:{}", w.local, w.remote))
+        .collect();
+    format!("annotated {}", ports.join(", "))
+}
+
+/// Start `ports` of `target` on `address`; if one fails, stop the others.
+async fn start_all(
+    forwards: &Forwards,
+    io: &Io,
+    target: &ForwardTarget,
+    address: &str,
+    ports: Vec<Wanted>,
+) {
+    let mut started = Vec::new();
+    let mut shown = Vec::new();
+    for w in ports {
+        let mut spec = PortForwardSpec::new(target.clone(), w.remote);
+        spec.local_port = w.local;
+        address.clone_into(&mut spec.local_address);
+        match forwards.start(spec, w.container).await {
+            Ok(info) => {
+                shown.push(format!("{address}:{} -> {}", info.local_port(), w.remote));
+                started.push(info.id);
+            }
+            Err(e) => {
+                for id in started {
+                    forwards.stop(id);
+                }
+                return io.error(format!("port-forward {target}:{}: {e}", w.remote));
+            }
+        }
+    }
+    if io.stale() {
+        for id in started {
+            forwards.stop(id);
+        }
+    } else {
+        io.status(format!("forwarding {} to {target}", shown.join(", ")));
+    }
+}
+
 async fn fetch(ctx: &ViewCtx, gvr: &Gvr, ns: &str, name: &str) -> Result<Value, String> {
     let kind = ApiResource {
         group: gvr.group.clone(),
@@ -622,28 +771,6 @@ pub async fn forward_object(
         },
     };
     let choices = port_choices(&gvr.resource, &obj, container);
-    let port_field = if choices.is_empty() {
-        FieldSpec::new(
-            "port",
-            "Container port",
-            FieldKind::Integer { min: Some(1) },
-        )
-        .required()
-    } else {
-        FieldSpec::new(
-            "port",
-            "Container port",
-            FieldKind::Dropdown(choices.iter().map(PortChoice::label).collect()),
-        )
-    };
-    let mut local = FieldSpec::new(
-        "local",
-        "Local port (blank = same, 0 = auto)",
-        FieldKind::Integer { min: Some(0) },
-    );
-    if let [only] = choices.as_slice() {
-        local = local.default_value(only.port.to_string());
-    }
     let settings = &ctx.exec.settings;
     let address = ctx
         .exec
@@ -654,6 +781,57 @@ pub async fn forward_object(
         .map(|c| c.port_forward_address)
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| settings.port_forward_address.clone());
+    if let Some(auto) = annotation(&gvr.resource, &obj, AUTO_ANNOTATION) {
+        match wanted(auto, &choices, container, true) {
+            Ok(ports) if !ports.is_empty() => {
+                return start_all(&forwards, io, &target, &address, ports).await;
+            }
+            // Nothing for this container: ask.
+            Ok(_) => {}
+            Err(e) => return io.error(format!("{AUTO_ANNOTATION}: {e}")),
+        }
+    }
+    let preferred = annotation(&gvr.resource, &obj, PREFERRED_ANNOTATION)
+        .and_then(|v| wanted(v, &choices, container, false).ok())
+        .unwrap_or_default();
+    let mut labels: Vec<String> = choices.iter().map(PortChoice::label).collect();
+    let mut preselected = None;
+    match preferred.as_slice() {
+        [] => {}
+        [one] => {
+            preselected = choices
+                .iter()
+                .find(|c| c.port == one.remote && c.container == one.container)
+                .map(|c| (c.label(), Some(one.local)));
+        }
+        all => {
+            labels.insert(0, all_label(all));
+            preselected = Some((all_label(all), None));
+        }
+    }
+    let mut port_field = if choices.is_empty() {
+        FieldSpec::new(
+            "port",
+            "Container port",
+            FieldKind::Integer { min: Some(1) },
+        )
+        .required()
+    } else {
+        FieldSpec::new("port", "Container port", FieldKind::Dropdown(labels))
+    };
+    if let Some((label, _)) = &preselected {
+        port_field = port_field.default_value(label.clone());
+    }
+    let mut local = FieldSpec::new(
+        "local",
+        "Local port (blank = same, 0 = auto)",
+        FieldKind::Integer { min: Some(0) },
+    );
+    match (&preselected, choices.as_slice()) {
+        (Some((_, Some(port))), _) => local = local.default_value(port.to_string()),
+        (None, [only]) => local = local.default_value(only.port.to_string()),
+        _ => {}
+    }
     let form = InputDialog::new(
         format!("Port-forward {target}"),
         vec![
@@ -664,6 +842,11 @@ pub async fn forward_object(
     );
     let Some(v) = io.ask(form).await else { return };
     let picked = v.field("port");
+    if preferred.len() > 1 && picked == Some(all_label(&preferred).as_str()) {
+        let address = v.field("address").map(str::trim).filter(|a| !a.is_empty());
+        let address = address.unwrap_or("localhost").to_owned();
+        return start_all(&forwards, io, &target, &address, preferred).await;
+    }
     let (remote, owner) = match choices.iter().find(|c| Some(c.label().as_str()) == picked) {
         Some(c) => (c.port, c.container.clone()),
         None => match port_number(picked).filter(|p| *p > 0) {
@@ -719,6 +902,50 @@ mod tests {
         assert_eq!(port_choices("services", &svc, None)[0].label(), "443");
         let dep = json!({"spec": {"template": {"spec": pod["spec"]}}});
         assert_eq!(port_choices("deployments", &dep, None).len(), 2);
+    }
+
+    #[test]
+    fn annotations_name_ports_by_number_or_name() {
+        let pod = json!({"spec": {"containers": [
+            {"name": "web", "ports": [{"containerPort": 80, "name": "http"}]},
+            {"name": "m", "ports": [{"containerPort": 9090}]},
+        ]}});
+        let choices = port_choices("pods", &pod, None);
+        let w = |container: &str, remote, local| Wanted {
+            container: container.into(),
+            remote,
+            local,
+        };
+        assert_eq!(
+            wanted("web::8000:http, m::9090", &choices, None, false).unwrap(),
+            [w("web", 80, 8000), w("m", 9090, 9090)]
+        );
+        // A lone name forwards to the same number; unknown ports are dropped
+        // from a preselection but kept (numbers) by an auto-forward.
+        assert_eq!(
+            wanted("web::http,7000", &choices, None, false).unwrap(),
+            [w("web", 80, 80)]
+        );
+        assert_eq!(
+            wanted("7000:7001", &choices, None, true).unwrap(),
+            [w("", 7001, 7000)]
+        );
+        assert!(wanted("web::nope", &choices, None, true).is_err());
+        assert_eq!(
+            wanted("web::80,m::9090", &choices, Some("m"), true).unwrap(),
+            [w("m", 9090, 9090)]
+        );
+    }
+
+    #[test]
+    fn workload_annotations_come_from_the_pod_template() {
+        let dep = json!({
+            "metadata": {"annotations": {"a": "object"}},
+            "spec": {"template": {"metadata": {"annotations": {"a": "template"}}}},
+        });
+        assert_eq!(annotation("deployments", &dep, "a"), Some("template"));
+        assert_eq!(annotation("pods", &dep, "a"), Some("object"));
+        assert_eq!(annotation("services", &dep, "a"), None);
     }
 
     #[test]
