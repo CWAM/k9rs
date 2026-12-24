@@ -12,15 +12,13 @@ use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
 use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
-use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
-use crate::diff_view;
 use crate::helm_view::{self, Content, Page, SharedHelm};
 use crate::live::TaskGuard;
-use crate::live_diff::LiveDiff;
+use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
 use crate::xray::{SharedTree, Xray};
 
@@ -562,7 +560,9 @@ impl AppController {
                 },
             });
         }
+        let kind = live.discovery.get(&gvr).map(|i| i.kind.clone());
         Ok(DiffPlan {
+            kind: kind.unwrap_or_default(),
             resource: cmd.resource,
             name: cmd.name,
             gvr,
@@ -595,12 +595,23 @@ impl AppController {
         self.ui(UiCmd::CloseDialog(done.token));
         match done.result {
             Ok(d) => {
-                self.views.push(blank(ViewKind::Detail, d.gvr));
+                let (text, gutter, feed, follow) =
+                    live_pair(d.sides, &d.kind, self.actions.clone());
+                // The sessions of other contexts live as long as the watches.
+                let sessions: Vec<Peer> = self.compare.peers.values().cloned().collect();
+                let task = tokio::spawn(async move {
+                    follow.await;
+                    drop(sessions);
+                });
+                self.views.push(ViewState {
+                    task: Some(TaskGuard(task)),
+                    ..blank(ViewKind::Detail, d.gvr)
+                });
                 self.ui(UiCmd::PushDiff {
                     title: d.title,
-                    text: d.text,
-                    gutter: d.gutter,
-                    feed: None,
+                    text,
+                    gutter,
+                    feed: Some(feed),
                 });
             }
             Err(e) => self.err(e),
@@ -661,11 +672,13 @@ pub(super) struct Compared {
     peers: Vec<(String, Peer)>,
 }
 
+/// Both objects as read, to be compared and followed.
 struct Comparison {
     gvr: Gvr,
     title: String,
-    text: String,
-    gutter: diff_view::Gutter,
+    /// The kind, as discovery names it.
+    kind: String,
+    sides: [PairSide; 2],
 }
 
 /// One of the two objects.
@@ -689,6 +702,7 @@ enum Side {
 }
 
 struct DiffPlan {
+    kind: String,
     resource: String,
     name: String,
     gvr: Gvr,
@@ -771,7 +785,7 @@ impl DiffPlan {
             progress.set(vec![line]);
             let _ = redraw.send(k9rs_core::Action::Render);
         };
-        let mut objects: Vec<(String, Value)> = Vec::new();
+        let mut objects: Vec<PairSide> = Vec::new();
         for side in &self.sides {
             let (client, gvr, ns, label) = match side {
                 Side::Here {
@@ -816,18 +830,26 @@ impl DiffPlan {
             let obj = k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), &self.name)
                 .await
                 .map_err(|e| format!("{label}: {e}"))?;
-            objects.push((label, obj));
+            objects.push(PairSide {
+                client,
+                gvr,
+                namespace: ns,
+                label,
+                obj,
+            });
         }
-        let [(a_label, a), (b_label, b)] = objects.as_slice() else {
-            return Err("nothing to compare".to_owned());
-        };
-        let d = k9rs_resources::diff::diff_objects_across(a_label, a, b_label, b);
-        let (text, gutter) = diff_view::across(&d);
+        let sides: [PairSide; 2] = objects
+            .try_into()
+            .map_err(|_| "nothing to compare".to_owned())?;
+        let [a, b] = &sides;
         Ok(Comparison {
             gvr: self.gvr.clone(),
-            title: format!("diff {}/{} {a_label} → {b_label}", self.resource, self.name),
-            text,
-            gutter,
+            title: format!(
+                "diff {}/{} {} → {}",
+                self.resource, self.name, a.label, b.label
+            ),
+            kind: self.kind.clone(),
+            sides,
         })
     }
 }

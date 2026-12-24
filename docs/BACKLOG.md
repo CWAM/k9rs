@@ -39,7 +39,6 @@ may have been fixed in passing; check before working on it.
   - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not);
   - no column picker; RBAC-denied actions are refused when pressed, not greyed out;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
-  - diff: `:diff` across namespaces or contexts is not live;
   - jump templates support only field and `index`;
   - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
