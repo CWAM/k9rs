@@ -167,7 +167,7 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
 ### The TEA loop (`k9rs-tui`)
 
 `App::run` multiplexes with `tokio::select!`: the crossterm `EventStream`, the
-action channel, a 1 s tick and a ~30 fps render timer. `App::update(&Action)` is
+action channel, a 1 s tick and a render timer (at most 60 frames a second). `App::update(&Action)` is
 a pure state transition (no I/O), so it is unit-testable. A redraw happens only
 when dirty: every action except `Tick` marks dirty, and a component can return
 `Action::Render` to request one. `Component::handle_action` returns follow-up

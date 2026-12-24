@@ -246,7 +246,7 @@ prompts and dialogs are not remappable.
 | Setting | Does |
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
-| `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 30) |
+| `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 60) |
 | `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins |
 | `--headless`, `--logoless`, `--crumbsless`, `ui.crumbsless` | hide the header, logo, breadcrumbs (`ctrl-e`, `ctrl-g` toggle header and breadcrumbs) |
 | `--keymap k9s\|vim\|emacs` | overrides `k9rs.keymap` |
