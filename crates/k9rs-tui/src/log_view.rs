@@ -49,19 +49,21 @@ use unicode_width::UnicodeWidthChar;
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
-use crate::log_jaq::Jaq;
+use crate::log_jaq::{Wake, Worker};
 use crate::log_json::{self, JsonObject, JsonQuery, Level, LevelFilter};
 use crate::theme::Theme;
 
 /// The command the `E` key of the log view sends: ask for a `jaq` expression.
 pub const JAQ_COMMAND: &str = "jaq";
 
-/// Evaluating one line for longer than this counts as slow.
-const SLOW_LINE: Duration = Duration::from_millis(50);
-/// Slow lines after which the expression is switched off.
-const SLOW_LINES: u32 = 3;
-/// Longest a new expression may take on the whole buffer.
-const SLOW_BUFFER: Duration = Duration::from_secs(1);
+/// A `jaq` expression is switched off when its thread finishes no line for this
+/// long while lines are waiting.
+const JAQ_BUDGET: Duration = Duration::from_secs(2);
+/// How long a new expression is waited for, so that a quick one applies to the
+/// next frame.
+const JAQ_SETTLE: Duration = Duration::from_millis(200);
+/// The same for new lines, while the thread is otherwise caught up.
+const JAQ_PUSH_SETTLE: Duration = Duration::from_millis(20);
 
 /// Default ring buffer size, as in k9s (`logger.buffer`).
 pub const DEFAULT_BUFFER: usize = 5000;
@@ -252,10 +254,16 @@ pub struct LogView {
     /// Some line was a JSON record, so field clauses can mean something.
     json_seen: bool,
     level_filter: LevelFilter,
-    /// The `jaq` expression in force.
-    jaq: Option<Jaq>,
-    /// Lines that took longer than [`SLOW_LINE`] to evaluate.
-    jaq_slow: u32,
+    /// The thread of the `jaq` expression in force.
+    jaq: Option<Worker>,
+    /// Lines sent to it that have no result yet.
+    jaq_waiting: usize,
+    /// When it last delivered a result, or was given its first line since.
+    jaq_progress: Instant,
+    /// [`JAQ_BUDGET`], shortened by tests.
+    jaq_budget: Duration,
+    /// Asks for a redraw when results arrive.
+    wake: Option<Wake>,
     /// Why the expression was switched off.
     jaq_notice: Option<String>,
     /// Muted sources, by name. Their lines are hidden.
@@ -294,7 +302,10 @@ impl LogView {
             json_seen: false,
             level_filter: LevelFilter::default(),
             jaq: None,
-            jaq_slow: 0,
+            jaq_waiting: 0,
+            jaq_progress: Instant::now(),
+            jaq_budget: JAQ_BUDGET,
+            wake: None,
             jaq_notice: None,
             muted: BTreeSet::new(),
             sources_open: None,
@@ -314,6 +325,12 @@ impl LogView {
     pub fn with_theme(mut self, theme: Theme) -> Self {
         self.theme = theme;
         self
+    }
+
+    /// Call `wake` (from a worker thread) when `jaq` results are ready, so the
+    /// UI can redraw before the next tick. Applies to later expressions.
+    pub fn set_wake(&mut self, wake: Wake) {
+        self.wake = Some(wake);
     }
 
     /// Replace the keymap used for navigation keys.
@@ -348,6 +365,10 @@ impl LogView {
 
     /// Append a line, dropping (and counting) the oldest when full.
     pub fn push(&mut self, line: LogLine) {
+        self.push_many([line]);
+    }
+
+    fn append(&mut self, line: LogLine) {
         if self.follow && !self.cfg.column_lock {
             self.hscroll = 0;
         }
@@ -360,7 +381,7 @@ impl LogView {
         let json = log_json::detect(&text).map(Box::new);
         let level = json.as_deref().and_then(log_json::level_of);
         self.json_seen |= json.is_some();
-        let mut entry = Entry {
+        let entry = Entry {
             source,
             ts: line.ts,
             text,
@@ -368,7 +389,7 @@ impl LogView {
             json,
             derived: None,
         };
-        self.evaluate(&mut entry);
+        self.submit_jaq(self.first_id + self.ring.len(), &entry);
         if !self.query.is_empty() && self.entry_matches(&entry) {
             self.match_count += 1;
         }
@@ -386,26 +407,59 @@ impl LogView {
         self.dirty = true;
     }
 
-    /// Run the expression on a new line, giving up on it after
-    /// [`SLOW_LINES`] slow ones.
-    fn evaluate(&mut self, entry: &mut Entry) {
-        let Some(jaq) = &self.jaq else { return };
-        if entry.json.is_none() {
+    /// Send the line with `id` to the `jaq` thread, if it has to see it.
+    fn submit_jaq(&mut self, id: usize, entry: &Entry) {
+        let Some(worker) = &self.jaq else { return };
+        if entry.json.is_none() || !worker.submit(id, entry.text.clone()) {
             return;
         }
-        let started = Instant::now();
-        entry.derived = jaq.apply(&entry.text);
-        if started.elapsed() > SLOW_LINE {
-            self.jaq_slow += 1;
-            if self.jaq_slow >= SLOW_LINES {
-                self.drop_jaq();
-                self.jaq_notice = Some("jaq switched off: too slow".into());
+        if self.jaq_waiting == 0 {
+            self.jaq_progress = Instant::now();
+        }
+        self.jaq_waiting += 1;
+    }
+
+    /// Take over the results that are ready, waiting up to `patience` for the
+    /// outstanding ones, and give up on an expression that is too slow.
+    fn poll_jaq(&mut self, patience: Duration) {
+        let deadline = Instant::now() + patience;
+        let mut changed = false;
+        while self.jaq_waiting > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(done) = self.jaq.as_ref().and_then(|w| w.result(left)) else {
+                break;
+            };
+            self.jaq_waiting -= 1;
+            self.jaq_progress = Instant::now();
+            // Lines that have left the buffer meanwhile are ignored.
+            if let Some(entry) = done
+                .id
+                .checked_sub(self.first_id)
+                .and_then(|i| self.ring.get_mut(i))
+            {
+                entry.derived = done.output;
+                changed = true;
             }
+        }
+        // A thread that falls ever further behind would queue without limit.
+        let behind = self.jaq_waiting > self.cfg.buffer.max(1) * 4;
+        let stuck = self.jaq_waiting > 0 && self.jaq_progress.elapsed() > self.jaq_budget;
+        if behind || stuck {
+            self.drop_jaq();
+            self.jaq_notice = Some("jaq switched off: too slow".into());
+            changed = true;
+        }
+        if changed {
+            if !self.query.is_empty() {
+                self.recount();
+            }
+            self.dirty = true;
         }
     }
 
     fn drop_jaq(&mut self) {
         self.jaq = None;
+        self.jaq_waiting = 0;
         for e in &mut self.ring {
             e.derived = None;
         }
@@ -414,32 +468,29 @@ impl LogView {
     /// Show JSON records through the `jaq` expression `expr` (lines that are
     /// not JSON are hidden meanwhile); an empty one switches it off.
     ///
+    /// The expression runs on its own thread: lines appear as they are done,
+    /// and one that takes too long is switched off with a notice.
+    ///
     /// # Errors
-    /// The expression is refused (see [`Jaq::compile`]) or too slow on the
-    /// buffered lines. The view is then left as it was.
+    /// The expression is refused (see [`Jaq::compile`](crate::log_jaq::Jaq::compile)).
+    /// The view is then left as it was.
     pub fn set_jaq(&mut self, expr: &str) -> Result<(), String> {
-        let jaq = match expr.trim() {
+        let worker = match expr.trim() {
             "" => None,
-            e => Some(Jaq::compile(e)?),
+            e => Some(Worker::start(e, self.wake.clone())?),
         };
-        if let Some(jaq) = &jaq {
-            let started = Instant::now();
-            let mut derived = Vec::with_capacity(self.ring.len());
-            for e in &self.ring {
-                derived.push(e.json.as_ref().and_then(|_| jaq.apply(&e.text)));
-                if started.elapsed() > SLOW_BUFFER {
-                    return Err("jaq: the expression is too slow for this buffer".into());
+        self.drop_jaq();
+        self.jaq = worker;
+        self.jaq_notice = None;
+        if let Some(worker) = &self.jaq {
+            for (i, e) in self.ring.iter().enumerate() {
+                if e.json.is_some() && worker.submit(self.first_id + i, e.text.clone()) {
+                    self.jaq_waiting += 1;
                 }
             }
-            for (e, d) in self.ring.iter_mut().zip(derived) {
-                e.derived = d;
-            }
-        } else {
-            self.drop_jaq();
+            self.jaq_progress = Instant::now();
+            self.poll_jaq(JAQ_SETTLE);
         }
-        self.jaq = jaq;
-        self.jaq_slow = 0;
-        self.jaq_notice = None;
         self.current = None;
         self.top_id = self.first_id;
         self.recount();
@@ -449,14 +500,20 @@ impl LogView {
 
     /// The `jaq` expression in force.
     pub fn jaq_expr(&self) -> Option<&str> {
-        self.jaq.as_ref().map(Jaq::expr)
+        self.jaq.as_ref().map(Worker::expr)
     }
 
     /// Append many lines.
     pub fn push_many(&mut self, lines: impl IntoIterator<Item = LogLine>) {
+        let caught_up = self.jaq_waiting == 0;
         for l in lines {
-            self.push(l);
+            self.append(l);
         }
+        self.poll_jaq(if caught_up {
+            JAQ_PUSH_SETTLE
+        } else {
+            Duration::ZERO
+        });
     }
 
     /// Update the connection state.
@@ -1151,7 +1208,8 @@ impl LogView {
             spans.push(Span::raw(format!(" muted:{}", self.muted.len())));
         }
         if let Some(expr) = self.jaq_expr() {
-            spans.push(Span::styled(format!(" jaq:{expr}"), self.theme.value));
+            let busy = if self.jaq_waiting > 0 { " …" } else { "" };
+            spans.push(Span::styled(format!(" jaq:{expr}{busy}"), self.theme.value));
         }
         if let Some(notice) = &self.jaq_notice {
             spans.push(Span::styled(format!(" {notice}"), self.theme.flash_error));
@@ -1195,6 +1253,7 @@ impl Component for LogView {
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         match action {
             Action::Tick => {
+                self.poll_jaq(Duration::ZERO);
                 if std::mem::take(&mut self.dirty) {
                     vec![Action::Render]
                 } else {
@@ -1214,6 +1273,7 @@ impl Component for LogView {
         if area.height == 0 {
             return;
         }
+        self.poll_jaq(Duration::ZERO);
         let body_h = usize::from(area.height) - 1;
         self.height = body_h;
         self.width = usize::from(area.width);
@@ -1422,9 +1482,11 @@ mod tests {
             line(r#"{"level":"error","msg":"down"}"#),
         ]);
         v.set_jaq(r#"select(.level == "error") | .msg"#).unwrap();
+        v.poll_jaq(Duration::from_secs(10));
         assert_eq!(v.visible_text(true), "down\n");
         // New lines go through it too, and the raw buffer is untouched.
         v.push_many([line(r#"{"level":"error","msg":"again"}"#)]);
+        v.poll_jaq(Duration::from_secs(10));
         assert_eq!(v.visible_text(true), "down\nagain\n");
         assert_eq!(v.visible_text(false).lines().count(), 4);
         // A bad expression is reported and changes nothing.
@@ -1432,6 +1494,33 @@ mod tests {
         assert_eq!(v.shown_count(), 2);
         v.set_jaq("").unwrap();
         assert_eq!(v.shown_count(), 4);
+    }
+
+    #[test]
+    fn a_slow_jaq_expression_does_not_block_and_is_switched_off() {
+        let numbers = (0..2000).map(|n| n.to_string()).collect::<Vec<_>>();
+        let line = LogLine {
+            source: "a".into(),
+            ts: None,
+            text: format!(r#"{{"a":[{}]}}"#, numbers.join(",")),
+        };
+        let mut v = LogView::new(LogViewConfig::default());
+        v.push(line.clone());
+        // 8e9 additions: far longer than anyone waits.
+        let slow = ".a as $a | reduce $a[] as $x (0; reduce $a[] as $y (.; reduce $a[] as $z (.; . + 1)))";
+        let started = Instant::now();
+        v.set_jaq(slow).unwrap();
+        // Neither new lines nor redraws wait for it.
+        v.push(line);
+        draw(&mut v, 80, 5);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(v.jaq_expr().is_some());
+        assert_eq!(v.shown_count(), 0, "no results yet");
+        v.jaq_budget = Duration::ZERO;
+        v.handle_action(&Action::Tick);
+        assert_eq!(v.jaq_expr(), None);
+        assert_eq!(v.shown_count(), 2, "the raw lines are back");
+        assert!(draw(&mut v, 80, 5).contains("too slow"));
     }
 
     #[test]

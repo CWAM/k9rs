@@ -431,6 +431,9 @@ impl Root {
                 }
                 UiCmd::PushLog(log) => {
                     log.lock().set_keymap(self.logs_map.clone());
+                    if let Some(wake) = &self.wake {
+                        log.lock().set_wake(wake.clone());
+                    }
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
                 UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
