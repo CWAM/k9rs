@@ -644,7 +644,7 @@ impl Root {
             KeyCode::Char('c')
                 if plain
                     && press.allows("table.copy")
-                    && !(self.cordons() && press.allows("cordon")) =>
+                    && !(self.cordons(&selection) && press.allows("cordon")) =>
             {
                 return self.copy_name(&selection);
             }
@@ -701,10 +701,18 @@ impl Root {
         overridden.then(|| self.unhandled_key(k))
     }
 
-    /// Does `c` mean *cordon* (not copy) in the top view?
-    fn cordons(&self) -> bool {
+    /// Does `c` mean *cordon* (not copy) on the selected row?
+    fn cordons(&self, selection: &Selection) -> bool {
         let gvr = self.views.last().and_then(|v| v.gvr.as_ref());
-        !self.read_only && gvr.is_some_and(|g| g.resource == "nodes")
+        // Rows of a mixed view say their own kind.
+        let kind = gvr
+            .zip(selection.key.as_ref())
+            .and_then(|(v, k)| multi::row_kind(v, k));
+        !self.read_only
+            && kind.map_or_else(
+                || gvr.is_some_and(|g| g.resource == "nodes"),
+                |k| k == Gvr::nodes().to_string(),
+            )
     }
 
     fn copy_name(&mut self, selection: &Selection) -> Vec<Action> {

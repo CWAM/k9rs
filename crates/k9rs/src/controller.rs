@@ -1178,19 +1178,53 @@ impl AppController {
         self.record(target, listed);
     }
 
-    /// What the action layer needs to know about the top table.
+    /// What the action layer needs to know about the top table. A mixed view
+    /// gets the context of its first kind, with all of them as
+    /// [`ViewCtx::peers`].
     fn view_ctx(&self) -> Option<ViewCtx> {
-        let live = self.live.as_ref()?;
         let top = self.views.last()?;
         if !matches!(top.kind, ViewKind::Table) {
             return None;
         }
+        if top.special == Special::Mixed {
+            let peers: Vec<ViewCtx> = top
+                .mixed
+                .iter()
+                .filter_map(|(gvr, store)| {
+                    self.kind_ctx(top, gvr, store.clone(), self.descriptor(gvr), true)
+                })
+                .collect();
+            let first = peers.first()?.clone();
+            return Some(ViewCtx {
+                peers: peers.into(),
+                ..first
+            });
+        }
         let plain = top.special == Special::None && top.containers_of.is_none();
-        let pod = top.containers_of.clone();
-        let info = live.discovery.get(&top.gvr);
+        let descriptor = if plain {
+            self.descriptor(&top.gvr)
+        } else if top.containers_of.is_some() {
+            self.descriptor(&Registry::containers_gvr())
+        } else {
+            None
+        };
+        self.kind_ctx(top, &top.gvr, top.store.clone(), descriptor, plain)
+    }
+
+    /// The context for rows of `gvr` shown in `top`.
+    fn kind_ctx(
+        &self,
+        top: &ViewState,
+        gvr: &Gvr,
+        store: Arc<Mutex<Store>>,
+        descriptor: Option<Arc<Descriptor>>,
+        plain: bool,
+    ) -> Option<ViewCtx> {
+        let live = self.live.as_ref()?;
+        let info = live.discovery.get(gvr);
         let mut short_names = info.map(|i| i.short_names.clone()).unwrap_or_default();
         for (alias, target) in &self.cfg.aliases {
-            if self.resolve(target).as_ref() == Some(&top.gvr) {
+            if self.resolve(target).as_ref() == Some(gvr) {
                 short_names.push(alias.clone());
             }
         }
@@ -1209,16 +1243,10 @@ impl AppController {
         });
         Some(ViewCtx {
             view_gvr: top.view_gvr.clone(),
-            gvr: top.gvr.clone(),
-            descriptor: if plain {
-                self.descriptor(&top.gvr)
-            } else if pod.is_some() {
-                self.descriptor(&Registry::containers_gvr())
-            } else {
-                None
-            },
+            gvr: gvr.clone(),
+            descriptor,
             scope_ns: top.scope_ns.clone(),
-            store: top.store.clone(),
+            store,
             client: live.session.client().clone(),
             discovery: live.discovery.clone(),
             access: live.access.clone(),
@@ -1233,12 +1261,13 @@ impl AppController {
                 kubeconfig,
             },
             plain,
-            pod,
+            pod: top.containers_of.clone(),
             exec: ExecEnv {
                 settings: self.cfg.exec.clone(),
                 config_dir: self.cfg.config_dir.clone(),
                 forwards: Some(live.forwards.forwards()),
             },
+            peers: Arc::from([]),
         })
     }
 
@@ -1692,9 +1721,10 @@ impl AppController {
             top.store_lookup(&lookup)
         };
         if row_kind.is_some() {
-            // Mixed views watch whole objects, except kinds without a
-            // descriptor.
-            partial = self.descriptor(&gvr).is_none();
+            // Mixed views watch what their rows need, as tables do.
+            partial = self
+                .descriptor(&gvr)
+                .is_none_or(|d| d.source() != DataSource::Full);
         }
         // A partial store holds only what the rows show: GET the object.
         let obj = if let Some(l) = self.live.as_ref().filter(|_| partial) {

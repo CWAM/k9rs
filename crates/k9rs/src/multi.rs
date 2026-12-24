@@ -207,12 +207,16 @@ fn row_gvr(view: &Gvr, real: &Gvr) -> Gvr {
 /// A row key as the controller takes it: `ns/name`, prefixed by `<gvr>|` for
 /// rows of a mixed view.
 pub fn row_ref(view: Option<&Gvr>, key: &ObjectKey) -> String {
-    match view {
-        Some(v) if key.gvr.group == v.group && key.gvr.version != v.version => {
-            format!("{}|{key}", key.gvr.version)
-        }
-        _ => key.to_string(),
+    match view.and_then(|v| row_kind(v, key)) {
+        Some(kind) => format!("{kind}|{key}"),
+        None => key.to_string(),
     }
+}
+
+/// The kind (`group/version/resource`) of a row of the mixed view `view`.
+pub fn row_kind<'a>(view: &Gvr, key: &'a ObjectKey) -> Option<&'a str> {
+    (key.gvr.group == view.group && key.gvr.version != view.version)
+        .then_some(key.gvr.version.as_str())
 }
 
 /// One kind of a mixed view.

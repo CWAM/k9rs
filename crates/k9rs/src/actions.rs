@@ -419,9 +419,30 @@ pub struct ViewCtx {
     pub pod: Option<(String, String)>,
     /// Shell and port-forward settings.
     pub exec: crate::shell::ExecEnv,
+    /// Mixed-kind views: one context per kind shown (this one is a copy of the
+    /// first). Empty in every other view.
+    pub peers: Arc<[ViewCtx]>,
 }
 
 impl ViewCtx {
+    /// The contexts this view acts through: one per kind of a mixed view.
+    fn kinds(&self) -> &[ViewCtx] {
+        if self.peers.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.peers
+        }
+    }
+
+    /// The context of the kind `key` is a row of (`self` outside mixed views).
+    fn of_row(&self, key: &ObjectKey) -> Option<&ViewCtx> {
+        if self.peers.is_empty() {
+            return Some(self);
+        }
+        let kind = crate::multi::row_kind(&self.view_gvr, key)?;
+        self.peers.iter().find(|c| c.gvr.to_string() == kind)
+    }
+
     /// What actions are offered by: the kind's descriptor, or for a resource
     /// table without one (the server renders its columns) the generic actions
     /// that need none.
@@ -687,6 +708,17 @@ impl ActionService {
     /// Handle a key pressed in `ctx`'s table. Spawns; never blocks the controller.
     pub fn on_key(&self, ctx: ViewCtx, press: Press, sel: Selection) {
         let (io, rt) = (self.io.for_flow(), self.rt.clone());
+        // In a mixed view the row under the cursor says which kind acts.
+        let ctx = match &sel.key {
+            Some(key) => match ctx.of_row(key) {
+                Some(c) => ViewCtx {
+                    peers: ctx.peers.clone(),
+                    ..c.clone()
+                },
+                None => return,
+            },
+            None => ctx,
+        };
         if sel.key.is_some() && ctx.action_descriptor().is_some() && could_be_bound(&rt, press.key)
         {
             // Sent from here, before any waiting, so no later key slips through.
@@ -700,19 +732,25 @@ impl ActionService {
 
     /// The keys of the `override: true` plugins of `ctx`'s view.
     pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Key> {
-        if ctx.action_descriptor().is_none() {
-            return Vec::new();
+        let mut keys = Vec::new();
+        for ctx in ctx.kinds() {
+            if ctx.action_descriptor().is_none() {
+                continue;
+            }
+            let gvr = scope_gvr(ctx);
+            let mut sc = ctx.scope_ctx();
+            sc.gvr_string = &gvr;
+            keys.extend(
+                self.rt
+                    .plugins
+                    .plugins_for(&sc, ctx.read_only)
+                    .into_iter()
+                    .filter(|e| e.plugin.override_)
+                    .filter_map(|e| single_key(e.shortcut.as_str())),
+            );
         }
-        let gvr = scope_gvr(ctx);
-        let mut sc = ctx.scope_ctx();
-        sc.gvr_string = &gvr;
-        self.rt
-            .plugins
-            .plugins_for(&sc, ctx.read_only)
-            .into_iter()
-            .filter(|e| e.plugin.override_)
-            .filter_map(|e| single_key(e.shortcut.as_str()))
-            .collect()
+        keys.dedup();
+        keys
     }
 
     /// The channels and environment of a new flow that is not an action.
@@ -730,16 +768,28 @@ impl ActionService {
         self.io.reset();
     }
 
-    /// Recompute the footer hints of `ctx`'s view.
+    /// Recompute the footer hints of `ctx`'s view (for a mixed view, those of
+    /// all its kinds).
     pub fn refresh_hints(&self, ctx: ViewCtx) {
         let (io, rt) = (self.io.clone(), self.rt.clone());
         tokio::spawn(async move {
-            let mut hints = Vec::new();
-            if let Some(desc) = ctx.action_descriptor() {
-                let acts = ctx.actions(&desc, ctx.scope_ctx_ns(), ctx.read_only).await;
-                hints = hints_for(&ctx, &rt, &acts);
+            // Plugins of every kind first: the footer is one line, so what the
+            // user configured must not be the part that is cut off.
+            let mut hints: Vec<KeyHint> = Vec::new();
+            for kind in ctx.kinds() {
+                if kind.action_descriptor().is_some() {
+                    add_hints(&mut hints, plugin_hints(kind, &rt));
+                }
             }
-            hints.extend(crate::shell::extra_hints(&ctx, &rt.keys));
+            for kind in ctx.kinds() {
+                if let Some(desc) = kind.action_descriptor() {
+                    let acts = kind
+                        .actions(&desc, kind.scope_ctx_ns(), kind.read_only)
+                        .await;
+                    add_hints(&mut hints, action_hints(&rt, &acts));
+                }
+                add_hints(&mut hints, crate::shell::extra_hints(kind, &rt.keys));
+            }
             if hints.is_empty() {
                 return;
             }
@@ -771,30 +821,43 @@ fn could_be_bound(rt: &Runtime, key: Key) -> bool {
             .any(|e| single_key(e.shortcut.as_str()) == key)
 }
 
-/// Footer hints: plugins, then enabled implemented actions. The footer is one
-/// line, so what the user configured must not be the part that is cut off.
-fn hints_for(ctx: &ViewCtx, rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
-    let mut hints = Vec::new();
+/// Footer hints of the plugins that bind in `ctx`.
+fn plugin_hints(ctx: &ViewCtx, rt: &Runtime) -> Vec<KeyHint> {
     let gvr = scope_gvr(ctx);
     let mut sc = ctx.scope_ctx();
     sc.gvr_string = &gvr;
-    for e in rt.plugins.plugins_for(&sc, ctx.read_only) {
-        let desc = if e.plugin.description.is_empty() {
-            e.name.clone()
-        } else {
-            e.plugin.description.clone()
-        };
-        hints.push(KeyHint::new(e.shortcut.as_str().to_lowercase(), desc));
+    rt.plugins
+        .plugins_for(&sc, ctx.read_only)
+        .into_iter()
+        .map(|e| {
+            let desc = if e.plugin.description.is_empty() {
+                e.name.clone()
+            } else {
+                e.plugin.description.clone()
+            };
+            KeyHint::new(e.shortcut.as_str().to_lowercase(), desc)
+        })
+        .collect()
+}
+
+/// Footer hints of the enabled implemented actions.
+fn action_hints(rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
+    acts.iter()
+        .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
+        .filter_map(|(a, _)| {
+            let key = rt.keys.first(crate::keys::Scope::Table, a.id)?;
+            Some(KeyHint::new(key, a.label.to_lowercase()))
+        })
+        .collect()
+}
+
+/// Add the hints of `more` that `hints` lacks.
+fn add_hints(hints: &mut Vec<KeyHint>, more: impl IntoIterator<Item = KeyHint>) {
+    for hint in more {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
     }
-    hints.extend(
-        acts.iter()
-            .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
-            .filter_map(|(a, _)| {
-                let key = rt.keys.first(crate::keys::Scope::Table, a.id)?;
-                Some(KeyHint::new(key, a.label.to_lowercase()))
-            }),
-    );
-    hints
 }
 
 async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Selection) {
@@ -816,6 +879,29 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Sel
     let acts = ctx.actions(desc, ns, ctx.read_only).await;
     let mut binds = bindings(ctx, rt, &acts);
     binds.retain(|(_, b)| reaches(press, b));
+    // Marked rows of other kinds: the cursor's kind need not have the action.
+    if lookup(&binds, key).is_none() && !sel.marked.is_empty() {
+        for kind in ctx.peers.iter() {
+            let row = sel
+                .marked
+                .iter()
+                .find(|k| ctx.of_row(k).is_some_and(|c| c.gvr == kind.gvr));
+            let (Some(row), Some(desc)) = (row, kind.action_descriptor()) else {
+                continue;
+            };
+            let acts = kind
+                .actions(&desc, row.namespace.as_deref(), kind.read_only)
+                .await;
+            let other = bindings(kind, rt, &acts);
+            if let Some(Bound::Action(def, ActionState::Enabled)) = lookup(&other, key)
+                && is_multi(def.id)
+                && press.allows(def.id)
+            {
+                run_action(ctx, rt, io, def, sel).await;
+                return;
+            }
+        }
+    }
     match lookup(&binds, key) {
         // Needs no row: an empty table is where one creates.
         Some(Bound::Action(def, ActionState::Enabled)) if def.id == "create" => {
@@ -900,22 +986,110 @@ fn describe_targets(gvr: &Gvr, ts: &[Target]) -> Vec<String> {
     lines
 }
 
-async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: &Selection) {
-    let multi = matches!(
-        def.id,
+/// Actions that apply to every marked row.
+fn is_multi(id: &str) -> bool {
+    matches!(
+        id,
         "delete" | "kill" | "restart" | "cordon" | "uncordon" | "trigger"
-    );
-    let ts = targets(sel, multi);
-    let Some(first) = ts.first() else { return };
+    )
+}
+
+/// The targets of one kind, with the context that acts on them.
+type Group<'a> = (&'a ViewCtx, Vec<Target>);
+
+/// Sort the rows `def` applies to into groups of one kind each. In a mixed view
+/// rows whose kind does not offer the action (or does not allow it) are left out
+/// and named in the second value.
+async fn groups<'a>(
+    ctx: &'a ViewCtx,
+    def: &ActionDef,
+    sel: &Selection,
+) -> (Vec<Group<'a>>, Vec<String>) {
+    if ctx.peers.is_empty() {
+        return (vec![(ctx, targets(sel, true))], Vec::new());
+    }
+    let keys: Vec<&ObjectKey> = if sel.marked.is_empty() {
+        sel.key.iter().collect()
+    } else {
+        sel.marked.iter().collect()
+    };
+    let mut out: Vec<Group<'a>> = Vec::new();
+    let mut skipped = Vec::new();
+    for key in keys {
+        let Some(kind) = ctx.of_row(key) else {
+            continue;
+        };
+        let t = Target::of(key);
+        // Asked per row; the answers are cached.
+        let offered = match kind.action_descriptor() {
+            Some(desc) => kind
+                .actions(&desc, t.ns.as_deref(), kind.read_only)
+                .await
+                .iter()
+                .any(|(a, s)| a.id == def.id && *s == ActionState::Enabled),
+            None => false,
+        };
+        if !offered {
+            let kind = kind.gvr.resource.trim_end_matches('s');
+            skipped.push(format!("skipped (not possible): {kind} {}", t.label()));
+            continue;
+        }
+        match out.iter_mut().find(|(c, _)| c.gvr == kind.gvr) {
+            Some((_, ts)) => ts.push(t),
+            None => out.push((kind, vec![t])),
+        }
+    }
+    (out, skipped)
+}
+
+/// The confirmation lines for `groups`: a headline, then the objects.
+fn describe_groups(groups: &[Group<'_>]) -> Vec<String> {
+    if let [(ctx, ts)] = groups {
+        return describe_targets(&ctx.gvr, ts);
+    }
+    let all: Vec<String> = groups
+        .iter()
+        .flat_map(|(ctx, ts)| {
+            let kind = ctx.gvr.resource.trim_end_matches('s');
+            ts.iter().map(move |t| format!("  {kind} {}", t.label()))
+        })
+        .collect();
+    let mut lines = vec![format!("{} objects", all.len())];
+    let more = all.len().saturating_sub(12);
+    lines.extend(all.into_iter().take(12));
+    if more > 0 {
+        lines.push(format!("  … and {more} more"));
+    }
+    lines
+}
+
+/// What the result list calls a target.
+fn result_label(groups: &[Group<'_>], ctx: &ViewCtx, t: &Target) -> String {
+    if groups.len() == 1 {
+        return t.label();
+    }
+    format!("{} {}", ctx.gvr.resource.trim_end_matches('s'), t.label())
+}
+
+async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: &Selection) {
+    let multi = is_multi(def.id);
     if !DIALOG_FIRST.contains(&def.id) {
         io.idle();
     }
-    match def.id {
-        "delete" => delete(ctx, io, ts).await,
-        "kill" => simple_confirm(ctx, io, def, &ts, "grace period 0").await,
-        "restart" | "trigger" | "cordon" | "uncordon" => {
-            simple_confirm(ctx, io, def, &ts, "").await;
+    if multi {
+        let (groups, skipped) = groups(ctx, def, sel).await;
+        if groups.iter().all(|(_, ts)| ts.is_empty()) {
+            return;
         }
+        return match def.id {
+            "delete" => delete(io, &groups, &skipped).await,
+            "kill" => simple_confirm(io, def, &groups, &skipped, "grace period 0").await,
+            _ => simple_confirm(io, def, &groups, &skipped, "").await,
+        };
+    }
+    let ts = targets(sel, false);
+    let Some(first) = ts.first() else { return };
+    match def.id {
         "scale" => scale(ctx, io, first).await,
         "set_image" => set_image(ctx, io, first).await,
         "rollback" => rollback(ctx, io, first).await,
@@ -1004,8 +1178,9 @@ fn parse_propagation(s: Option<&str>) -> Propagation {
     }
 }
 
-async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
-    let lines = describe_targets(&ctx.gvr, &ts);
+async fn delete(io: &Io, groups: &[Group<'_>], skipped: &[String]) {
+    let lines = describe_groups(groups);
+    let count: usize = groups.iter().map(|(_, ts)| ts.len()).sum();
     let form = InputDialog::new(
         format!("Delete {}", lines[0]),
         vec![
@@ -1022,7 +1197,7 @@ async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
             FieldSpec::new("force", "Force (grace period 0)", FieldKind::Bool),
         ],
     )
-    .with_lines(lines[1..].to_vec())
+    .with_lines(lines[1..].iter().chain(skipped).cloned().collect())
     .destructive("Delete");
     let Some(v) = io.ask(form).await else { return };
     let opts = DeleteOpts {
@@ -1030,10 +1205,13 @@ async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
         grace_period: None,
         force: v.field("force") == Some("true"),
     };
-    if needs_type_name(&ctx.gvr, ts.len()) {
-        let expected = match ts.as_slice() {
+    if groups
+        .iter()
+        .any(|(ctx, _)| needs_type_name(&ctx.gvr, count))
+    {
+        let expected = match groups.iter().flat_map(|(_, ts)| ts).collect::<Vec<_>>()[..] {
             [t] => t.name.clone(),
-            _ => format!("delete {}", ts.len()),
+            _ => format!("delete {count}"),
         };
         let d = TypeNameDialog::new(
             format!("Confirm delete of {}", lines[0]),
@@ -1045,15 +1223,24 @@ async fn delete(ctx: &ViewCtx, io: &Io, ts: Vec<Target>) {
         }
     }
     let mut results = Vec::new();
-    for t in &ts {
-        let r = ops::delete(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, opts).await;
-        results.push((t.label(), r));
+    for (ctx, ts) in groups {
+        for t in ts {
+            let r = ops::delete(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, opts).await;
+            results.push((result_label(groups, ctx, t), r));
+        }
     }
     io.report_many(&results);
 }
 
-async fn simple_confirm(ctx: &ViewCtx, io: &Io, def: &ActionDef, ts: &[Target], note: &str) {
-    let mut lines = describe_targets(&ctx.gvr, ts);
+async fn simple_confirm(
+    io: &Io,
+    def: &ActionDef,
+    groups: &[Group<'_>],
+    skipped: &[String],
+    note: &str,
+) {
+    let mut lines = describe_groups(groups);
+    lines.extend(skipped.iter().cloned());
     if !note.is_empty() {
         lines.push(note.to_owned());
     }
@@ -1062,16 +1249,20 @@ async fn simple_confirm(ctx: &ViewCtx, io: &Io, def: &ActionDef, ts: &[Target], 
         return;
     }
     let mut results = Vec::new();
-    for t in ts {
-        let ns = t.ns.as_deref();
-        let r = match def.id {
-            "kill" => ops::kill(&ctx.client, ns.unwrap_or_default(), &t.name).await,
-            "restart" => ops::restart(&ctx.client, &ctx.gvr, ns, &t.name).await,
-            "trigger" => ops::cronjob_trigger(&ctx.client, ns.unwrap_or_default(), &t.name).await,
-            "cordon" => ops::cordon(&ctx.client, &t.name).await,
-            _ => ops::uncordon(&ctx.client, &t.name).await,
-        };
-        results.push((t.label(), r));
+    for (ctx, ts) in groups {
+        for t in ts {
+            let ns = t.ns.as_deref();
+            let r = match def.id {
+                "kill" => ops::kill(&ctx.client, ns.unwrap_or_default(), &t.name).await,
+                "restart" => ops::restart(&ctx.client, &ctx.gvr, ns, &t.name).await,
+                "trigger" => {
+                    ops::cronjob_trigger(&ctx.client, ns.unwrap_or_default(), &t.name).await
+                }
+                "cordon" => ops::cordon(&ctx.client, &t.name).await,
+                _ => ops::uncordon(&ctx.client, &t.name).await,
+            };
+            results.push((result_label(groups, ctx, t), r));
+        }
     }
     io.report_many(&results);
 }

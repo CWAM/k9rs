@@ -440,6 +440,14 @@ impl AppController {
             self.act(Action::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
+        if let Some(ctx) = self.view_ctx() {
+            let keys = self.svc.override_keys(&ctx);
+            if !keys.is_empty() {
+                let view = ctx.view_gvr.clone();
+                self.ui(UiCmd::Overrides { view, keys });
+            }
+            self.svc.refresh_hints(ctx);
+        }
         self.record(Target::Mixed { title, kinds }, scope);
     }
 
