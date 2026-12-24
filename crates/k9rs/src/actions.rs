@@ -790,6 +790,8 @@ impl ActionService {
                 }
                 add_hints(&mut hints, crate::shell::extra_hints(kind, &rt.keys));
             }
+            // Stable: refused ones go last, the first a narrow footer drops.
+            hints.sort_by_key(|h| h.denied);
             if hints.is_empty() {
                 return;
             }
@@ -840,22 +842,35 @@ fn plugin_hints(ctx: &ViewCtx, rt: &Runtime) -> Vec<KeyHint> {
         .collect()
 }
 
-/// Footer hints of the enabled implemented actions.
+/// Footer hints of the implemented actions; those RBAC refuses are greyed out,
+/// and come last so that they are the first a narrow footer drops.
 fn action_hints(rt: &Runtime, acts: &[(ActionDef, ActionState)]) -> Vec<KeyHint> {
-    acts.iter()
-        .filter(|(a, s)| IMPLEMENTED.contains(&a.id) && *s == ActionState::Enabled)
-        .filter_map(|(a, _)| {
+    let mut hints: Vec<KeyHint> = acts
+        .iter()
+        .filter(|(a, _)| IMPLEMENTED.contains(&a.id))
+        .filter_map(|(a, s)| {
             let key = rt.keys.first(crate::keys::Scope::Table, a.id)?;
-            Some(KeyHint::new(key, a.label.to_lowercase()))
+            let hint = KeyHint::new(key, a.label.to_lowercase());
+            match s {
+                ActionState::Enabled => Some(hint),
+                ActionState::Disabled(_) => Some(hint.denied()),
+            }
         })
-        .collect()
+        .collect();
+    hints.sort_by_key(|h| h.denied);
+    hints
 }
 
-/// Add the hints of `more` that `hints` lacks.
+/// Add the hints of `more` that `hints` lacks. One that any kind of a mixed
+/// view allows is not greyed out.
 fn add_hints(hints: &mut Vec<KeyHint>, more: impl IntoIterator<Item = KeyHint>) {
     for hint in more {
-        if !hints.contains(&hint) {
-            hints.push(hint);
+        match hints
+            .iter_mut()
+            .find(|h| h.key == hint.key && h.desc == hint.desc)
+        {
+            Some(known) => known.denied &= hint.denied,
+            None => hints.push(hint),
         }
     }
 }

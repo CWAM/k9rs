@@ -308,7 +308,10 @@ impl Component for Shell {
         if let Some(relabel) = &self.relabel {
             own.retain_mut(|h| match relabel(&h.key) {
                 Some(key) => {
-                    *h = KeyHint::new(key, std::mem::take(&mut h.desc));
+                    *h = KeyHint {
+                        denied: h.denied,
+                        ..KeyHint::new(key, std::mem::take(&mut h.desc))
+                    };
                     true
                 }
                 None => false,

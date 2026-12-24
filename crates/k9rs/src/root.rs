@@ -912,7 +912,10 @@ impl Root {
         if kind == Kind::Table {
             hints.extend(palette_keys(self.top_gvr()).into_iter().filter_map(|h| {
                 let key = self.keys.relabel(Scope::Table, &h.key)?;
-                Some(KeyHint::new(key, h.desc))
+                Some(KeyHint {
+                    denied: h.denied,
+                    ..KeyHint::new(key, h.desc)
+                })
             }));
         }
         let _ = self.ctl.send(CtlMsg::Palette { hints });

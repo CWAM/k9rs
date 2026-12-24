@@ -68,3 +68,25 @@ fn helm_pulses_and_xray_say_what_they_may_not_list() {
     s.term.expect("RBAC: you may not list");
     s.term.expect("crashloop");
 }
+
+#[test]
+fn a_refused_action_is_greyed_out_and_says_so_in_the_palette() {
+    let Some(mut s) = start(&["delete:pods"]) else {
+        return;
+    };
+    // Still in the footer (on a terminal wide enough), after what is allowed.
+    s.term.resize(40, 250);
+    let screen = s.term.expect("> delete");
+    let footer = screen.lines().rev().find(|l| l.contains("<e> edit"));
+    let footer = footer.expect("footer");
+    let at = |what: &str| footer.find(what).unwrap_or(usize::MAX);
+    assert!(at("<e> edit") < at("delete"), "{footer}");
+    s.term.send("\x10"); // ctrl-p
+    s.term.expect("Command palette");
+    s.term.send("delete");
+    s.term.expect("(not allowed)");
+    s.term.send("\x1b");
+    s.term.expect_gone("Command palette");
+    s.term.send("\x04");
+    s.term.expect("Delete is not allowed");
+}

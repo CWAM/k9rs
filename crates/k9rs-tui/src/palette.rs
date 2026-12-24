@@ -4,6 +4,7 @@ use k9rs_core::{Key, KeyCode};
 use k9rs_filter::FilterSpec;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
@@ -29,6 +30,8 @@ pub struct PaletteItem {
     pub key: String,
     /// How recently it was used: `0` is the latest, `None` not at all.
     pub recency: Option<usize>,
+    /// Refused to this user: drawn greyed out.
+    pub denied: bool,
 }
 
 /// Indices of the items matching `query`, best first. An empty query lists
@@ -170,6 +173,8 @@ impl Dialog for PaletteDialog {
             let text = format!("{left:<room$} {}", it.key);
             let style = if on {
                 t.dialog_button_focus
+            } else if it.denied {
+                t.dialog_label.add_modifier(Modifier::DIM)
             } else {
                 t.dialog_label
             };

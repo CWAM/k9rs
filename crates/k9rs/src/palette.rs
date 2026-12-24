@@ -46,6 +46,7 @@ impl Palette {
             detail: detail.into(),
             key: key.into(),
             recency,
+            denied: false,
         });
         self.runs.push(run);
     }
@@ -58,7 +59,11 @@ impl Palette {
             };
             if !self.runs.contains(&Run::Key(key)) {
                 let (desc, shown) = (h.desc.clone(), h.key.clone());
-                self.add(recent, "action", desc, "", shown, Run::Key(key));
+                let why = if h.denied { "not allowed" } else { "" };
+                self.add(recent, "action", desc, why, shown, Run::Key(key));
+                if let Some(item) = self.items.last_mut() {
+                    item.denied = h.denied;
+                }
             }
         }
     }

@@ -4,7 +4,7 @@ use jiff::tz::TimeZone;
 use k9rs_core::{ConnState, Timestamp};
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthStr;
@@ -246,8 +246,21 @@ pub fn draw_footer(frame: &mut Frame, area: Rect, hints: &[KeyHint], theme: &The
             break;
         }
         used += w;
-        spans.push(Span::styled(h.key.clone(), theme.key));
-        spans.push(Span::styled(format!(" {}  ", h.desc), theme.key_desc));
+        let grey = |style: Style| {
+            if !h.denied {
+                return style;
+            }
+            // Colourless themes stay colourless.
+            let style = match style.fg {
+                Some(_) => style.fg(Color::DarkGray),
+                None => style,
+            };
+            style
+                .remove_modifier(Modifier::BOLD)
+                .add_modifier(Modifier::DIM)
+        };
+        spans.push(Span::styled(h.key.clone(), grey(theme.key)));
+        spans.push(Span::styled(format!(" {}  ", h.desc), grey(theme.key_desc)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
