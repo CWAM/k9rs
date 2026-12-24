@@ -987,6 +987,33 @@ impl Component for TableView {
         (!choices.is_empty()).then_some(choices)
     }
 
+    fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
+        if *view != self.gvr {
+            return;
+        }
+        let dir = if descending {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        };
+        // Also for columns still on their way.
+        self.initial_sort = Some((column.to_owned(), dir));
+        self.sort = None;
+        if let Some(column) = self.columns.iter().position(|c| c.name == column) {
+            self.sort = Some(SortIndicator { column, dir });
+            self.publish_sort();
+            self.rebuild(true);
+        }
+    }
+
+    fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
+        self.keymap = Arc::clone(table);
+    }
+
+    fn set_mouse(&mut self, on: bool) {
+        self.mouse_enabled = on;
+    }
+
     fn set_column_layout(&mut self, layout: Option<ColumnLayout>) {
         self.layout = layout;
         self.apply_layout();

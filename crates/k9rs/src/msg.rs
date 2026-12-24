@@ -128,6 +128,19 @@ pub enum CtlMsg {
 pub enum UiCmd {
     /// How the TUI looks (changes with the context and the config file).
     Prefs(crate::prefs::Prefs),
+    /// The configured sort of an open table changed.
+    Resort {
+        /// The table.
+        view: Gvr,
+        /// The column.
+        column: String,
+        /// Descending.
+        newest_first: bool,
+    },
+    /// `keymap.yaml` or the preset was read again.
+    Keys(std::sync::Arc<crate::keys::Keys>),
+    /// `enableMouse` as the configuration now says.
+    Mouse(bool),
     /// The hot keys in effect (they depend on the context).
     Hotkeys(std::sync::Arc<crate::hotkeys::Hotkeys>),
     /// Push a table view for this (view-unique) GVR.

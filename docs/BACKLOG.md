@@ -8,7 +8,7 @@ may have been fixed in passing; check before working on it.
 
 - **Exec:**
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
-- **`ui.reactive`:** open tables keep their columns and sort until reopened; a new `noExitOnCtrlC`, mouse or frame-rate setting needs a restart.
+- **`ui.reactive`:** a changed kubeconfig list (`k9rs.kubeconfigs`) or metrics interval needs a restart; mixed-kind views and open detail and log views keep what they were opened with.
 - **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
 
 ## Performance (see `docs/performance.md`)
@@ -28,13 +28,12 @@ may have been fixed in passing; check before working on it.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
-- **Logs:** pod-table CPU sparklines (`k9rs.sparklines`).
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Roadmap gaps not listed elsewhere:**
   - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not);
-  - no column picker; RBAC-denied actions are refused when pressed, not greyed out;
-  - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
+  - RBAC-denied actions are refused when pressed, not greyed out;
+  - no tabs or split panes;
   - diff: `:diff` across namespaces or contexts is not live; no `kubectl explain` browser;
   - jump templates support only field and `index`;
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;

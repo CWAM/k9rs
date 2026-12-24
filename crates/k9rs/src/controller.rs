@@ -13,7 +13,7 @@ use k9rs_core::{
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget, PermissionWatcher, fetch,
+    MetricsClient, MetricsConfig, PermissionWatcher, fetch,
 };
 use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
@@ -34,7 +34,7 @@ use crate::history::{History, Location, ObjectView, Target};
 use crate::hotkeys::Hotkeys;
 use crate::keys::Press;
 use crate::kubeconfig_watch::KubeconfigWatcher;
-use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
+use crate::live::{Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi::Namespaces;
@@ -52,6 +52,7 @@ mod extras;
 mod gaps;
 mod panels;
 mod pins;
+mod reapply;
 mod recall;
 use extras::Extra;
 mod settings;
@@ -102,6 +103,10 @@ pub struct ControllerConfig {
     pub json_pretty: bool,
     /// `k9rs.sparklines`: pod tables draw a CPU sparkline.
     pub sparklines: bool,
+    /// Frame rate, mouse and Ctrl-C of the configuration.
+    pub options: k9rs_tui::LiveOptions,
+    /// Hands changed `options` to the running application.
+    pub tuner: Option<k9rs_tui::Tuner>,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
     /// Shell and port-forward settings.
@@ -158,6 +163,8 @@ impl ControllerConfig {
             logger: Logger::default(),
             json_pretty: true,
             sparklines: false,
+            options: k9rs_tui::LiveOptions::default(),
+            tuner: None,
             theme: Theme::default(),
             exec: Arc::default(),
             config_dir: None,
@@ -243,6 +250,8 @@ struct ViewState {
     /// Keeps the view's table up to date; aborted with the view.
     #[allow(dead_code)]
     task: Option<TaskGuard>,
+    /// How to start `task` again (plain tables).
+    opened: Option<reapply::Opened>,
     /// The history entry this view is, if it can be returned to.
     loc: Option<Location>,
     /// Mixed views: the kinds and their objects.
@@ -1068,7 +1077,9 @@ impl AppController {
             rows: filter.clone(),
             containers_of: containers_of.clone(),
         };
-        let Some(live) = &self.live else { return };
+        if self.live.is_none() {
+            return;
+        }
         let (desc, data_gvr) = if containers_of.is_some() {
             (self.descriptor(&Registry::containers_gvr()), Gvr::pods())
         } else {
@@ -1079,27 +1090,7 @@ impl AppController {
         let vg = view_gvr(id, &gvr);
         let namespaced = self.namespaced(&data_gvr);
         let store = Arc::new(Mutex::new(Store::new()));
-        let mgr = live.session.reflectors();
-        // What the rows need decides what is downloaded (#4248): secrets are
-        // watched by their metadata only, and fetched whole when opened.
-        let source = desc
-            .as_ref()
-            .map_or(DataSource::ServerTable, |d| d.source());
-        let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
-        let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
-        let metrics = listed
-            .scopes()
-            .iter()
-            // Nodes are cluster-wide; pods are asked for namespace by namespace,
-            // which is all a namespaced user may do.
-            .map(|s| match (data_gvr.resource.as_str(), s) {
-                ("nodes", _) => MetricsTarget::Nodes,
-                (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
-                _ => MetricsTarget::Pods(None),
-            })
-            .filter(|_| uses_metrics)
-            .map(|target| live.metrics.subscribe(target))
-            .collect();
+        let partial = desc.as_ref().is_none_or(|d| d.source() != DataSource::Full);
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {
@@ -1128,43 +1119,25 @@ impl AppController {
         } else {
             title
         };
-        let partial = source != DataSource::Full;
-        // The nodes view fills its PODS column from a full pods watch (spec.nodeName
-        // is not in metadata); the subscription is dropped with the view.
-        let count_pods = !self.cfg.settings.disable_pod_counting;
-        let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
-            .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
         // The configured sort, until the view reports the user's.
         let configured = containers_of
             .is_none()
-            .then(|| self.cfg.sorts.get(&data_gvr))
-            .flatten()
-            .map(|s| {
-                let newest_first = s.descending(&self.cfg.registry, &data_gvr);
-                (s.column.clone(), newest_first)
-            });
-        let sort = k9rs_tui::SortProbe::new(std::sync::Mutex::new(configured.clone()));
-        let args = LiveArgs {
-            view_gvr: vg.clone(),
-            data_gvr: data_gvr.clone(),
-            scope: scope.clone(),
-            list: listed.scopes(),
-            namespaced,
-            desc,
+            .then(|| self.configured_sort(&data_gvr))
+            .flatten();
+        let sort = Self::new_sort_probe(configured.clone());
+        let opened = reapply::Opened {
+            listed: listed.clone(),
             filter,
-            containers_of: containers_of.clone(),
-            sub,
-            metrics,
-            pods,
-            forwards: Some(self.marks.subscribe()),
-            store: store.clone(),
-            tx: self.actions.clone(),
-            client: live.session.client().clone(),
             sort: sort.clone(),
-            sparklines: self.cfg.sparklines,
         };
-        let task = tokio::spawn(live::run(args));
+        let task = self.spawn_table(
+            vg.clone(),
+            data_gvr.clone(),
+            &opened,
+            containers_of.clone(),
+            Arc::clone(&store),
+        );
         self.views.push(ViewState {
             kind: ViewKind::Table,
             view_gvr: vg.clone(),
@@ -1181,7 +1154,8 @@ impl AppController {
             decoded: false,
             log: None,
             extra: Extra::None,
-            task: Some(TaskGuard(task)),
+            task,
+            opened: Some(opened),
             loc: None,
             mixed: Vec::new(),
         });
@@ -1310,6 +1284,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
         });
@@ -1847,6 +1822,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
         });
@@ -1870,6 +1846,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
         });
@@ -2008,6 +1985,7 @@ impl AppController {
             log: Some(session),
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
         });

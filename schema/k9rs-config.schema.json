@@ -145,6 +145,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "node_shell": {
+          "$ref": "#/$defs/NodeShellSection",
+          "default": {
+            "deadline_secs": 14400
+          },
+          "description": "Node shell and node debug pods."
+        },
         "restore_port_forwards": {
           "default": false,
           "description": "Start the port-forwards saved in `state.yaml` when connecting.",
@@ -393,6 +400,19 @@
       },
       "type": "object"
     },
+    "NodeShellSection": {
+      "description": "`k9rs.node_shell:` section.",
+      "properties": {
+        "deadline_secs": {
+          "default": 14400,
+          "description": "How long a node shell or node debug pod may live, in seconds; the\ncluster ends it after this even if k9rs is gone. `0` is the default\n(four hours).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ScanExclusions": {
       "description": "Image-scan exclusions.",
       "properties": {
@@ -628,6 +648,9 @@
           "json_pretty": true
         },
         "metrics_interval_secs": 10,
+        "node_shell": {
+          "deadline_secs": 14400
+        },
         "restore_port_forwards": false,
         "skins": [],
         "sparklines": false,

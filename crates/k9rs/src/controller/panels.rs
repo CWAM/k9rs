@@ -82,6 +82,7 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
         log: None,
         extra: Extra::None,
         task,
+        opened: None,
         loc: None,
         mixed: Vec::new(),
     }

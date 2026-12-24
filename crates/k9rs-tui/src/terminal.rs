@@ -51,6 +51,17 @@ pub fn enter(mouse: bool) -> io::Result<()> {
     Ok(())
 }
 
+/// Start or stop capturing the mouse in an entered terminal.
+pub fn set_mouse(on: bool) -> io::Result<()> {
+    let mut out = io::stdout();
+    if on {
+        out.execute(EnableMouseCapture)?;
+    } else {
+        out.execute(DisableMouseCapture)?;
+    }
+    Ok(())
+}
+
 /// Leave the alternate screen and raw mode. Safe to call more than once.
 pub fn restore() -> io::Result<()> {
     let mut out = io::stdout();

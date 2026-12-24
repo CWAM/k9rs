@@ -58,6 +58,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         log: None,
         extra: Extra::None,
         task: None,
+        opened: None,
         loc: None,
         mixed: Vec::new(),
     }

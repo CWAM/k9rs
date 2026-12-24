@@ -88,6 +88,8 @@ pub struct ExecSettings {
     pub forwards_path: Option<PathBuf>,
     /// `k9rs.debug.image`; empty for the default.
     pub debug_image: String,
+    /// `k9rs.node_shell.deadline_secs`; `None` for the default.
+    pub node_shell_deadline: Option<std::time::Duration>,
     /// The `kubectl` fallback was announced already.
     pub announced: Arc<AtomicBool>,
 }
@@ -102,6 +104,7 @@ impl Default for ExecSettings {
             restore_port_forwards: false,
             forwards_path: None,
             debug_image: String::new(),
+            node_shell_deadline: None,
             announced: Arc::default(),
         }
     }
@@ -587,6 +590,9 @@ fn node_pod_config(ctx: &ViewCtx, kind: NodePod) -> ShellPodConfig {
     let mut cfg = shell_pod_config(ctx.exec.settings.shell_pod.as_ref());
     let host = host_name();
     cfg.owner = Some(format!("{host}/{}", std::process::id()));
+    if let Some(deadline) = ctx.exec.settings.node_shell_deadline {
+        cfg.deadline = deadline;
+    }
     // Two machines can have the same process id.
     let mut hash = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(&host, &mut hash);

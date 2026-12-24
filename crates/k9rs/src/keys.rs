@@ -8,7 +8,9 @@
 //! `k9rs-tui` only get the remaps too, so that sequences such as `g g` work.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
+use k9rs_config::UserFiles;
 use k9rs_config::k9s::{KeyList, KeymapFile};
 use k9rs_core::{Key, KeyCode};
 use k9rs_resources::Registry;
@@ -17,6 +19,7 @@ use k9rs_tui::keymap::{Context, Preset, ids, normalize};
 use k9rs_tui::{KeySpec, Keymap};
 
 use crate::actions::table_keymap_for;
+use crate::config_errors::Problem;
 
 /// Where a binding applies; the sections of `keymap.yaml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -203,6 +206,35 @@ const TEXT_TRIE: &[&str] = &[
     ids::SEARCH_NEXT,
     ids::SEARCH_PREV,
 ];
+
+/// The bindings of preset `name` (`k9rs.keymap`, `--keymap`) with the
+/// `keymap.yaml` of `dir` applied, and what is wrong with either.
+#[must_use]
+pub fn load_configured(name: &str, dir: Option<&std::path::Path>) -> (Arc<Keys>, Vec<Problem>) {
+    let mut problems = Vec::new();
+    let preset = match name {
+        "vim" => Preset::Vim,
+        "emacs" => Preset::Emacs,
+        "" | "default" | "k9s" => Preset::K9s,
+        other => {
+            problems.push(Problem::new(
+                "config.yaml",
+                format!("unknown k9rs.keymap {other:?} (k9s, vim or emacs); using the k9s keys"),
+            ));
+            Preset::K9s
+        }
+    };
+    // `user_config::load` reports what is wrong with the file itself.
+    let file = dir
+        .map(|d| UserFiles::load(d).value.keymap)
+        .unwrap_or_default();
+    let (keys, unusable) = Keys::load(preset, &file);
+    for p in unusable {
+        tracing::warn!("keymap: {p}");
+        problems.push(Problem::new("keymap.yaml", p));
+    }
+    (Arc::new(keys), problems)
+}
 
 /// The bindings `--keymap emacs` moves before `keymap.yaml` is applied:
 /// `ctrl-n`/`ctrl-p` move the cursor, `ctrl-s` searches, `alt-x` (M-x) is the

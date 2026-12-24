@@ -74,6 +74,8 @@ pub struct K9rsSection {
     pub logs: LogsSection,
     /// Debug-container settings.
     pub debug: DebugSection,
+    /// Node shell and node debug pods.
+    pub node_shell: NodeShellSection,
     /// Skins chosen by context or cluster name; the first match wins. A
     /// context's own `skin` and `--skin` come first, `ui.skin` last.
     pub skins: Vec<SkinRule>,
@@ -104,6 +106,24 @@ pub struct DebugSection {
     pub image: String,
 }
 
+/// `k9rs.node_shell:` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeShellSection {
+    /// How long a node shell or node debug pod may live, in seconds; the
+    /// cluster ends it after this even if k9rs is gone. `0` is the default
+    /// (four hours).
+    pub deadline_secs: u32,
+}
+
+impl Default for NodeShellSection {
+    fn default() -> Self {
+        Self {
+            deadline_secs: 4 * 60 * 60,
+        }
+    }
+}
+
 /// `k9rs.logs:` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
@@ -131,6 +151,7 @@ impl Default for K9rsSection {
             restore_port_forwards: false,
             logs: LogsSection::default(),
             debug: DebugSection::default(),
+            node_shell: NodeShellSection::default(),
             skins: Vec::new(),
             sparklines: false,
             allow_read_only_override: false,

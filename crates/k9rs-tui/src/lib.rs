@@ -41,7 +41,7 @@ pub mod tree_view;
 pub mod view_stack;
 pub mod widgets;
 
-pub use app::App;
+pub use app::{App, LiveOptions, Tuner};
 pub use color::ColorMode;
 pub use component::{Component, KeyHint, Selection};
 pub use detail::{DetailFeed, DetailUpdate, DetailView, Highlighter};

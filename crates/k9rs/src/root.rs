@@ -275,6 +275,16 @@ impl Root {
         self
     }
 
+    /// Take over bindings read again while running. Views already open keep
+    /// their scrolling keys; tables get the new ones.
+    fn set_keys(&mut self, keys: Arc<Keys>) {
+        self.table_map = Arc::new(keys.table_keymap());
+        self.detail_map = Arc::new(keys.detail_keymap());
+        self.logs_map = Arc::new(keys.logs_keymap());
+        self.shell.set_keymap(&self.table_map);
+        self.keys = keys;
+    }
+
     /// Where saved tables go (`screenDumpDir`, else the state directory).
     #[must_use]
     pub fn with_screen_dumps(mut self, env: Env) -> Self {
@@ -525,6 +535,16 @@ impl Root {
                     self.sync_hints();
                 }
                 UiCmd::Prefs(prefs) => self.set_prefs(prefs),
+                UiCmd::Resort {
+                    view,
+                    column,
+                    newest_first,
+                } => self.shell.resort(&view, &column, newest_first),
+                UiCmd::Keys(keys) => self.set_keys(keys),
+                UiCmd::Mouse(on) => {
+                    self.mouse = on;
+                    self.shell.set_mouse(on);
+                }
                 UiCmd::SortProbe(probe) => self.sort_probe = Some(probe),
                 UiCmd::PrepareSort {
                     column,

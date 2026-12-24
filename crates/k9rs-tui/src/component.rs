@@ -90,6 +90,15 @@ pub trait Component {
     /// Show these columns in this order (`None`: the default ones).
     fn set_column_layout(&mut self, _layout: Option<ColumnLayout>) {}
 
+    /// Sort the table listening on `view` by the column called `column`.
+    fn resort(&mut self, _view: &k9rs_core::Gvr, _column: &str, _descending: bool) {}
+
+    /// Use new table bindings in a view already open.
+    fn set_keymap(&mut self, _table: &std::sync::Arc<crate::Keymap>) {}
+
+    /// Turn mouse handling on or off in a view already open.
+    fn set_mouse(&mut self, _on: bool) {}
+
     /// Footer key hints for this component.
     fn hints(&self) -> Vec<KeyHint> {
         Vec::new()

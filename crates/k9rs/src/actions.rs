@@ -666,6 +666,11 @@ impl ActionService {
         self.rt = rt;
     }
 
+    /// Replace the key bindings (`keymap.yaml` was read again).
+    pub fn set_keys(&mut self, keys: Arc<Keys>) {
+        self.rt.keys = keys;
+    }
+
     /// Replace the loaded plugins (another context, or changed files).
     pub fn set_plugins(&mut self, plugins: Arc<PluginSet>) {
         self.rt.plugins = plugins;

@@ -342,6 +342,18 @@ impl Component for Shell {
         self.stack.set_column_layout(layout);
     }
 
+    fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
+        self.stack.resort(view, column, descending);
+    }
+
+    fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
+        self.stack.set_keymap(table);
+    }
+
+    fn set_mouse(&mut self, on: bool) {
+        self.stack.set_mouse(on);
+    }
+
     fn title(&self) -> String {
         self.stack.title()
     }

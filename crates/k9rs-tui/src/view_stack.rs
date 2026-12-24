@@ -122,6 +122,19 @@ impl Component for ViewStack {
         }
     }
 
+    fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
+        let each = self.views.iter_mut();
+        each.for_each(|v| v.resort(view, column, descending));
+    }
+
+    fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
+        self.views.iter_mut().for_each(|v| v.set_keymap(table));
+    }
+
+    fn set_mouse(&mut self, on: bool) {
+        self.views.iter_mut().for_each(|v| v.set_mouse(on));
+    }
+
     fn owns_escape(&self) -> bool {
         self.views.last().is_some_and(|v| v.owns_escape())
     }
