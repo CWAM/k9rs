@@ -1,6 +1,7 @@
 //! The [`Component`] trait.
 
 use crate::theme::Theme;
+use k9rs_config::state::ColumnLayout;
 use k9rs_core::{Action, ObjectKey};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -79,6 +80,15 @@ pub trait Component {
     fn frame_title(&self, _theme: &Theme) -> Option<Line<'static>> {
         None
     }
+
+    /// The columns of a table as `(name, shown)`, in display order; `None`
+    /// for views without columns to choose.
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        None
+    }
+
+    /// Show these columns in this order (`None`: the default ones).
+    fn set_column_layout(&mut self, _layout: Option<ColumnLayout>) {}
 
     /// Footer key hints for this component.
     fn hints(&self) -> Vec<KeyHint> {

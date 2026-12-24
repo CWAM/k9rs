@@ -35,6 +35,7 @@ and the footer and `?` show the keys in effect.
 | `w` / `ctrl-w` | wide columns |
 | `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
 | `shift-o` | sort by the selected column (k9s); again flips the direction |
+| `ctrl-o` | choose the columns: `space` shows or hides, `shift-j`/`shift-k` move, `r` goes back to the default, `enter` applies; remembered per kind |
 | `shift-left`, `shift-right` | move the selected column, wrapping (k9s); wide columns only when shown |
 | `enter`, double click | drill down (mouse: `ui.enableMouse`) |
 | `ctrl-s` | save the table (the rows shown, all columns) as CSV to `<screen dump dir>/<cluster>/<context>/` (`screenDumpDir`, else `<state dir>/screen-dumps`) |
@@ -234,7 +235,7 @@ prompts and dialogs are not remappable.
 |---|---|
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
-| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
+| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |

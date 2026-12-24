@@ -46,8 +46,8 @@ pub use color::ColorMode;
 pub use component::{Component, KeyHint, Selection};
 pub use detail::{DetailFeed, DetailUpdate, DetailView, Highlighter};
 pub use dialog::{
-    ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog,
-    PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
+    ColumnsDialog, ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec,
+    InputDialog, PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
 };
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};

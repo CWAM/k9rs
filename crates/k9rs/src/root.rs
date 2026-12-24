@@ -30,8 +30,8 @@ use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::normalize;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
-    Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, PromptMode, Selection, Shell,
-    TableView, Theme,
+    ColumnsDialog, Component, DetailView, Dialog, DialogEvent, DialogValue, KeyHint, Keymap,
+    PromptMode, Selection, Shell, TableView, Theme,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -72,6 +72,9 @@ impl Kind {
     }
 }
 
+/// Dialog token of the column picker, which the controller never sees.
+const COLUMNS_TOKEN: u64 = u64::MAX;
+
 /// Per-view bookkeeping parallel to the shell's view stack.
 struct ViewMeta {
     kind: Kind,
@@ -109,6 +112,7 @@ impl ViewMeta {
 #[derive(Default)]
 struct Prepared {
     hide_completed: bool,
+    columns: Option<k9rs_config::state::ColumnLayout>,
     filter: String,
     is_default: bool,
     selected: Option<(Option<String>, String)>,
@@ -414,6 +418,7 @@ impl Root {
                                 let _ = ctl.send(CtlMsg::HideCompleted { resource, hide });
                             }
                         })
+                        .with_column_layout(prepared.columns)
                         .with_filter(&prepared.filter, prepared.is_default);
                     if let Some(wake) = &self.wake {
                         v = v.with_wake(wake.clone());
@@ -497,9 +502,11 @@ impl Root {
                     selected,
                     saved,
                     hide_completed,
+                    columns,
                 } => {
                     self.prepared = Prepared {
                         hide_completed,
+                        columns,
                         filter,
                         is_default,
                         selected,
@@ -737,6 +744,25 @@ impl Root {
         }
     }
 
+    /// `ctrl-o`: choose the columns of the top table.
+    fn pick_columns(&mut self) -> Vec<Action> {
+        let Some(columns) = self.shell.column_choices() else {
+            return vec![Action::Status("no columns to choose here".into())];
+        };
+        let mut dialog = ColumnsDialog::new(columns);
+        dialog.set_theme(&self.theme);
+        self.modals.push_back((COLUMNS_TOKEN, Box::new(dialog)));
+        vec![Action::Render]
+    }
+
+    fn choose_columns(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
+        self.shell.set_column_layout(layout.clone());
+        if let Some(gvr) = self.top_gvr() {
+            let resource = gvr.resource.clone();
+            let _ = self.ctl.send(CtlMsg::SaveColumns { resource, layout });
+        }
+    }
+
     fn dialog_key(&mut self, k: Key) -> Vec<Action> {
         let Some((token, dialog)) = self.modals.front_mut() else {
             return Vec::new();
@@ -748,6 +774,13 @@ impl Root {
             DialogEvent::Submit(v) => Some(v),
         };
         self.modals.pop_front();
+        // The column picker is the UI's own; only the choice is saved.
+        if token == COLUMNS_TOKEN {
+            if let Some(DialogValue::Columns(layout)) = value {
+                self.choose_columns(layout);
+            }
+            return vec![Action::Render];
+        }
         let _ = self.ctl.send(CtlMsg::Dialog { token, value });
         vec![Action::Render]
     }
@@ -830,6 +863,9 @@ impl Root {
         if is("ctrl-g", "crumbs.toggle") {
             self.shell.toggle_crumbs();
             return vec![Action::Render];
+        }
+        if top == Kind::Table && is("ctrl-o", "table.columns") {
+            return self.pick_columns();
         }
         if top == Kind::Table && is("ctrl-s", "table.save") {
             return self.save_table();

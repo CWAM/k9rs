@@ -512,6 +512,7 @@ impl AppController {
             CtlMsg::Palette { hints } => self.open_palette(&hints).await,
             CtlMsg::SaveFilter(text) => self.save_filter(&text),
             CtlMsg::HideCompleted { resource, hide } => self.save_hide_completed(resource, hide),
+            CtlMsg::SaveColumns { resource, layout } => self.save_columns(resource, layout),
             CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),

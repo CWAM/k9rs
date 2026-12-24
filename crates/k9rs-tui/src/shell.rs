@@ -334,6 +334,14 @@ impl Component for Shell {
         self.stack.handle_mouse(event)
     }
 
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        self.stack.column_choices()
+    }
+
+    fn set_column_layout(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
+        self.stack.set_column_layout(layout);
+    }
+
     fn title(&self) -> String {
         self.stack.title()
     }

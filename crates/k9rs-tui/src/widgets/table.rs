@@ -236,11 +236,18 @@ impl TableState {
         wide: bool,
         avail: u16,
     ) -> Vec<(usize, u16)> {
-        let mut cols: Vec<(usize, u16)> = columns
+        let shown: Vec<usize> = (0..columns.len())
+            .filter(|&i| wide || !columns[i].wide)
+            .collect();
+        self.widths_of(&shown, avail)
+    }
+
+    /// [`column_widths`](Self::column_widths) of the columns `shown`, in that
+    /// order.
+    pub fn widths_of(&self, shown: &[usize], avail: u16) -> Vec<(usize, u16)> {
+        let mut cols: Vec<(usize, u16)> = shown
             .iter()
-            .enumerate()
-            .filter(|(_, c)| wide || !c.wide)
-            .map(|(i, _)| (i, self.natural.get(i).copied().unwrap_or(8)))
+            .map(|&i| (i, self.natural.get(i).copied().unwrap_or(8)))
             .collect();
         let total = |cols: &[(usize, u16)]| -> u32 {
             cols.iter().map(|(_, w)| u32::from(*w)).sum::<u32>()
@@ -287,6 +294,7 @@ pub struct ResourceTable<'a> {
     theme: &'a Theme,
     now: Timestamp,
     wide: bool,
+    order: Option<&'a [usize]>,
     sort: Option<SortIndicator>,
     dim: bool,
     levels: UsageLevels,
@@ -306,6 +314,7 @@ impl<'a> ResourceTable<'a> {
             theme,
             now,
             wide: false,
+            order: None,
             sort: None,
             dim: false,
             levels: UsageLevels::default(),
@@ -315,6 +324,13 @@ impl<'a> ResourceTable<'a> {
     /// Show `wide` columns too.
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// Show exactly these columns, in this order, whatever
+    /// [`wide`](Self::wide) says.
+    pub fn order(mut self, order: Option<&'a [usize]>) -> Self {
+        self.order = order;
         self
     }
 
@@ -463,7 +479,10 @@ impl StatefulWidget for ResourceTable<'_> {
         if state.natural.len() != self.columns.len() {
             state.relayout(self.columns, self.source, self.now);
         }
-        let widths = state.column_widths(self.columns, self.wide, area.width);
+        let widths = match self.order {
+            Some(order) => state.widths_of(order, area.width),
+            None => state.column_widths(self.columns, self.wide, area.width),
+        };
         let body_h = usize::from(area.height.saturating_sub(1));
         let len = self.source.len();
         state.fit_viewport(body_h, len);

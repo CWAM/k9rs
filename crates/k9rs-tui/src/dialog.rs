@@ -11,6 +11,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use k9rs_config::state::ColumnLayout;
 use k9rs_core::{Key, KeyCode};
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect};
@@ -42,6 +43,8 @@ pub enum DialogValue {
     Fields(Vec<(String, String)>),
     /// Index of the picked item.
     Picked(usize),
+    /// The columns chosen; `None` asks for the default ones.
+    Columns(Option<ColumnLayout>),
 }
 
 impl DialogValue {
@@ -905,6 +908,111 @@ impl Dialog for PickerDialog {
     }
 }
 
+// ------------------------------------------------------------------- columns
+
+/// Choose which columns a table shows and in what order: `space` shows or
+/// hides, `shift-j`/`shift-k` move, `r` goes back to the default.
+#[derive(Debug, Clone)]
+pub struct ColumnsDialog {
+    columns: Vec<(String, bool)>,
+    selected: usize,
+    theme: Theme,
+}
+
+impl ColumnsDialog {
+    /// A dialog over `(name, shown)` pairs in display order.
+    pub fn new(columns: Vec<(String, bool)>) -> Self {
+        Self {
+            columns,
+            selected: 0,
+            theme: Theme::default(),
+        }
+    }
+
+    fn layout(&self) -> ColumnLayout {
+        let names = |on: bool| {
+            let matching = self.columns.iter().filter(|(_, shown)| *shown == on);
+            matching.map(|(name, _)| name.clone()).collect()
+        };
+        ColumnLayout {
+            shown: names(true),
+            hidden: names(false),
+        }
+    }
+
+    /// Move the highlighted column one place up or down.
+    fn shift(&mut self, down: bool) {
+        let to = if down {
+            (self.selected + 1).min(self.columns.len().saturating_sub(1))
+        } else {
+            self.selected.saturating_sub(1)
+        };
+        if to != self.selected {
+            self.columns.swap(self.selected, to);
+            self.selected = to;
+        }
+    }
+}
+
+impl Dialog for ColumnsDialog {
+    fn handle_key(&mut self, key: &Key) -> DialogEvent {
+        let last = self.columns.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return DialogEvent::Cancel,
+            KeyCode::Up | KeyCode::Char('k') => self.selected = self.selected.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => self.selected = (self.selected + 1).min(last),
+            KeyCode::Char('K') => self.shift(false),
+            KeyCode::Char('J') => self.shift(true),
+            KeyCode::Home => self.selected = 0,
+            KeyCode::End => self.selected = last,
+            KeyCode::Char(' ') => {
+                if let Some((_, on)) = self.columns.get_mut(self.selected) {
+                    *on = !*on;
+                }
+            }
+            KeyCode::Char('r') => return DialogEvent::Submit(DialogValue::Columns(None)),
+            KeyCode::Enter => {
+                return DialogEvent::Submit(DialogValue::Columns(Some(self.layout())));
+            }
+            _ => {}
+        }
+        DialogEvent::Pending
+    }
+
+    fn set_theme(&mut self, theme: &Theme) {
+        self.theme = theme.clone();
+    }
+
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        let t = &self.theme;
+        // A window of rows around the cursor, leaving room for border and help.
+        let rows = usize::from(area.height.saturating_sub(6)).max(1);
+        let from = self.selected.saturating_sub(rows - 1);
+        let mut lines: Vec<Line<'static>> = self
+            .columns
+            .iter()
+            .enumerate()
+            .skip(from)
+            .take(rows)
+            .map(|(i, (name, on))| {
+                let style = if i == self.selected {
+                    t.dialog_button_focus
+                } else {
+                    t.dialog_label
+                };
+                let mark = if *on { 'x' } else { ' ' };
+                Line::from(Span::styled(format!("[{mark}] {name}"), style))
+            })
+            .collect();
+        lines.push(Line::default());
+        lines.extend(text_lines(
+            &["space show  J/K move  r default".to_owned()],
+            t,
+        ));
+        draw_box(frame, area, "Columns", lines, t);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,6 +1041,34 @@ mod tests {
                 "propagation: background".into(),
             ],
         )
+    }
+
+    #[test]
+    fn columns_are_hidden_and_moved() {
+        let mut d = ColumnsDialog::new(vec![
+            ("NAME".into(), true),
+            ("READY".into(), true),
+            ("IP".into(), false),
+        ]);
+        d.handle_key(&ch('j'));
+        d.handle_key(&ch(' '));
+        d.handle_key(&ch('j'));
+        d.handle_key(&ch(' '));
+        d.handle_key(&ch('K'));
+        d.handle_key(&ch('K'));
+        let layout = ColumnLayout {
+            shown: vec!["IP".into(), "NAME".into()],
+            hidden: vec!["READY".into()],
+        };
+        assert_eq!(
+            d.handle_key(&k(KeyCode::Enter)),
+            DialogEvent::Submit(DialogValue::Columns(Some(layout)))
+        );
+        assert!(shot(&mut d).contains("[x] IP"));
+        assert_eq!(
+            d.handle_key(&ch('r')),
+            DialogEvent::Submit(DialogValue::Columns(None))
+        );
     }
 
     #[test]

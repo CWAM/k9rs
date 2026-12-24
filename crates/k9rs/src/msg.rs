@@ -78,6 +78,13 @@ pub enum CtlMsg {
     },
     /// `ctrl-s` in the filter prompt.
     SaveFilter(String),
+    /// The columns of a resource's tables were chosen (`None`: the default).
+    SaveColumns {
+        /// The resource (plural).
+        resource: String,
+        /// The choice.
+        layout: Option<k9rs_config::state::ColumnLayout>,
+    },
     /// `shift-h` hid or showed the completed rows of a resource.
     HideCompleted {
         /// The resource (plural).
@@ -187,6 +194,8 @@ pub enum UiCmd {
         saved: Vec<String>,
         /// Completed rows are hidden for the kind.
         hide_completed: bool,
+        /// The columns chosen for the kind.
+        columns: Option<k9rs_config::state::ColumnLayout>,
     },
     /// The saved filters of the top view changed.
     SavedFilters(Vec<String>),

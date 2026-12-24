@@ -75,6 +75,7 @@ const TABLE: Fixed = &[
     ("table.copy", &["c"]),
     ("table.xray", &["shift-x"]),
     ("table.save", &["ctrl-s"]),
+    ("table.columns", &["ctrl-o"]),
     ("namespace.all", &["0"]),
     ("namespace.favorite_1", &["1"]),
     ("namespace.favorite_2", &["2"]),

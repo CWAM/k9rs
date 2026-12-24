@@ -243,3 +243,30 @@ fn a_skin_rule_dresses_the_context_and_titles_count_rows() {
     // Palette entry 4 is `navy`.
     assert_eq!(s.term.background(20, 100), Some(vt100::Color::Idx(4)));
 }
+
+#[test]
+fn the_column_picker_hides_a_column_for_the_kind() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.expect("READY");
+    s.term.send("\x0f");
+    s.term.expect("[x] NAME");
+    // NAME is first; move down to READY and hide it.
+    s.term.send("jj ");
+    s.term.expect("[ ] READY");
+    s.term.send("\r");
+    s.term.expect_gone("Columns");
+    s.term.expect_gone("READY");
+    // A new table of the same kind, in another view, keeps the choice.
+    s.term.send(":svc\r");
+    s.term.expect("services(");
+    s.term.send(":pods\r");
+    s.term.expect("STATUS");
+    s.term.expect_gone("READY");
+    // `r` goes back to the default columns.
+    s.term.send("\x0f");
+    s.term.expect("[ ] READY");
+    s.term.send("r");
+    s.term.expect("READY");
+}

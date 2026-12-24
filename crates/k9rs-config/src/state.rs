@@ -30,12 +30,27 @@ pub struct StateFile {
     /// Resources (plural) whose tables hide completed rows (`shift-h`).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub hide_completed: BTreeSet<String>,
+    /// The column choice of a resource's tables (`ctrl-o`), per resource
+    /// (plural).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, ColumnLayout>,
     /// Commands the log pipe has run, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pipe_history: Vec<String>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Which columns a table shows, and in what order. A column in neither list
+/// keeps its default: shown unless it is a wide one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ColumnLayout {
+    /// Columns shown, in order.
+    pub shown: Vec<String>,
+    /// Columns hidden.
+    pub hidden: Vec<String>,
 }
 
 /// State remembered per context.

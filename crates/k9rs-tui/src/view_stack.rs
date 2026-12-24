@@ -112,6 +112,16 @@ impl Component for ViewStack {
         self.views.last().and_then(|v| v.frame_title(theme))
     }
 
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        self.views.last().and_then(|v| v.column_choices())
+    }
+
+    fn set_column_layout(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
+        if let Some(v) = self.views.last_mut() {
+            v.set_column_layout(layout);
+        }
+    }
+
     fn owns_escape(&self) -> bool {
         self.views.last().is_some_and(|v| v.owns_escape())
     }

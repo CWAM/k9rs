@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use k9rs_config::state::StateFile;
+use k9rs_config::state::{ColumnLayout, StateFile};
 use k9rs_core::{Action, ColumnSpec, Gvr, ObjectKey, Scope};
 use k9rs_kube::ReflectorManager;
 use k9rs_tui::chrome::Rbac;
@@ -292,7 +292,29 @@ impl AppController {
             selected,
             saved: self.saved_filters(kind),
             hide_completed: self.hides_completed(kind),
+            columns: self.saved_columns(kind),
         });
+    }
+
+    fn saved_columns(&self, resource: &str) -> Option<ColumnLayout> {
+        let path = self.cfg.state_path.as_deref()?;
+        StateFile::load(path).ok()?.columns.remove(resource)
+    }
+
+    /// Remember the columns chosen for the resource.
+    pub(super) fn save_columns(&mut self, resource: String, layout: Option<ColumnLayout>) {
+        let Some(path) = self.cfg.state_path.clone() else {
+            return self.err("no state file to save the columns in");
+        };
+        let saved = StateFile::update(&path, |st| {
+            match layout {
+                Some(layout) => st.columns.insert(resource, layout),
+                None => st.columns.remove(&resource),
+            };
+        });
+        if let Err(e) = saved {
+            self.err(format!("cannot save the columns: {e}"));
+        }
     }
 
     fn hides_completed(&self, resource: &str) -> bool {
