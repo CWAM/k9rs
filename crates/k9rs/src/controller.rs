@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use k9rs_config::k9s::settings::Logger;
 use k9rs_config::k9s::{Jump, K9sSettings};
 use k9rs_core::{
-    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey, Related,
-    Row, Scope, Timestamp,
+    Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey,
+    PackedObject, Related, Row, Scope, Timestamp,
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
@@ -1668,7 +1668,7 @@ impl AppController {
         let mut gvr = top.gvr.clone();
         let mut partial = top.partial;
         let in_containers = top.containers_of.is_some();
-        let lookup = |s: &ViewState| -> Option<Arc<Value>> {
+        let lookup = |s: &ViewState| -> Option<Arc<PackedObject>> {
             let st = s.store.lock().unwrap_or_else(PoisonError::into_inner);
             match &s.containers_of {
                 // Container rows resolve to their pod.
@@ -1710,7 +1710,7 @@ impl AppController {
                 self.err(format!("{key} is gone"));
                 return;
             };
-            obj
+            Arc::new(obj.value())
         };
         match intent {
             Intent::Yaml | Intent::Describe => {
@@ -2053,7 +2053,10 @@ impl AppController {
 }
 
 impl ViewState {
-    fn store_lookup(&self, f: &dyn Fn(&ViewState) -> Option<Arc<Value>>) -> Option<Arc<Value>> {
+    fn store_lookup(
+        &self,
+        f: &dyn Fn(&ViewState) -> Option<Arc<PackedObject>>,
+    ) -> Option<Arc<PackedObject>> {
         f(self)
     }
 }

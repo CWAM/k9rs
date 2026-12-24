@@ -7,7 +7,7 @@
 //! | Module | Contract |
 //! |---|---|
 //! | [`gvr`] | [`Gvr`] resource identity and [`Scope`] |
-//! | [`object`] | [`ObjectKey`] identity of one object |
+//! | [`object`] | [`ObjectKey`] identity of one object, [`PackedObject`] one at rest |
 //! | [`quantity`] | [`Quantity`] Kubernetes quantity (nano-unit `i128`, k9s formatters) |
 //! | [`value`] | [`CellValue`] typed table cell with a total order |
 //! | [`table`] | [`ColumnSpec`], [`Row`], [`Health`], [`Delta`] |
@@ -34,7 +34,7 @@ pub use action::{Action, Key, KeyCode, MouseAction};
 pub use error::Error;
 pub use event::{ConnState, WatchEvent, event_time};
 pub use gvr::{Gvr, Scope};
-pub use object::ObjectKey;
+pub use object::{ObjectKey, PackedObject};
 pub use quantity::Quantity;
 pub use related::Related;
 pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Row, sort_rows};

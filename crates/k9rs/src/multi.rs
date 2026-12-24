@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{
-    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row, Scope, Timestamp,
+    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, PackedObject, Row,
+    Scope, Timestamp,
 };
 use k9rs_kube::{SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, RenderCtx};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::command::NsArg;
-use crate::live::{FLUSH, Store, StoreKey, TaskGuard};
+use crate::live::{FLUSH, Store, StoreKey, TaskGuard, packed_key};
 
 /// Which namespaces a view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +131,7 @@ fn key_of(o: &Value) -> Option<StoreKey> {
 /// others, and one that never syncs (forbidden namespace) does not block them.
 #[derive(Default)]
 struct Merge {
-    buffers: HashMap<usize, Vec<Arc<Value>>>,
+    buffers: HashMap<usize, Vec<Arc<PackedObject>>>,
     known: HashMap<usize, HashSet<StoreKey>>,
     started: bool,
 }
@@ -148,7 +149,7 @@ impl Merge {
             }
             SharedEvent::InitDone => {
                 let objs = self.buffers.remove(&source).unwrap_or_default();
-                let new: HashSet<StoreKey> = objs.iter().filter_map(|o| key_of(o)).collect();
+                let new: HashSet<StoreKey> = objs.iter().map(|o| packed_key(o)).collect();
                 let old = self.known.insert(source, new.clone()).unwrap_or_default();
                 if !self.started {
                     self.started = true;
@@ -165,9 +166,7 @@ impl Merge {
                     .collect()
             }
             SharedEvent::Apply(o) => {
-                if let Some(k) = key_of(&o) {
-                    self.known.entry(source).or_default().insert(k);
-                }
+                self.known.entry(source).or_default().insert(packed_key(&o));
                 vec![SharedEvent::Apply(o)]
             }
             SharedEvent::Delete(o) => {
@@ -307,7 +306,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
         );
     }
     let mut all = stream::select_all(streams);
-    let mut buffers: Vec<Vec<Arc<Value>>> = vec![Vec::new(); meta.len()];
+    let mut buffers: Vec<Vec<Arc<PackedObject>>> = vec![Vec::new(); meta.len()];
     let mut dirty = false;
     let mut tick = tokio::time::interval(FLUSH);
     loop {
@@ -323,13 +322,13 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                     SharedEvent::InitDone => {
                         let mut st = lock();
                         st.clear();
-                        st.extend(buffers[i].drain(..).filter_map(|o| Some((key_of(&o)?, o))));
+                        st.extend(buffers[i].drain(..).map(|o| (packed_key(&o), o)));
                         dirty = true;
                     }
-                    SharedEvent::Apply(o) => if let Some(k) = key_of(&o) {
-                        lock().insert(k, o);
+                    SharedEvent::Apply(o) => {
+                        lock().insert(packed_key(&o), o);
                         dirty = true;
-                    },
+                    }
                     SharedEvent::Delete(o) => if let Some(k) = key_of(&o) {
                         dirty |= lock().remove(&k).is_some();
                     },
@@ -341,7 +340,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 for (gvr, kind, desc, store) in &meta {
                     let st = store.lock().unwrap_or_else(PoisonError::into_inner);
                     rows.extend(st.values().filter_map(|o| {
-                        mixed_row(&view, gvr, kind, desc.as_deref(), o)
+                        mixed_row(&view, gvr, kind, desc.as_deref(), &o.value())
                     }));
                 }
                 let _ = tx.send(Action::TableDelta(view.clone(), Delta::reset(rows)));
@@ -355,8 +354,12 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
 mod tests {
     use super::*;
 
-    fn obj(name: &str) -> Arc<Value> {
-        Arc::new(json!({"metadata": {"name": name, "namespace": "n"}}))
+    fn value(name: &str) -> Value {
+        json!({"metadata": {"name": name, "namespace": "n"}})
+    }
+
+    fn obj(name: &str) -> Arc<PackedObject> {
+        Arc::new(PackedObject::new(&value(name)).expect("named"))
     }
 
     #[test]
@@ -378,7 +381,7 @@ mod tests {
     #[test]
     fn mixed_rows_of_equal_names_stay_apart() {
         let view = Gvr::new("k9rs.view", "7", "mixed");
-        let row = |gvr: &Gvr, kind| mixed_row(&view, gvr, kind, None, &obj("web")).expect("row");
+        let row = |gvr: &Gvr, kind| mixed_row(&view, gvr, kind, None, &value("web")).expect("row");
         let dep = row(&Gvr::deployments(), "Deployment");
         let pod = row(&Gvr::pods(), "Pod");
         assert_ne!(dep.key, pod.key);

@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope};
+use k9rs_core::{Action, Delta, Gvr, ObjectKey, PackedObject, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{
     DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
@@ -24,7 +24,7 @@ use crate::pf;
 /// `(namespace, name)` of a stored object.
 pub type StoreKey = (Option<String>, String);
 /// The objects a view currently shows (shared with the controller for YAML/drill).
-pub type Store = HashMap<StoreKey, Arc<Value>>;
+pub type Store = HashMap<StoreKey, Arc<PackedObject>>;
 
 /// Flush interval: deltas are batched per this period.
 pub const FLUSH: Duration = Duration::from_millis(50);
@@ -89,6 +89,11 @@ fn store_key(obj: &Value) -> Option<StoreKey> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     Some((ns, name))
+}
+
+/// The [`StoreKey`] of a stored object.
+pub fn packed_key(obj: &PackedObject) -> StoreKey {
+    (obj.namespace().map(str::to_owned), obj.name().to_owned())
 }
 
 fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
@@ -178,7 +183,7 @@ impl PodCounts {
                 self.counts.values_mut().for_each(|c| *c = 0);
                 had
             }
-            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => self.set(o, true),
+            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => self.set(&o.value(), true),
             SharedEvent::Delete(o) => self.set(o, false),
             SharedEvent::InitDone => true,
             SharedEvent::Status(_) => false,
@@ -236,15 +241,15 @@ impl Renderer {
     }
 
     /// Render `objs`, splitting large sets over the available cores.
-    fn rows(&self, objs: &[Arc<Value>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
+    fn rows(&self, objs: &[Arc<PackedObject>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
         let rc = RenderCtx {
             all_namespaces: self.all_ns,
             metrics,
         };
-        let render = |part: &[Arc<Value>]| {
+        let render = |part: &[Arc<PackedObject>]| {
             let mut out = Vec::with_capacity(part.len());
             for o in part {
-                self.render_into(&mut out, o, &rc);
+                self.render_into(&mut out, &o.value(), &rc);
             }
             out
         };
@@ -272,7 +277,7 @@ impl Renderer {
     /// holds, with only the metric cells recomputed.
     fn metric_updates(
         &self,
-        objs: &[Arc<Value>],
+        objs: &[Arc<PackedObject>],
         metrics: Option<&MetricsSet>,
         cache: &mut RowCache,
     ) -> Vec<Arc<Row>> {
@@ -283,10 +288,10 @@ impl Renderer {
         let column = |i| self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
         let mut out = Vec::new();
         for o in objs {
-            let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
+            let Some(row) = cache.get_mut(&packed_key(o)) else {
                 continue;
             };
-            let mut cells = self.desc.render_metrics(o, &rc);
+            let mut cells = self.desc.render_metrics(&o.value(), &rc);
             cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
             if cells.is_empty() {
                 continue;
@@ -318,12 +323,11 @@ fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
 
 /// The [`FIRST_PAINT`] objects that sort first by `(name, namespace)`, the
 /// default order of a table: what its first screens will show.
-fn first_screen(objs: &[Arc<Value>]) -> Vec<Arc<Value>> {
-    fn name_key(o: &Value) -> (Option<&str>, Option<&str>) {
-        let text = |p| o.pointer(p).and_then(Value::as_str);
-        (text("/metadata/name"), text("/metadata/namespace"))
-    }
-    let mut keyed: Vec<_> = objs.iter().map(|o| (name_key(o), o)).collect();
+fn first_screen(objs: &[Arc<PackedObject>]) -> Vec<Arc<PackedObject>> {
+    let mut keyed: Vec<_> = objs
+        .iter()
+        .map(|o| ((o.name(), o.namespace()), o))
+        .collect();
     if keyed.len() > FIRST_PAINT {
         keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.cmp(&b.0));
         keyed.truncate(FIRST_PAINT);
@@ -387,7 +391,7 @@ pub async fn run(mut a: LiveArgs) {
         },
     };
 
-    let mut init_buf: Vec<Arc<Value>> = Vec::new();
+    let mut init_buf: Vec<Arc<PackedObject>> = Vec::new();
     let mut pending: HashSet<StoreKey> = HashSet::new();
     let mut deleted: Vec<StoreKey> = Vec::new();
     let (mut reset, mut dirty_all, mut table_dirty) = (false, false, false);
@@ -412,6 +416,10 @@ pub async fn run(mut a: LiveArgs) {
         }
         None => row_matches(&a.filter, o),
     };
+    // Parses only when there is something to test.
+    let shown = |o: &PackedObject| {
+        (a.containers_of.is_none() && a.filter == RowFilter::None) || passes(&o.value())
+    };
 
     loop {
         tokio::select! {
@@ -420,21 +428,21 @@ pub async fn run(mut a: LiveArgs) {
                 match ev {
                     SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
                     SharedEvent::Init => init_buf.clear(),
-                    SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
+                    SharedEvent::InitApply(o) => if shown(&o) { init_buf.push(o); },
                     SharedEvent::InitDone => {
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                         st.clear();
                         for o in init_buf.drain(..) {
-                            if let Some(k) = store_key(&o) { st.insert(k, o); }
+                            st.insert(packed_key(&o), o);
                         }
                         reset = true;
                         // Draw the first rows now, not a flush interval later.
                         tick.reset_immediately();
                     }
                     SharedEvent::Apply(o) => {
-                        let Some(k) = store_key(&o) else { continue };
+                        let k = packed_key(&o);
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                        if passes(&o) {
+                        if shown(&o) {
                             st.insert(k.clone(), o);
                             pending.insert(k);
                         } else if st.remove(&k).is_some() {
@@ -509,7 +517,7 @@ pub async fn run(mut a: LiveArgs) {
                     || (r.containers && !(pending.is_empty() && deleted.is_empty()));
                 // Only take `Arc`s under the lock: rendering must not
                 // block the controller's reads of the store.
-                let (all, changed): (Vec<Arc<Value>>, Vec<Arc<Value>>) = {
+                let (all, changed): (Vec<Arc<PackedObject>>, Vec<Arc<PackedObject>>) = {
                     let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                     let all = if whole || metrics_dirty {
                         st.values().cloned().collect()
@@ -692,7 +700,7 @@ mod tests {
     #[test]
     fn pod_counts_follow_the_watch() {
         use SharedEvent::{Apply, InitApply};
-        let shared = |v: Value| Arc::new(v);
+        let shared = |v: Value| Arc::new(PackedObject::new(&v).expect("named"));
         let mut c = PodCounts::default();
         assert!(c.apply(&InitApply(shared(pod("a", Some("n1"))))));
         assert!(c.apply(&InitApply(shared(pod("b", Some("n1"))))));
@@ -728,11 +736,12 @@ mod tests {
         assert_eq!(row.cells[i], k9rs_core::CellValue::Int(7));
     }
 
-    fn shared_pod(name: &str, ns: &str) -> Arc<Value> {
-        Arc::new(json!({
+    fn shared_pod(name: &str, ns: &str) -> Arc<PackedObject> {
+        let pod = json!({
             "metadata": {"name": name, "namespace": ns},
             "spec": {"containers": [{"name": "c"}]},
-        }))
+        });
+        Arc::new(PackedObject::new(&pod).expect("named"))
     }
 
     #[test]
@@ -743,7 +752,7 @@ mod tests {
             .collect();
         let mut names: Vec<_> = first_screen(&objs)
             .iter()
-            .filter_map(|o| store_key(o).map(|k| k.1))
+            .map(|o| o.name().to_owned())
             .collect();
         names.sort();
         assert_eq!(names.len(), FIRST_PAINT);

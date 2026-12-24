@@ -127,14 +127,14 @@ impl Feed {
                 false
             }
             SharedEvent::InitApply(o) => {
-                index.apply_as(&o, driver);
+                index.apply_as(&o.value(), driver);
                 false
             }
             SharedEvent::InitDone => {
                 self.synced = true;
                 true
             }
-            SharedEvent::Apply(o) => index.apply_as(&o, driver),
+            SharedEvent::Apply(o) => index.apply_as(&o.value(), driver),
             SharedEvent::Delete(o) => index.remove_as(&o, driver),
         };
         (changed && self.synced, None)

@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
+use k9rs_core::{ConnState, Gvr, PackedObject, Scope, WatchEvent};
 use kube::Client;
 use kube::api::{Api, DynamicObject, PartialObjectMeta};
 use kube::runtime::{WatchStreamExt, watcher};
@@ -95,26 +95,29 @@ pub enum SharedEvent {
     /// A (re)list started.
     Init,
     /// An object from the (re)list.
-    InitApply(Arc<Value>),
+    InitApply(Arc<PackedObject>),
     /// The (re)list is complete.
     InitDone,
     /// An object was added or modified.
-    Apply(Arc<Value>),
+    Apply(Arc<PackedObject>),
     /// An object was deleted (last known state).
     Delete(Value),
     /// Connection state changed.
     Status(ConnState),
 }
 
+/// The store key of `obj`.
+fn id_of(obj: &PackedObject) -> ObjId {
+    (obj.namespace().map(str::to_owned), obj.name().to_owned())
+}
+
 /// The identity of `obj` as a value: what shared subscribers are sent instead
 /// of the object. Objects are maps, so an array cannot be mistaken for one.
-fn stub(obj: &Value) -> Value {
-    identity(obj).map_or(Value::Null, |(ns, name)| {
-        Value::Array(vec![
-            ns.map_or(Value::Null, Value::String),
-            Value::String(name),
-        ])
-    })
+fn stub(obj: &PackedObject) -> Value {
+    Value::Array(vec![
+        obj.namespace().map_or(Value::Null, Value::from),
+        Value::from(obj.name()),
+    ])
 }
 
 fn stub_identity(v: &Value) -> Option<ObjId> {
@@ -125,10 +128,8 @@ fn stub_identity(v: &Value) -> Option<ObjId> {
 }
 
 impl Subscriber {
-    fn wants(&self, obj: &Value) -> bool {
-        self.ns
-            .as_deref()
-            .is_none_or(|f| namespace_of(obj) == Some(f))
+    fn wants(&self, namespace: Option<&str>) -> bool {
+        self.ns.as_deref().is_none_or(|f| namespace == Some(f))
     }
 
     fn send(&self, ev: WatchEvent) -> bool {
@@ -136,17 +137,14 @@ impl Subscriber {
     }
 
     /// Send an added or modified object as `event(..)`.
-    fn send_object(&self, event: fn(Value) -> WatchEvent, obj: &Value) -> bool {
-        self.send(event(if self.shared { stub(obj) } else { obj.clone() }))
+    fn send_object(&self, event: fn(Value) -> WatchEvent, obj: &PackedObject) -> bool {
+        self.send(event(if self.shared { stub(obj) } else { obj.value() }))
     }
 
     /// Announce a live change. A shared subscriber that has not yet read the
     /// last announcement of this object will find the new version through it.
-    fn send_apply(&mut self, obj: &Value) -> bool {
-        if self.shared
-            && let Some(id) = identity(obj)
-            && !self.queued.insert(id)
-        {
+    fn send_apply(&mut self, obj: &PackedObject) -> bool {
+        if self.shared && !self.queued.insert(id_of(obj)) {
             return !self.tx.is_closed();
         }
         self.send_object(WatchEvent::Apply, obj)
@@ -154,8 +152,8 @@ impl Subscriber {
 }
 
 struct Watch {
-    store: HashMap<ObjId, Arc<Value>>,
-    pending: Option<HashMap<ObjId, Arc<Value>>>,
+    store: HashMap<ObjId, Arc<PackedObject>>,
+    pending: Option<HashMap<ObjId, Arc<PackedObject>>>,
     synced: bool,
     conn: ConnState,
     failures: u32,
@@ -166,27 +164,24 @@ struct Watch {
 }
 
 impl Watch {
-    fn broadcast(&mut self, ev: &WatchEvent, obj: Option<&Value>) -> bool {
+    /// Send `ev` to every subscriber that `wants` it.
+    fn broadcast(&mut self, ev: &WatchEvent, wants: impl Fn(&Subscriber) -> bool) -> bool {
         let before = self.subscribers.len();
-        self.subscribers.retain(|_, s| {
-            if obj.is_some_and(|o| !s.wants(o)) {
-                return true;
-            }
-            s.send(ev.clone())
-        });
+        self.subscribers
+            .retain(|_, s| !wants(s) || s.send(ev.clone()));
         self.subscribers.len() != before
     }
 
     /// Fan an object of a (re)list out to the subscribers that want it.
-    fn broadcast_listed(&mut self, obj: &Value) {
+    fn broadcast_listed(&mut self, obj: &PackedObject) {
         self.subscribers
-            .retain(|_, s| !s.wants(obj) || s.send_object(WatchEvent::InitApply, obj));
+            .retain(|_, s| !s.wants(obj.namespace()) || s.send_object(WatchEvent::InitApply, obj));
     }
 
     /// Fan an added or modified object out to the subscribers that want it.
-    fn broadcast_apply(&mut self, obj: &Value) {
+    fn broadcast_apply(&mut self, obj: &PackedObject) {
         self.subscribers
-            .retain(|_, s| !s.wants(obj) || s.send_apply(obj));
+            .retain(|_, s| !s.wants(obj.namespace()) || s.send_apply(obj));
     }
 
     /// A deletion is queued after any pending `Apply` of the object, so a
@@ -200,7 +195,7 @@ impl Watch {
     fn set_conn(&mut self, conn: ConnState) {
         if self.conn != conn {
             self.conn = conn.clone();
-            self.broadcast(&WatchEvent::Status(conn), None);
+            self.broadcast(&WatchEvent::Status(conn), |_| true);
         }
     }
 
@@ -309,7 +304,7 @@ impl ReflectorManager {
 
     /// Current stored objects of `gvr` visible in `scope` from an existing full
     /// watch, without subscribing. `None` if no synced watch covers it.
-    pub fn snapshot(&self, gvr: &Gvr, scope: &Scope) -> Option<Vec<Arc<Value>>> {
+    pub fn snapshot(&self, gvr: &Gvr, scope: &Scope) -> Option<Vec<Arc<PackedObject>>> {
         let st = self.inner.lock();
         let (key, filter) = choose_key(&st, &self.inner.cfg, gvr, scope, false, None);
         let w = st.watches.get(&key)?;
@@ -319,7 +314,7 @@ impl ReflectorManager {
         Some(
             w.store
                 .values()
-                .filter(|o| filter.as_deref().is_none_or(|f| namespace_of(o) == Some(f)))
+                .filter(|o| filter.as_deref().is_none_or(|f| o.namespace() == Some(f)))
                 .cloned()
                 .collect(),
         )
@@ -413,7 +408,7 @@ fn attach(inner: &Arc<Inner>, st: &mut State, key: WatchKey, id: SubId, sub: Sub
     sub.send(WatchEvent::Status(watch.conn.clone()));
     if watch.synced {
         sub.send(WatchEvent::Init);
-        for obj in watch.store.values().filter(|o| sub.wants(o)) {
+        for obj in watch.store.values().filter(|o| sub.wants(o.namespace())) {
             sub.send_object(WatchEvent::InitApply, obj);
         }
         sub.send(WatchEvent::InitDone);
@@ -471,7 +466,7 @@ impl SharedSubscription {
     fn resolve(&self, ev: WatchEvent) -> Option<SharedEvent> {
         // `live`: an `Apply`, whose pending mark is cleared under the same lock
         // that reads the store, so no later version goes unannounced.
-        let object = |v: Value, live: bool| -> Option<Arc<Value>> {
+        let object = |v: Value, live: bool| -> Option<Arc<PackedObject>> {
             let id = stub_identity(&v).or_else(|| identity(&v));
             let stored = id.and_then(|id| {
                 let inner = self.manager.upgrade()?;
@@ -483,7 +478,7 @@ impl SharedSubscription {
                 }
                 watch.store.get(&id).cloned()
             });
-            stored.or_else(|| v.is_object().then(|| Arc::new(v)))
+            stored.or_else(|| PackedObject::new(&v).map(Arc::new))
         };
         Some(match ev {
             WatchEvent::Init => SharedEvent::Init,
@@ -667,10 +662,10 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
     match ev {
         Ev::Init => w.pending = Some(HashMap::new()),
         Ev::InitApply(obj) => {
-            if let Some(id) = identity(&obj) {
+            if let Some(obj) = PackedObject::new(&obj) {
                 w.pending
                     .get_or_insert_with(HashMap::new)
-                    .insert(id, Arc::new(obj));
+                    .insert(id_of(&obj), Arc::new(obj));
             }
         }
         Ev::InitDone => {
@@ -678,12 +673,12 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
             w.synced = true;
             w.failures = 0;
             w.set_conn(ConnState::Live);
-            w.broadcast(&WatchEvent::Init, None);
-            let objs: Vec<Arc<Value>> = w.store.values().cloned().collect();
+            w.broadcast(&WatchEvent::Init, |_| true);
+            let objs: Vec<Arc<PackedObject>> = w.store.values().cloned().collect();
             for o in objs {
                 w.broadcast_listed(&o);
             }
-            w.broadcast(&WatchEvent::InitDone, None);
+            w.broadcast(&WatchEvent::InitDone, |_| true);
             tracing::debug!(
                 target: "profile",
                 gvr = %key.gvr,
@@ -695,18 +690,18 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
         Ev::Apply(obj) => {
             w.failures = 0;
             w.set_conn(ConnState::Live);
-            let obj = Arc::new(obj);
-            if let Some(id) = identity(&obj) {
-                w.store.insert(id, Arc::clone(&obj));
+            if let Some(obj) = PackedObject::new(&obj).map(Arc::new) {
+                w.store.insert(id_of(&obj), Arc::clone(&obj));
+                w.broadcast_apply(&obj);
             }
-            w.broadcast_apply(&obj);
         }
         Ev::Delete(obj) => {
             if let Some(id) = identity(&obj) {
                 w.store.remove(&id);
                 w.forget_queued(&id);
             }
-            w.broadcast(&WatchEvent::Delete(obj.clone()), Some(&obj));
+            let ns = namespace_of(&obj);
+            w.broadcast(&WatchEvent::Delete(obj.clone()), |s| s.wants(ns));
         }
     }
     if w.subscribers.is_empty() && w.idle.is_none() {
@@ -789,8 +784,9 @@ mod tests {
     #[test]
     fn stubs_carry_only_the_identity() {
         let obj = json!({"metadata": {"name": "a", "namespace": "n"}, "spec": {}});
+        let packed = PackedObject::new(&obj).unwrap();
         assert_eq!(
-            stub_identity(&stub(&obj)),
+            stub_identity(&stub(&packed)),
             Some((Some("n".into()), "a".into()))
         );
         assert_eq!(stub_identity(&obj), None);

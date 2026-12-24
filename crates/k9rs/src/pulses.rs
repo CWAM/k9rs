@@ -67,6 +67,7 @@ impl<T> Mirror<T> {
                 false
             }
             SharedEvent::InitApply(o) => {
+                let o = o.value();
                 self.listing.insert(key(&o), reduce(&o));
                 false
             }
@@ -76,6 +77,7 @@ impl<T> Mirror<T> {
                 true
             }
             SharedEvent::Apply(o) => {
+                let o = o.value();
                 self.items.insert(key(&o), reduce(&o));
                 true
             }
@@ -324,7 +326,7 @@ pub async fn run(mut a: PulseArgs) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k9rs_core::Key;
+    use k9rs_core::{Key, PackedObject};
     use serde_json::json;
 
     #[test]
@@ -336,7 +338,7 @@ mod tests {
             if let (Some(o), Some(e)) = (o.as_object_mut(), extra.as_object()) {
                 o.extend(e.clone());
             }
-            SharedEvent::InitApply(Arc::new(o))
+            SharedEvent::InitApply(Arc::new(PackedObject::new(&o).expect("named")))
         };
         for (n, p) in [("a", "Running"), ("b", "Pending"), ("c", "Failed")] {
             d.pod(obj(n, json!({"status": {"phase": p}})));
