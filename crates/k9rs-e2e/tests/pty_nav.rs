@@ -218,3 +218,28 @@ fn hidden_completed_pods_stay_hidden_in_the_next_view_and_run() {
     s.term.expect("crashloop");
     s.term.expect_gone("done-x7k2p");
 }
+
+#[test]
+fn a_skin_rule_dresses_the_context_and_titles_count_rows() {
+    let Some(s) = Session::start_with(Options::default(), &[], |home| {
+        let dir = home.join("config/k9rs");
+        std::fs::create_dir_all(dir.join("skins")).expect("mkdir");
+        std::fs::write(
+            dir.join("config.yaml"),
+            "k9rs:\n  skins:\n  - {match: '^k9rs-', skin: blue}\n",
+        )
+        .expect("config");
+        std::fs::write(
+            dir.join("skins/blue.yaml"),
+            "k9s:\n  body:\n    bgColor: navy\n",
+        )
+        .expect("skin");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.expect("pods(default)[");
+    // Palette entry 4 is `navy`.
+    assert_eq!(s.term.background(20, 100), Some(vt100::Color::Idx(4)));
+}

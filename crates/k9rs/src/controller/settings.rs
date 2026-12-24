@@ -187,6 +187,7 @@ impl AppController {
             if let Some(themes) = &mut self.cfg.themes {
                 themes.config_skin.clone_from(&config.ui.skin);
                 themes.invert = config.ui.invert;
+                themes.rules.clone_from(&config.k9rs.skins);
             }
             if read_only != config.read_only {
                 self.apply_context_read_only(self.context_read_only);

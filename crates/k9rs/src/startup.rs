@@ -230,6 +230,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         forced: cli.skin.is_some(),
         mode: ColorMode::detect(),
         invert: config.ui.invert,
+        rules: config.k9rs.skins.clone(),
     };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
         legacy_exec: cli.legacy_exec,

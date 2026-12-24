@@ -8,12 +8,16 @@
 
 use std::path::{Path, PathBuf};
 
+use k9rs_config::k9rs::SkinRule;
 use k9rs_config::k9s::ContextConfig;
 use k9rs_config::{load_context_config, load_skin};
 use k9rs_tui::{ColorMode, Theme};
 
 /// The skin name used when none is configured.
 pub const STOCK: &str = "stock";
+
+/// The built-in skin that uses the terminal's own palette.
+pub const SYSTEM: &str = "system";
 
 /// The chosen theme.
 #[derive(Debug, Clone)]
@@ -39,15 +43,23 @@ pub struct ThemeSource {
     pub mode: ColorMode,
     /// `ui.invert`.
     pub invert: bool,
+    /// `k9rs.skins`.
+    pub rules: Vec<SkinRule>,
 }
 
 impl ThemeSource {
     /// The theme of `context` on `cluster`.
     pub fn for_context(&self, cluster: &str, context: &str) -> ThemeChoice {
         let dir = self.config_dir.as_deref();
+        let mut bad_rule = None;
         let skin = dir
             .filter(|_| !self.forced)
-            .and_then(|d| context_skin(d, cluster, context));
+            .and_then(|d| context_skin(d, cluster, context))
+            .or_else(|| {
+                (!self.forced)
+                    .then(|| rule_skin(&self.rules, cluster, context, &mut bad_rule))
+                    .flatten()
+            });
         let mut choice = load_theme(
             dir,
             &self.config_skin,
@@ -58,8 +70,30 @@ impl ThemeSource {
             choice.theme = choice.theme.inverted();
         }
         choice.theme = choice.theme.downsampled(self.mode);
+        choice.warning = choice.warning.or(bad_rule);
         choice
     }
+}
+
+/// The skin of the first rule whose expression is found in `context` or
+/// `cluster`; `bad` gets the complaint about an expression that does not parse.
+fn rule_skin(
+    rules: &[SkinRule],
+    cluster: &str,
+    context: &str,
+    bad: &mut Option<String>,
+) -> Option<String> {
+    rules
+        .iter()
+        .find_map(|rule| match regex::Regex::new(&rule.pattern) {
+            Ok(re) => (re.is_match(context) || re.is_match(cluster)).then(|| rule.skin.clone()),
+            Err(e) => {
+                let why = e.to_string();
+                let why = why.lines().last().unwrap_or_default();
+                *bad = Some(format!("k9rs.skins: match {:?}: {why}", rule.pattern));
+                None
+            }
+        })
 }
 
 /// The per-context `config.yaml`, if there is a readable one.
@@ -96,6 +130,14 @@ pub fn load_theme(
     let Some(dir) = config_dir else {
         return default(Some(format!("skin {name:?}: no config directory")));
     };
+    // The terminal's own colours, unless a skin file takes the name.
+    if name == SYSTEM && !dir.join("skins").join("system.yaml").exists() {
+        return ThemeChoice {
+            theme: Theme::system().downsampled(mode),
+            skin: Some(name.to_owned()),
+            warning: None,
+        };
+    }
     match load_skin(dir, name) {
         Ok(loaded) => {
             for w in &loaded.warnings {
@@ -202,10 +244,38 @@ mod tests {
             forced: false,
             mode: ColorMode::TrueColor,
             invert: false,
+            rules: Vec::new(),
         };
         let c = source.for_context("arn:eks:cluster/a", "prod:admin");
         assert_eq!(c.skin.as_deref(), Some("night"), "{:?}", c.warning);
         assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
+    }
+
+    #[test]
+    fn a_rule_picks_the_skin_by_context_or_cluster_name() {
+        let d = config_dir();
+        let rule = |pattern: &str, skin: &str| SkinRule {
+            pattern: pattern.into(),
+            skin: skin.into(),
+        };
+        let mut source = ThemeSource {
+            config_dir: Some(d.path().to_owned()),
+            config_skin: String::new(),
+            forced: false,
+            mode: ColorMode::TrueColor,
+            invert: false,
+            rules: vec![rule("^prod", "night"), rule("lab$", SYSTEM)],
+        };
+        let skin = |s: &ThemeSource, cluster, context| s.for_context(cluster, context).skin;
+        assert_eq!(skin(&source, "c", "prod-eu").as_deref(), Some("night"));
+        assert_eq!(skin(&source, "prod", "admin").as_deref(), Some("night"));
+        assert_eq!(skin(&source, "c", "my-lab").as_deref(), Some(SYSTEM));
+        assert_eq!(skin(&source, "c", "dev"), None);
+        source.rules.insert(0, rule("(", "night"));
+        let c = source.for_context("c", "dev");
+        assert!(c.warning.is_some_and(|w| w.contains("k9rs.skins")));
+        source.forced = true;
+        assert_eq!(skin(&source, "c", "prod-eu"), None);
     }
 
     #[test]

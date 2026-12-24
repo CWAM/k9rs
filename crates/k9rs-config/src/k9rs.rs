@@ -74,10 +74,24 @@ pub struct K9rsSection {
     pub logs: LogsSection,
     /// Debug-container settings.
     pub debug: DebugSection,
+    /// Skins chosen by context or cluster name; the first match wins. A
+    /// context's own `skin` and `--skin` come first, `ui.skin` last.
+    pub skins: Vec<SkinRule>,
     /// Let `:readonly off` lift a `readOnly: true` of the configuration (also
     /// `K9RS_ALLOW_READONLY_OVERRIDE=1`). It never lifts `--readonly`.
     #[serde(rename = "allowReadOnlyOverride")]
     pub allow_read_only_override: bool,
+}
+
+/// One entry of `k9rs.skins`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinRule {
+    /// Regular expression searched for in the context and cluster names.
+    #[serde(rename = "match")]
+    pub pattern: String,
+    /// Skin to use: a file of `skins/`, or `system`.
+    pub skin: String,
 }
 
 /// `k9rs.debug:` section.
@@ -115,6 +129,7 @@ impl Default for K9rsSection {
             restore_port_forwards: false,
             logs: LogsSection::default(),
             debug: DebugSection::default(),
+            skins: Vec::new(),
             allow_read_only_override: false,
         }
     }

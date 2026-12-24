@@ -7,6 +7,7 @@ use k9rs_core::{Action, ColumnSpec, ConnState, Delta, Gvr, Key, ObjectKey, Row, 
 use k9rs_filter::{FilterError, FilterSpec};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 
 use crate::component::{Component, KeyHint, Selection};
 use crate::input::DoubleClick;
@@ -897,6 +898,39 @@ impl Component for TableView {
             title.push_str(" [faults only]");
         }
         title
+    }
+
+    /// `pods(ns)[12] /filter`, each part in the skin's title style for it.
+    fn frame_title(&self, theme: &Theme) -> Option<Line<'static>> {
+        // The parts keep the title's background.
+        let part = |text: String, style| Span::styled(text, theme.title.patch(style));
+        let base = theme.title;
+        let mut spans = Vec::new();
+        match self.title.split_once('(').and_then(|(name, rest)| {
+            let (scope, after) = rest.split_once(')')?;
+            Some((name, scope, after))
+        }) {
+            Some((name, scope, after)) => {
+                spans.push(part(format!("{name}("), base));
+                spans.push(part(scope.to_owned(), theme.title_highlight));
+                spans.push(part(format!("){after}"), base));
+            }
+            None => spans.push(part(self.title.clone(), base)),
+        }
+        spans.push(part(format!("[{}]", self.index.len()), theme.title_counter));
+        let title = self.title();
+        let mut rest = &title[self.title.len()..];
+        if !self.filter_text.is_empty() {
+            let filter = format!(" /{}", self.filter_text);
+            if let Some(after) = rest.strip_prefix(&filter) {
+                spans.push(part(filter, theme.title_filter));
+                rest = after;
+            }
+        }
+        if !rest.is_empty() {
+            spans.push(part(rest.to_owned(), base));
+        }
+        Some(Line::from(spans))
     }
 
     fn hints(&self) -> Vec<KeyHint> {

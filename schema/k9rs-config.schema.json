@@ -150,6 +150,14 @@
           "description": "Start the port-forwards saved in `state.yaml` when connecting.",
           "type": "boolean"
         },
+        "skins": {
+          "default": [],
+          "description": "Skins chosen by context or cluster name; the first match wins. A\ncontext's own `skin` and `--skin` come first, `ui.skin` last.",
+          "items": {
+            "$ref": "#/$defs/SkinRule"
+          },
+          "type": "array"
+        },
         "sync_kubectl_context": {
           "default": false,
           "description": "Also write the chosen context to kubectl's `current-context`.",
@@ -491,6 +499,23 @@
       },
       "type": "object"
     },
+    "SkinRule": {
+      "additionalProperties": false,
+      "description": "One entry of `k9rs.skins`.",
+      "properties": {
+        "match": {
+          "default": "",
+          "description": "Regular expression searched for in the context and cluster names.",
+          "type": "string"
+        },
+        "skin": {
+          "default": "",
+          "description": "Skin to use: a file of `skins/`, or `system`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "Thresholds": {
       "description": "`thresholds:` section.",
       "properties": {
@@ -599,6 +624,7 @@
         },
         "metrics_interval_secs": 10,
         "restore_port_forwards": false,
+        "skins": [],
         "sync_kubectl_context": false,
         "views": {}
       },

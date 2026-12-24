@@ -108,6 +108,10 @@ impl Component for ViewStack {
         self.views.last().map_or_else(String::new, |v| v.title())
     }
 
+    fn frame_title(&self, theme: &crate::theme::Theme) -> Option<ratatui::text::Line<'static>> {
+        self.views.last().and_then(|v| v.frame_title(theme))
+    }
+
     fn owns_escape(&self) -> bool {
         self.views.last().is_some_and(|v| v.owns_escape())
     }

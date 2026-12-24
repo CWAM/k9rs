@@ -290,6 +290,8 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Theming:** per-cluster skin selected by a regex (#1487), the system 16-colour theme (#1234), correct truecolor and 256-colour detection under tmux (#4285).
 
+*Status:* done: `k9rs.skins`, the built-in `system` skin, and tmux is asked for the client's `RGB` feature. The tmux query is tested with a stand-in, not a real tmux.
+
 **Exit:**
 - Each P0 and P1 recommendation in [feature-requests.md §5](research/feature-requests.md#5-recommendations-for-k9rs) is shipped or explicitly deferred with a reason.
 - The Phase 1 performance budgets still hold.

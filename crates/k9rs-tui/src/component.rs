@@ -1,8 +1,10 @@
 //! The [`Component`] trait.
 
+use crate::theme::Theme;
 use k9rs_core::{Action, ObjectKey};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 
 use crate::input::MouseInput;
 
@@ -70,6 +72,12 @@ pub trait Component {
     /// Short title for the breadcrumb trail.
     fn title(&self) -> String {
         String::new()
+    }
+
+    /// The title of the view's frame, in the theme's title styles; `None` to
+    /// draw [`title`](Self::title) plainly.
+    fn frame_title(&self, _theme: &Theme) -> Option<Line<'static>> {
+        None
     }
 
     /// Footer key hints for this component.

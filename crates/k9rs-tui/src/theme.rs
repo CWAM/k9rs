@@ -183,6 +183,29 @@ impl Theme {
         }
     }
 
+    /// The terminal's own colours: its default foreground and background and
+    /// its 16-colour palette, nothing assumed about which is light or dark
+    /// (k9s #1234). Text on a highlight is reverse video.
+    pub fn system() -> Self {
+        let bold = Modifier::BOLD;
+        let reversed = Style::new().add_modifier(Modifier::REVERSED);
+        let fg = |c| Style::new().fg(c);
+        Self {
+            dialog_button: Style::new(),
+            dialog_button_focus: reversed,
+            match_: reversed.fg(Color::Yellow),
+            match_current: reversed.fg(Color::LightRed),
+            prompt: Style::new().add_modifier(bold),
+            crumb: Style::new(),
+            crumb_active: reversed.add_modifier(bold),
+            key_desc: Style::new(),
+            yaml_key: Some(fg(Color::Blue)),
+            yaml_value: Some(fg(Color::Green)),
+            yaml_colon: Some(Style::new()),
+            ..Self::default()
+        }
+    }
+
     /// Map a k9s skin onto a theme. Unset (empty) or unparseable skin colours
     /// keep the default value; `default` becomes the terminal's own colour.
     /// Mapping follows k9s `internal/config/styles.go` and `internal/ui`: table

@@ -9,7 +9,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::widgets::Block;
 
 use crate::chrome::{
-    ChromeOptions, Flash, FlashLevel, Header, draw_crumbs, draw_footer, frame_block,
+    ChromeOptions, Flash, FlashLevel, Header, draw_crumbs, draw_footer, frame_block, titled_block,
 };
 use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
@@ -287,7 +287,10 @@ impl Component for Shell {
         if crumbs_height > 0 {
             draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
         }
-        let block = frame_block(&self.stack.title(), &self.theme);
+        let block = match self.stack.frame_title(&self.theme) {
+            Some(title) => titled_block(title, &self.theme),
+            None => frame_block(&self.stack.title(), &self.theme),
+        };
         let inner = block.inner(body);
         frame.render_widget(block, body);
         self.stack.draw(frame, inner);
