@@ -276,28 +276,10 @@ impl Renderer {
             all_namespaces: self.all_ns,
             metrics,
         };
-        let render = |part: &[Arc<PackedObject>]| {
+        on_all_cores(objs, |part| {
             let mut out = Vec::with_capacity(part.len());
             for o in part {
                 self.render_into(&mut out, &o.value(), &rc);
-            }
-            out
-        };
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        if threads < 2 || objs.len() < PARALLEL_MIN {
-            return render(objs);
-        }
-        std::thread::scope(|s| {
-            let parts: Vec<_> = objs
-                .chunks(objs.len().div_ceil(threads))
-                .map(|part| s.spawn(move || render(part)))
-                .collect();
-            let mut out = Vec::with_capacity(objs.len());
-            for part in parts {
-                match part.join() {
-                    Ok(rows) => out.extend(rows),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                }
             }
             out
         })
@@ -316,27 +298,60 @@ impl Renderer {
             metrics,
         };
         let column = |i| self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
-        let mut out = Vec::new();
-        for o in objs {
-            let Some(row) = cache.get_mut(&packed_key(o)) else {
-                continue;
-            };
-            let mut cells = self.desc.render_metrics(&o.value(), &rc);
-            cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
-            if cells.is_empty() {
-                continue;
-            }
-            let mut new = Row::clone(row);
-            for (i, v) in cells {
-                if let Some(cell) = new.cells.get_mut(column(i)) {
-                    *cell = v;
+        let known: &RowCache = cache;
+        let changed = on_all_cores(objs, |part| {
+            part.iter()
+                .filter_map(|o| {
+                    let key = packed_key(o);
+                    let row = known.get(&key)?;
+                    let mut cells = self.desc.render_metrics(&o.value(), &rc);
+                    cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
+                    (!cells.is_empty()).then_some((key, cells))
+                })
+                .collect()
+        });
+        changed
+            .into_iter()
+            .filter_map(|(key, cells)| {
+                let row = cache.get_mut(&key)?;
+                let mut new = Row::clone(row);
+                for (i, v) in cells {
+                    if let Some(cell) = new.cells.get_mut(column(i)) {
+                        *cell = v;
+                    }
                 }
+                *row = Arc::new(new);
+                Some(Arc::clone(row))
+            })
+            .collect()
+    }
+}
+
+/// `f` over `objs`, a large set split over the available cores; the results
+/// keep the order of `objs`.
+fn on_all_cores<T: Send>(
+    objs: &[Arc<PackedObject>],
+    f: impl Fn(&[Arc<PackedObject>]) -> Vec<T> + Sync,
+) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if threads < 2 || objs.len() < PARALLEL_MIN {
+        return f(objs);
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let parts: Vec<_> = objs
+            .chunks(objs.len().div_ceil(threads))
+            .map(|part| s.spawn(move || f(part)))
+            .collect();
+        let mut out = Vec::with_capacity(objs.len());
+        for part in parts {
+            match part.join() {
+                Ok(results) => out.extend(results),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-            *row = Arc::new(new);
-            out.push(Arc::clone(row));
         }
         out
-    }
+    })
 }
 
 /// The rows last sent, kept so that a metrics poll only patches them.
@@ -429,7 +444,7 @@ pub async fn run(mut a: LiveArgs) {
     let mut last_fetch = Instant::now()
         .checked_sub(TABLE_REFETCH)
         .unwrap_or_else(Instant::now);
-    let mut metrics_now: Option<MetricsSet> = None;
+    let mut metrics_now: Option<Arc<MetricsSet>> = None;
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
     // A relist must not shrink a table already on screen: the view would drop
@@ -495,9 +510,9 @@ pub async fn run(mut a: LiveArgs) {
                 }
             }
             changed = metrics_changed(&mut a.metrics) => {
-                metrics_now = changed;
+                metrics_now = changed.map(Arc::new);
                 if a.pods.is_some() {
-                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                    pod_counts.fill(Arc::make_mut(metrics_now.get_or_insert_default()));
                 }
                 if cache.is_some() {
                     metrics_dirty = true;
@@ -507,7 +522,7 @@ pub async fn run(mut a: LiveArgs) {
             }
             Some(ev) = pod_event(&mut a.pods) => {
                 if pod_counts.apply(&ev) {
-                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                    pod_counts.fill(Arc::make_mut(metrics_now.get_or_insert_default()));
                     dirty_all = true;
                 }
             }
@@ -562,7 +577,7 @@ pub async fn run(mut a: LiveArgs) {
                     };
                     (all, changed)
                 };
-                let m = metrics_now.as_ref();
+                let m = metrics_now.as_deref();
                 let send = |delta| {
                     let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), delta));
                 };
@@ -578,7 +593,7 @@ pub async fn run(mut a: LiveArgs) {
                         let (renderer, metrics) = (r.clone(), metrics_now.clone());
                         let objs = all.clone();
                         let full = tokio::task::spawn_blocking(move || {
-                            renderer.rows(&objs, metrics.as_ref())
+                            renderer.rows(&objs, metrics.as_deref())
                         });
                         match full.await {
                             Ok(rows) => rows,
@@ -605,8 +620,21 @@ pub async fn run(mut a: LiveArgs) {
                     let mut rows = r.rows(&changed, m);
                     remember(&mut cache, &rows);
                     // After the changed rows are cached, so they compare equal.
-                    if metrics_dirty && let Some(cache) = &mut cache {
-                        rows.extend(r.metric_updates(&all, m, cache));
+                    // Off the runtime's workers: this parses every object.
+                    if metrics_dirty && let Some(mut known) = cache.take() {
+                        let (renderer, metrics) = (r.clone(), metrics_now.clone());
+                        let objs = all.clone();
+                        let patch = tokio::task::spawn_blocking(move || {
+                            let rows = renderer.metric_updates(&objs, metrics.as_deref(), &mut known);
+                            (rows, known)
+                        });
+                        match patch.await {
+                            Ok((patched, known)) => {
+                                rows.extend(patched);
+                                cache = Some(known);
+                            }
+                            Err(e) => std::panic::resume_unwind(e.into_panic()),
+                        }
                     }
                     if !rows.is_empty() {
                         send(Delta::Upsert(rows));
