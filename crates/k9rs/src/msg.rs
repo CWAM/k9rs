@@ -196,6 +196,8 @@ pub enum UiCmd {
     Busy(bool),
     /// Read-only mode was switched.
     ReadOnly(bool),
+    /// The table pushed next reports its sort here.
+    SortProbe(k9rs_tui::SortProbe),
     /// Sort the table pushed next by this column.
     PrepareSort {
         /// Column name.

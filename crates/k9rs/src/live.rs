@@ -10,6 +10,7 @@ use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscripti
 use k9rs_resources::{
     DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
 };
+use k9rs_tui::SortProbe;
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -80,6 +81,8 @@ pub struct LiveArgs {
     pub tx: UnboundedSender<Action>,
     /// API client (Table fallback).
     pub client: Client,
+    /// How the table is sorted, kept current by the view.
+    pub sort: SortProbe,
 }
 
 fn store_key(obj: &Value) -> Option<StoreKey> {
@@ -316,19 +319,44 @@ fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
     }
 }
 
-/// The [`FIRST_PAINT`] objects that sort first by `(name, namespace)`, the
-/// default order of a table: what its first screens will show.
-fn first_screen(objs: &[Arc<Value>]) -> Vec<Arc<Value>> {
-    fn name_key(o: &Value) -> (Option<&str>, Option<&str>) {
-        let text = |p| o.pointer(p).and_then(Value::as_str);
-        (text("/metadata/name"), text("/metadata/namespace"))
+impl Renderer {
+    /// The [`FIRST_PAINT`] objects that sort first as the table is sorted now
+    /// (`sort`: column name and whether descending; `None` is by name): what
+    /// its first screen will show. Only the sort column is computed, and the
+    /// objects are partitioned rather than sorted.
+    fn first_screen(
+        &self,
+        objs: &[Arc<Value>],
+        sort: Option<&(String, bool)>,
+        metrics: Option<&MetricsSet>,
+    ) -> Vec<Arc<Value>> {
+        if objs.len() <= FIRST_PAINT {
+            return objs.to_vec();
+        }
+        let rc = RenderCtx {
+            all_namespaces: self.all_ns,
+            metrics,
+        };
+        let columns = self.desc.column_specs(self.all_ns);
+        let find = |name: &str| {
+            columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(name))
+        };
+        // A column the descriptor does not have (`PF`) falls back to the name.
+        let (column, descending) = sort
+            .and_then(|(name, desc)| Some((find(name)?, *desc)))
+            .unwrap_or_else(|| (find("NAME").unwrap_or(0), false));
+        let mut keyed: Vec<(Row, &Arc<Value>)> = objs
+            .iter()
+            .filter_map(|o| Some((self.desc.render_column(o, column, &rc)?, o)))
+            .collect();
+        if keyed.len() > FIRST_PAINT {
+            keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.sort_cmp(&b.0, 0, descending));
+            keyed.truncate(FIRST_PAINT);
+        }
+        keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
     }
-    let mut keyed: Vec<_> = objs.iter().map(|o| (name_key(o), o)).collect();
-    if keyed.len() > FIRST_PAINT {
-        keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.cmp(&b.0));
-        keyed.truncate(FIRST_PAINT);
-    }
-    keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
 }
 
 /// Run until the subscription closes (or the task is aborted).
@@ -532,7 +560,9 @@ pub async fn run(mut a: LiveArgs) {
                     let first_paint = reset && !painted && large;
                     let rows = if reset && large {
                         if first_paint {
-                            send(Delta::Reset(r.rows(&first_screen(&all), m)));
+                            let sort = a.sort.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                            let first = r.first_screen(&all, sort.as_ref(), m);
+                            send(Delta::Reset(r.rows(&first, m)));
                         }
                         // Off the runtime's workers: blocking one here can hold
                         // back the timer that draws the frame just sent.
@@ -664,6 +694,7 @@ mod tests {
             store: Arc::default(),
             tx,
             client: k9rs_testkit::fake_api::mock_client().0,
+            sort: SortProbe::default(),
         })));
         let list = || {
             let objs = (0..PARALLEL_MIN).map(|i| shared_pod(&format!("p{i:05}"), "ns"));
@@ -687,6 +718,53 @@ mod tests {
         }
         assert_eq!(sizes, [FIRST_PAINT, PARALLEL_MIN, PARALLEL_MIN]);
         drop(task);
+    }
+
+    #[test]
+    fn the_first_screen_follows_the_sort() {
+        let registry = Registry::builtin();
+        let desc = registry.get(&Gvr::pods()).expect("pods");
+        let r = Renderer {
+            desc: Arc::new(desc.clone()),
+            view_gvr: Gvr::pods(),
+            all_ns: true,
+            containers: false,
+            marks: None,
+            resource: "pods".into(),
+        };
+        // Names ascend while ages descend: the newest pods are the last names.
+        let objs: Vec<Arc<Value>> = (0..FIRST_PAINT * 3)
+            .map(|i| {
+                Arc::new(json!({"metadata": {
+                    "name": format!("p{i:05}"), "namespace": "ns",
+                    "creationTimestamp": format!("2026-01-01T{:02}:{:02}:00Z", i / 60, i % 60),
+                }}))
+            })
+            .collect();
+        let names = |sort: Option<(&str, bool)>| {
+            let sort = sort.map(|(c, d)| (c.to_owned(), d));
+            let mut names: Vec<String> = r
+                .first_screen(&objs, sort.as_ref(), None)
+                .iter()
+                .map(|o| store_key(o).expect("named").1)
+                .collect();
+            names.sort();
+            (
+                names.len(),
+                names.first().cloned().unwrap_or_default(),
+                names.last().cloned().unwrap_or_default(),
+            )
+        };
+        let n = FIRST_PAINT;
+        let first = (n, "p00000".to_owned(), format!("p{:05}", n - 1));
+        let last = (n, format!("p{:05}", 2 * n), format!("p{:05}", 3 * n - 1));
+        assert_eq!(r.first_screen(&objs[..3], None, None).len(), 3);
+        assert_eq!(names(None), first);
+        assert_eq!(names(Some(("NAME", true))), last);
+        // Youngest ages on top is timestamps descending.
+        assert_eq!(names(Some(("AGE", true))), last);
+        assert_eq!(names(Some(("AGE", false))), first);
+        assert_eq!(names(Some(("PF", false))), first);
     }
 
     #[test]
@@ -733,23 +811,6 @@ mod tests {
             "metadata": {"name": name, "namespace": ns},
             "spec": {"containers": [{"name": "c"}]},
         }))
-    }
-
-    #[test]
-    fn first_screen_is_the_start_of_the_default_order() {
-        let objs: Vec<_> = (0..FIRST_PAINT * 3)
-            .rev()
-            .map(|i| shared_pod(&format!("p{i:05}"), "ns"))
-            .collect();
-        let mut names: Vec<_> = first_screen(&objs)
-            .iter()
-            .filter_map(|o| store_key(o).map(|k| k.1))
-            .collect();
-        names.sort();
-        assert_eq!(names.len(), FIRST_PAINT);
-        assert_eq!(names[0], "p00000");
-        assert_eq!(names[FIRST_PAINT - 1], format!("p{:05}", FIRST_PAINT - 1));
-        assert_eq!(first_screen(&objs[..3]).len(), 3);
     }
 
     #[test]

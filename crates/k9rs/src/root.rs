@@ -142,6 +142,7 @@ pub struct Root {
     prepared: Prepared,
     /// Initial sort of the next table (column, newest first).
     sort: Option<(String, bool)>,
+    sort_probe: Option<k9rs_tui::SortProbe>,
     /// A key the command palette asked for.
     replay: Option<Key>,
     /// Tells the app a table's background job has finished.
@@ -193,6 +194,7 @@ impl Root {
             read_only: false,
             prepared: Prepared::default(),
             sort: None,
+            sort_probe: None,
             replay: None,
             wake: None,
             hotkeys: Arc::default(),
@@ -410,6 +412,9 @@ impl Root {
                     if let Some((column, newest_first)) = self.sort.take() {
                         v = v.with_sort(column, newest_first);
                     }
+                    if let Some(probe) = self.sort_probe.take() {
+                        v = v.with_sort_probe(probe);
+                    }
                     if let Some((ns, name)) = prepared.selected {
                         v = v.with_selection(ns, name);
                     }
@@ -496,6 +501,7 @@ impl Root {
                     self.sync_hints();
                 }
                 UiCmd::Prefs(prefs) => self.set_prefs(prefs),
+                UiCmd::SortProbe(probe) => self.sort_probe = Some(probe),
                 UiCmd::PrepareSort {
                     column,
                     newest_first,

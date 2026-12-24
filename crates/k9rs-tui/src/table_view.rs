@@ -1,7 +1,7 @@
 //! [`TableView`]: a resource list with sorting, filtering, marks and a cursor.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use k9rs_core::{Action, ColumnSpec, ConnState, Delta, Gvr, Key, ObjectKey, Row, Timestamp};
 use k9rs_filter::{FilterError, FilterSpec};
@@ -52,6 +52,10 @@ impl RowSource for View<'_> {
     }
 }
 
+/// How a table is sorted (column name, descending), shared with whoever feeds
+/// it so that it can order a partial first screen the same way.
+pub type SortProbe = Arc<Mutex<Option<(String, bool)>>>;
+
 /// A table of one resource type. Feed it [`Action::SetColumns`] and
 /// [`Action::TableDelta`] for its [`Gvr`].
 #[allow(clippy::struct_excessive_bools)]
@@ -71,6 +75,8 @@ pub struct TableView {
     interactive_threshold: usize,
     pending_relayout: bool,
     sort: Option<SortIndicator>,
+    /// Told how the table is sorted.
+    sort_probe: Option<SortProbe>,
     /// Sort to apply when the columns arrive (column name, direction).
     initial_sort: Option<(String, SortDir)>,
     /// Column the cursor is on for `shift-o` and the column keys (k9s "selected
@@ -119,6 +125,7 @@ impl TableView {
             interactive_threshold: INTERACTIVE_THRESHOLD,
             pending_relayout: false,
             sort: None,
+            sort_probe: None,
             initial_sort: None,
             selected_column: 0,
             wide: false,
@@ -161,6 +168,26 @@ impl TableView {
     /// Change the title after construction.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Keep `probe` up to date with the sort column and direction.
+    #[must_use]
+    pub fn with_sort_probe(mut self, probe: SortProbe) -> Self {
+        self.sort_probe = Some(probe);
+        self
+    }
+
+    fn publish_sort(&self) {
+        let Some(probe) = &self.sort_probe else {
+            return;
+        };
+        let sort = self.sort.and_then(|s| {
+            let column = self.columns.get(s.column)?;
+            Some((column.name.clone(), s.dir == SortDir::Desc))
+        });
+        if sort.is_some() {
+            *probe.lock().unwrap_or_else(PoisonError::into_inner) = sort;
+        }
     }
 
     /// Sort by the column named `column` once the columns are known;
@@ -497,6 +524,7 @@ impl TableView {
         };
         self.sort = Some(SortIndicator { column: col, dir });
         self.selected_column = col;
+        self.publish_sort();
         self.rebuild(false);
         Vec::new()
     }
@@ -709,6 +737,7 @@ impl Component for TableView {
                         dir: SortDir::Asc,
                     });
                 }
+                self.publish_sort();
                 // The cursor starts on the sort column, as in k9s.
                 self.selected_column = self.sort.map_or(self.name_column(), |s| s.column);
                 self.fix_selected_column();

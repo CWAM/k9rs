@@ -54,7 +54,7 @@ pub use keymap::{Context, KeySpec, Keymap, Preset};
 pub use log_view::{LogLine, LogStatus, LogView, LogViewConfig};
 pub use prompt::{Prompt, PromptMode};
 pub use shell::Shell;
-pub use table_view::TableView;
+pub use table_view::{SortProbe, TableView};
 pub use theme::Theme;
 pub use tree_view::TreeView;
 pub use view_stack::ViewStack;

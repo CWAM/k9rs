@@ -1112,6 +1112,16 @@ impl AppController {
         let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
             .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
+        // The configured sort, until the view reports the user's.
+        let configured = containers_of
+            .is_none()
+            .then(|| self.cfg.sorts.get(&data_gvr))
+            .flatten()
+            .map(|s| {
+                let newest_first = s.descending(&self.cfg.registry, &data_gvr);
+                (s.column.clone(), newest_first)
+            });
+        let sort = k9rs_tui::SortProbe::new(std::sync::Mutex::new(configured.clone()));
         let args = LiveArgs {
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
@@ -1128,8 +1138,8 @@ impl AppController {
             store: store.clone(),
             tx: self.actions.clone(),
             client: live.session.client().clone(),
+            sort: sort.clone(),
         };
-        let containers_of_kind = containers_of.as_ref().map(|_| ());
         let task = tokio::spawn(live::run(args));
         self.views.push(ViewState {
             kind: ViewKind::Table,
@@ -1151,14 +1161,13 @@ impl AppController {
             loc: None,
             mixed: Vec::new(),
         });
-        if containers_of_kind.is_none()
-            && let Some(sort) = self.cfg.sorts.get(&data_gvr)
-        {
+        if let Some((column, newest_first)) = configured {
             self.ui(UiCmd::PrepareSort {
-                column: sort.column.clone(),
-                newest_first: sort.descending(&self.cfg.registry, &data_gvr),
+                column,
+                newest_first,
             });
         }
+        self.ui(UiCmd::SortProbe(sort));
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
             title,
