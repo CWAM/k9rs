@@ -13,6 +13,8 @@ pub struct KeyHint {
     pub key: String,
     /// e.g. `"half page down"`.
     pub desc: String,
+    /// The key is bound but refused here (RBAC): drawn greyed out.
+    pub denied: bool,
 }
 
 impl KeyHint {
@@ -21,7 +23,15 @@ impl KeyHint {
         Self {
             key: format!("<{key}>"),
             desc: desc.into(),
+            denied: false,
         }
+    }
+
+    /// Mark the hint as refused to this user.
+    #[must_use]
+    pub fn denied(mut self) -> Self {
+        self.denied = true;
+        self
     }
 }
 

@@ -6,7 +6,8 @@
 //! [`k9rs_core::Quantity::parse`] to interpret them.
 //!
 //! A missing or unreachable metrics-server (`404`, `503`, `403`) is not an error:
-//! the state becomes [`MetricsState::Unavailable`] and polling continues, so metrics
+//! the state becomes [`MetricsState::Unavailable`] (or [`MetricsState::Forbidden`]
+//! for `403`) and polling continues, so metrics
 //! appear when the server comes up.
 
 use std::collections::HashMap;
@@ -107,8 +108,11 @@ pub enum MetricsState {
     /// No answer yet.
     #[default]
     Pending,
-    /// metrics-server is absent, not ready or not permitted.
+    /// metrics-server is absent or not ready.
     Unavailable,
+    /// RBAC refuses the list (`403`). Polling goes on, so usage appears once
+    /// it is granted.
+    Forbidden,
     /// Latest pod metrics.
     Pods(Arc<Vec<PodMetrics>>),
     /// Latest node metrics.
@@ -158,12 +162,12 @@ impl MetricsClient {
 
     /// One-shot pod metrics. `Ok(None)` when metrics are unavailable.
     pub async fn fetch_pods(&self, namespace: Option<&str>) -> Result<Option<Vec<PodMetrics>>> {
-        fetch_pods(&self.client, namespace).await
+        fetch_pods(&self.client, namespace).await.map(Result::ok)
     }
 
     /// One-shot node metrics. `Ok(None)` when metrics are unavailable.
     pub async fn fetch_nodes(&self) -> Result<Option<Vec<NodeMetrics>>> {
-        fetch_nodes(&self.client).await
+        fetch_nodes(&self.client).await.map(Result::ok)
     }
 
     /// Start (or join) polling `target`. Polling stops when every subscription for
@@ -229,6 +233,18 @@ impl Drop for MetricsSubscription {
     }
 }
 
+/// The state after a poll answered.
+fn state_of<T>(
+    answer: std::result::Result<Vec<T>, u16>,
+    found: fn(Arc<Vec<T>>) -> MetricsState,
+) -> MetricsState {
+    match answer {
+        Ok(items) => found(Arc::new(items)),
+        Err(403) => MetricsState::Forbidden,
+        Err(_) => MetricsState::Unavailable,
+    }
+}
+
 async fn poll_loop(
     client: Client,
     target: MetricsTarget,
@@ -240,16 +256,12 @@ async fn poll_loop(
     loop {
         tick.tick().await;
         let state = match &target {
-            MetricsTarget::Pods(ns) => fetch_pods(&client, ns.as_deref()).await.map(|o| {
-                o.map_or(MetricsState::Unavailable, |v| {
-                    MetricsState::Pods(Arc::new(v))
-                })
-            }),
-            MetricsTarget::Nodes => fetch_nodes(&client).await.map(|o| {
-                o.map_or(MetricsState::Unavailable, |v| {
-                    MetricsState::Nodes(Arc::new(v))
-                })
-            }),
+            MetricsTarget::Pods(ns) => fetch_pods(&client, ns.as_deref())
+                .await
+                .map(|o| state_of(o, MetricsState::Pods)),
+            MetricsTarget::Nodes => fetch_nodes(&client)
+                .await
+                .map(|o| state_of(o, MetricsState::Nodes)),
         };
         match state {
             Ok(s) => {
@@ -261,7 +273,10 @@ async fn poll_loop(
     }
 }
 
-async fn fetch_pods(client: &Client, namespace: Option<&str>) -> Result<Option<Vec<PodMetrics>>> {
+/// The items, or the status that says there are no metrics to be had.
+type Listed<T> = std::result::Result<Vec<T>, u16>;
+
+async fn fetch_pods(client: &Client, namespace: Option<&str>) -> Result<Listed<PodMetrics>> {
     let path = match namespace {
         Some(ns) => format!("{BASE}/namespaces/{ns}/pods"),
         None => format!("{BASE}/pods"),
@@ -269,20 +284,20 @@ async fn fetch_pods(client: &Client, namespace: Option<&str>) -> Result<Option<V
     fetch_list(client, &path).await
 }
 
-async fn fetch_nodes(client: &Client) -> Result<Option<Vec<NodeMetrics>>> {
+async fn fetch_nodes(client: &Client) -> Result<Listed<NodeMetrics>> {
     fetch_list(client, &format!("{BASE}/nodes")).await
 }
 
 async fn fetch_list<T: serde::de::DeserializeOwned>(
     client: &Client,
     path: &str,
-) -> Result<Option<Vec<T>>> {
+) -> Result<Listed<T>> {
     let req = http::Request::get(path)
         .body(Vec::new())
         .map_err(|e| Error::Discovery(e.to_string()))?;
     match client.request::<ItemList<T>>(req).await {
-        Ok(list) => Ok(Some(list.items)),
-        Err(kube::Error::Api(s)) if matches!(s.code, 403 | 404 | 503) => Ok(None),
+        Ok(list) => Ok(Ok(list.items)),
+        Err(kube::Error::Api(s)) if matches!(s.code, 403 | 404 | 503) => Ok(Err(s.code)),
         Err(e) => Err(e.into()),
     }
 }

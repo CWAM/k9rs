@@ -31,6 +31,7 @@ pub mod diff_view;
 pub mod drafts;
 pub mod drill;
 pub mod editor;
+pub mod event_marks;
 pub mod events_tab;
 pub mod favorites;
 pub mod helm_view;

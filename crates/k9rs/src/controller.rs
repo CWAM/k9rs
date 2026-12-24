@@ -13,7 +13,7 @@ use k9rs_core::{
 };
 use k9rs_kube::{
     AccessCache, ClusterSession, ConnectOptions, Discovery, DiscoveryWatcher, Kubeconfigs,
-    MetricsClient, MetricsConfig, MetricsTarget, PermissionWatcher, fetch,
+    MetricsClient, MetricsConfig, PermissionWatcher, fetch,
 };
 use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
@@ -29,6 +29,7 @@ use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
+use crate::event_marks;
 use crate::favorites::Favorites;
 use crate::history::{History, Location, Target};
 use crate::hotkeys::Hotkeys;
@@ -243,6 +244,8 @@ struct ViewState {
     loc: Option<Location>,
     /// Mixed views: the kinds and their objects.
     mixed: nav::MixedStores,
+    /// Views of several kinds: what RBAC lets them show.
+    limits: Option<gaps::Limits>,
 }
 
 /// The content of a YAML or describe view.
@@ -298,6 +301,8 @@ pub struct AppController {
     recent: Recent,
     next_id: u64,
     show_managed: bool,
+    /// The `EV` column as last toggled; `None` follows `ui.eventMarkers`.
+    event_marks: Option<bool>,
     /// Favourite namespaces of the connected context.
     favorites: Favorites,
     /// How each table view (by view GVR) restricts its rows, to reopen it in
@@ -379,6 +384,7 @@ impl AppController {
             recent: Recent::default(),
             next_id: 1,
             show_managed: false,
+            event_marks: None,
             favorites: Favorites::default(),
             filters: HashMap::new(),
             pick: None,
@@ -505,6 +511,7 @@ impl AppController {
             CtlMsg::Depth(n) => {
                 self.views.truncate(n.max(1));
                 self.closed_views();
+                self.recheck_limits().await;
             }
             CtlMsg::Snapshot { filter, selected } => self.snapshot(filter, selected),
             CtlMsg::Back => self.history_back().await,
@@ -571,6 +578,10 @@ impl AppController {
     async fn key(&mut self, press: Press, selection: Selection) {
         let key = press.key;
         if press.builtin && self.extra_key(&press, &selection).await {
+            return;
+        }
+        if matches!(self.views.last().map(|v| &v.kind), Some(ViewKind::Tree)) {
+            self.node_key(press, selection).await;
             return;
         }
         if let (Some(live), Some(Special::Forwards)) =
@@ -892,7 +903,7 @@ impl AppController {
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
-            Command::Pulses(ns) => self.open_pulses(ns),
+            Command::Pulses(ns) => self.open_pulses(ns).await,
             Command::Capacity(ns) => self.open_capacity(ns),
             Command::Pipe => self.ask_pipe(),
             Command::Jaq => self.ask_jaq(),
@@ -956,11 +967,14 @@ impl AppController {
 
     async fn open_resource_cmd(&mut self, r: ResourceCmd) {
         if crate::helm_view::is_helm_alias(&r.resource) {
-            self.open_helm(r);
+            self.open_helm(r).await;
             return;
         }
         let ns = r.namespace.clone();
-        if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
+        if self
+            .open_kinds(&r.resource, ns.clone(), r.filter.clone())
+            .await
+        {
             return;
         }
         let filter = r
@@ -1072,20 +1086,7 @@ impl AppController {
             .as_ref()
             .map_or(DataSource::ServerTable, |d| d.source());
         let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
-        let uses_metrics = desc.as_ref().is_some_and(|d| d.uses_metrics());
-        let metrics = listed
-            .scopes()
-            .iter()
-            // Nodes are cluster-wide; pods are asked for namespace by namespace,
-            // which is all a namespaced user may do.
-            .map(|s| match (data_gvr.resource.as_str(), s) {
-                ("nodes", _) => MetricsTarget::Nodes,
-                (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
-                _ => MetricsTarget::Pods(None),
-            })
-            .filter(|_| uses_metrics)
-            .map(|target| live.metrics.subscribe(target))
-            .collect();
+        let metrics = nav::metrics(live, desc.as_deref(), &data_gvr, &listed);
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {
@@ -1115,7 +1116,18 @@ impl AppController {
         let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
             .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
+        let marked =
+            self.marks_events() && containers_of.is_none() && data_gvr.resource != "events";
+        let warnings = live
+            .discovery
+            .get(&data_gvr)
+            .filter(|_| marked)
+            .map(|info| {
+                let client = live.session.client();
+                event_marks::watch(client, &info.kind, &listed.scopes(), self.actions.clone())
+            });
         let args = LiveArgs {
+            warnings,
             view_gvr: vg.clone(),
             data_gvr: data_gvr.clone(),
             scope: scope.clone(),
@@ -1153,6 +1165,7 @@ impl AppController {
             task: Some(TaskGuard(task)),
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         if containers_of_kind.is_none()
             && let Some(sort) = self.cfg.sorts.get(&data_gvr)
@@ -1181,19 +1194,53 @@ impl AppController {
         self.record(target, listed);
     }
 
-    /// What the action layer needs to know about the top table.
+    /// What the action layer needs to know about the top table. A mixed view
+    /// gets the context of its first kind, with all of them as
+    /// [`ViewCtx::peers`].
     fn view_ctx(&self) -> Option<ViewCtx> {
-        let live = self.live.as_ref()?;
         let top = self.views.last()?;
         if !matches!(top.kind, ViewKind::Table) {
             return None;
         }
+        if top.special == Special::Mixed {
+            let peers: Vec<ViewCtx> = top
+                .mixed
+                .iter()
+                .filter_map(|(gvr, store)| {
+                    self.kind_ctx(top, gvr, store.clone(), self.descriptor(gvr), true)
+                })
+                .collect();
+            let first = peers.first()?.clone();
+            return Some(ViewCtx {
+                peers: peers.into(),
+                ..first
+            });
+        }
         let plain = top.special == Special::None && top.containers_of.is_none();
-        let pod = top.containers_of.clone();
-        let info = live.discovery.get(&top.gvr);
+        let descriptor = if plain {
+            self.descriptor(&top.gvr)
+        } else if top.containers_of.is_some() {
+            self.descriptor(&Registry::containers_gvr())
+        } else {
+            None
+        };
+        self.kind_ctx(top, &top.gvr, top.store.clone(), descriptor, plain)
+    }
+
+    /// The context for rows of `gvr` shown in `top`.
+    fn kind_ctx(
+        &self,
+        top: &ViewState,
+        gvr: &Gvr,
+        store: Arc<Mutex<Store>>,
+        descriptor: Option<Arc<Descriptor>>,
+        plain: bool,
+    ) -> Option<ViewCtx> {
+        let live = self.live.as_ref()?;
+        let info = live.discovery.get(gvr);
         let mut short_names = info.map(|i| i.short_names.clone()).unwrap_or_default();
         for (alias, target) in &self.cfg.aliases {
-            if self.resolve(target).as_ref() == Some(&top.gvr) {
+            if self.resolve(target).as_ref() == Some(gvr) {
                 short_names.push(alias.clone());
             }
         }
@@ -1212,16 +1259,10 @@ impl AppController {
         });
         Some(ViewCtx {
             view_gvr: top.view_gvr.clone(),
-            gvr: top.gvr.clone(),
-            descriptor: if plain {
-                self.descriptor(&top.gvr)
-            } else if pod.is_some() {
-                self.descriptor(&Registry::containers_gvr())
-            } else {
-                None
-            },
+            gvr: gvr.clone(),
+            descriptor,
             scope_ns: top.scope_ns.clone(),
-            store: top.store.clone(),
+            store,
             client: live.session.client().clone(),
             discovery: live.discovery.clone(),
             access: live.access.clone(),
@@ -1236,12 +1277,13 @@ impl AppController {
                 kubeconfig,
             },
             plain,
-            pod,
+            pod: top.containers_of.clone(),
             exec: ExecEnv {
                 settings: self.cfg.exec.clone(),
                 config_dir: self.cfg.config_dir.clone(),
                 forwards: Some(live.forwards.forwards()),
             },
+            peers: Arc::from([]),
         })
     }
 
@@ -1282,6 +1324,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
@@ -1375,6 +1418,7 @@ impl AppController {
             ("{port_forward}", "port-forward"),
             ("{delete} (:pf)", "stop a port-forward"),
             ("{table.xray}", "relationship tree of the selected object"),
+            ("{table.warnings}", "mark rows with recent warning events"),
             (
                 "{table.explain} / :explain <kind>[.field]",
                 "schema browser: enter into, backspace up, / search fields",
@@ -1583,13 +1627,14 @@ impl AppController {
                 crate::helm_view::Page::Releases,
                 scope,
                 crate::helm_view::SharedHelm::default(),
-            );
+            )
+            .await;
             return;
         }
         if let Some(Target::Mixed { title, kinds }) = top.loc.as_ref().map(|l| l.target.clone()) {
             self.replace_top();
             let scope = self.active();
-            self.open_mixed_again(title, kinds, scope);
+            self.open_mixed_again(title, kinds, scope).await;
             return;
         }
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
@@ -1624,6 +1669,10 @@ impl AppController {
 
     async fn select(&mut self, key: &str, intent: Intent) {
         let Some(top) = self.views.last() else { return };
+        if matches!(top.kind, ViewKind::Tree) {
+            self.node_select(key, intent).await;
+            return;
+        }
         if !matches!(top.kind, ViewKind::Table) {
             return;
         }
@@ -1699,9 +1748,8 @@ impl AppController {
             top.store_lookup(&lookup)
         };
         if row_kind.is_some() {
-            // Mixed views watch whole objects, except kinds without a
-            // descriptor.
-            partial = self.descriptor(&gvr).is_none();
+            // Mixed views watch what their rows need, as tables do.
+            partial = !crate::multi::needs_objects(self.descriptor(&gvr).as_deref());
         }
         // A partial store holds only what the rows show: GET the object.
         let obj = if let Some(l) = self.live.as_ref().filter(|_| partial) {
@@ -1719,6 +1767,22 @@ impl AppController {
             };
             obj
         };
+        self.open_intent(intent, gvr, obj, key, in_containers, ns)
+            .await;
+    }
+
+    /// Show what `intent` asks for of `obj`, a `gvr` called `key` (`ns/name`).
+    async fn open_intent(
+        &mut self,
+        intent: Intent,
+        gvr: Gvr,
+        obj: Arc<Value>,
+        key: &str,
+        in_containers: bool,
+        ns: Option<String>,
+    ) {
+        // The name of the row, which in a container list is the container.
+        let name = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
         match intent {
             Intent::Yaml | Intent::Describe => {
                 let related = if intent == Intent::Describe {
@@ -1800,6 +1864,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushDetail { title, text });
     }
@@ -1823,6 +1888,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushDetail {
             title: title.to_owned(),
@@ -1957,6 +2023,7 @@ impl AppController {
             task: None,
             loc: None,
             mixed: Vec::new(),
+            limits: None,
         });
         self.ui(UiCmd::PushLog(shared));
     }

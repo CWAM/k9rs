@@ -243,3 +243,34 @@ fn switching_context_applies_that_contexts_skin() {
     s.term.expect("crashloop");
     assert_eq!(s.term.background(30, 100), plain);
 }
+
+#[test]
+fn shift_w_marks_the_rows_with_recent_warnings() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.expect_gone(" EV ");
+    s.term.send("W");
+    s.term.expect(" EV ");
+    let marked =
+        |screen: &str, name: &str| screen.lines().any(|l| l.contains(name) && l.contains('⚠'));
+    s.term
+        .wait_until(k9rs_e2e::pty::WAIT, |sc| {
+            marked(sc, "crashloop") && !marked(sc, "db-0")
+        })
+        .expect("the crashlooping pod is marked");
+    s.term.send("W");
+    s.term.expect_gone(" EV ");
+}
+
+#[test]
+fn event_markers_can_be_on_from_the_start() {
+    let Some(s) = start_with(|home| {
+        config(home, "config.yaml", "k9s:\n  ui:\n    eventMarkers: true\n");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect(" EV ");
+    s.term.expect("⚠");
+}

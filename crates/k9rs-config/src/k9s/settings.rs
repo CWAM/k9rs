@@ -122,6 +122,9 @@ pub struct UiSettings {
     pub use_full_gvr_title: bool,
     /// Invert the colours.
     pub invert: bool,
+    /// Mark rows with recent `Warning` events in an `EV` column (k9rs). Costs
+    /// an events watch per open table.
+    pub event_markers: bool,
 }
 
 /// `shellPod:` section.

@@ -159,7 +159,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - exec-credential and OIDC auth that never blocks the UI, with timeouts and an MFA prompt passed through (#2048)
   - a limited-RBAC degraded mode (#724, #2687)
   - kubeconfig files watched and reloaded live
-  - *Partial:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends the plugin and reports the failed connection (tested on Linux only). Limited RBAC: single-kind tables fall back to the namespaces you may list (context default and favourites, or the ones you chose); mixed views, xray, Helm, pulses and metrics do not fall back yet. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
+  - *Partial:* all of these work against the fake API, none has been tried on a real cluster. Credential plugins run without a terminal first; if that fails (or `interactiveMode: Always`) the UI is suspended and the plugin is run with it. A plugin that prompts again at token expiry is re-run the same way, at most every 30 s. Ctrl-C at such a prompt ends the plugin and reports the failed connection (tested on Linux only). Limited RBAC: tables, mixed views, xray, Helm and pulses fall back to the namespaces you may list (context default and favourites, or the ones you chose), leave out what you may not list and say so; refused usage metrics are reported. `:capacity` does not fall back. When the current context's cluster changes (not just its credentials), k9rs reconnects and the view stack starts over.
 - [x] **First-run import ([ADR-0005](adr/0005-k9s-config-compatibility.md)):** discover k9s config (all platform paths plus legacy `~/.k9s`) and kubeconfigs (`$KUBECONFIG`, `~/.kube/*`). Show an import preview, then copy settings into k9rs config and reference kubeconfigs by path. `k9rs config import [--update|--yes|--no-import]`
   - *Note:* `config import --update` shows what changed and asks before applying; `--no-import` is a top-level flag only. Imported `hotkeys.yaml` and `jumps.yaml` are applied (see Phase 2).
 - [x] **Discovery:**
@@ -171,7 +171,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - `metadata_watcher` for kinds whose columns need only metadata (fixes #4248 secrets)
   - incremental row deltas, batched per frame
   - every source of change covered, including CRDs, metrics, RBAC, kubeconfig files and connection loss (see [the change-detection table](adr/0001-watch-driven-data-plane.md#how-each-kind-of-change-is-detected))
-  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. Secrets, config maps and kinds whose columns are all metadata are watched metadata-only (secrets and config maps take their other columns from the server `Table`); mixed views, xray and pulses still watch whole objects. Kubeconfig changes are watched. Changes to Roles and bindings drop cached access answers and update hints and RBAC-limited tables (where they cannot be watched, answers expire after a minute).
+  - *Partial:* shared watches and batched deltas work, CRD and metrics changes are picked up. Secrets, config maps and kinds whose columns are all metadata are watched metadata-only (secrets and config maps take their other columns from the server `Table`), in mixed views and xray too; pulses watches neither. Kubeconfig changes are watched. Changes to Roles and bindings drop cached access answers and update hints and RBAC-limited views (where they cannot be watched, answers expire after a minute).
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind falls back to the server-side `Table` (printer columns), so CRDs work on day one
@@ -188,7 +188,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - YAML with syntect highlighting and `kubectl describe` style descriptions, search with `n`/`N`, and copy that keeps brackets intact (#4379)
   - secret decode toggle (#1017, #4080)
 - [x] **Events view** and an events tab per resource (#784, #1678).
-  - *Note:* `:events` lists events, `d` describe ends with the object's events and `shift-e` opens a live table of them. There is no per-row event marker column.
+  - *Note:* `:events` lists events, `d` describe ends with the object's events and `shift-e` opens a live table of them. `shift-w` (or `ui.eventMarkers`) adds an `EV` column to single-kind tables that marks objects with a `Warning` event in the last hour.
 - [x] **Header and status bar:** context, cluster, version and RBAC badge; cluster name in the terminal title (#1037).
 - [ ] **Errors** shown in the UI. Config validation errors appear with line and column (miette).
   - *Partial:* runtime errors reach the status line; problems in `config.yaml`, the companion files and the current context's config are announced at startup and listed with line and column by `:warnings`. Enter on a row shows the offending line. Files are re-checked while running with `ui.reactive`.
@@ -228,7 +228,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - a list of active forwards with auto-reconnect
   - Pods, containers, services and workloads, the `PF` marker, k9s's port annotations, `:pf`, auto-reconnect and opt-in restore. Tested against the fake API, not a real cluster.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are refused with a reason when pressed, not greyed out.
+  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are greyed out in the footer and command palette and refused with a reason when pressed. Not run against a real cluster.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)
@@ -269,13 +269,13 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Multi-scope views**
 - [x] Choose several namespaces at once (#1679): `:pods a,b`, `-n a,b`, multi-select in `:ns`.
-- [x] Mixed-kind views (#771) — "workloads" generalised to any user-defined set of kinds: `:pods,svc`, `:workloads`, `k9rs.views`. No mutating actions in mixed views yet.
+- [x] Mixed-kind views (#771) — "workloads" generalised to any user-defined set of kinds: `:pods,svc`, `:workloads`, `k9rs.views`. Rows take the actions and plugins of their own kind; pod and node rows show CPU and MEM.
 
 **Insight**
 - [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
   - *Partial:* `:pulses` dashboard and `:capacity` view work; per-pod sparklines and ephemeral-storage columns not yet.
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
-  - *Partial:* `:xray` and `X` show a tree; it is not proven for arbitrary kinds, and node entries only open YAML.
+  - *Partial:* `:xray` and `X` show a tree whose nodes take the table actions; custom resources are found in the root's API group and through `ownerReferences` (at most 12 kinds). A custom resource that owns nothing and hangs under a built-in root is not found, and it is not proven for arbitrary kinds.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
   - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as do `:diff` (both objects) and the Helm revision diff.
 - [x] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512): `:explain` or `ctrl-o`.

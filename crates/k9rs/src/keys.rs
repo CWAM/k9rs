@@ -75,6 +75,7 @@ const TABLE: Fixed = &[
     ("table.copy", &["c"]),
     ("table.xray", &["shift-x"]),
     ("table.explain", &["ctrl-o"]),
+    ("table.warnings", &["shift-w"]),
     ("table.save", &["ctrl-s"]),
     ("namespace.all", &["0"]),
     ("namespace.favorite_1", &["1"]),
@@ -591,6 +592,16 @@ impl Keys {
             format!("it belongs under `{}:`", elsewhere.join("` or `"))
         };
         format!("{at}: unknown action `{id}`; {hint}")
+    }
+
+    /// Does a view of `scope` itself (or every view) use `key`?
+    #[must_use]
+    pub fn binds(&self, scope: Scope, key: Key) -> bool {
+        let key = normalize(key);
+        self.entries
+            .iter()
+            .filter(|e| e.scope == scope || e.scope == Scope::Global)
+            .any(|e| e.holds(key) || e.has_default(key))
     }
 
     /// What `key` means in a view of `scope` (for tables, of `resource`).

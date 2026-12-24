@@ -5,7 +5,7 @@ use crate::keys::Press;
 use crate::multi::Namespaces;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
 use k9rs_helm::Driver;
@@ -14,10 +14,12 @@ use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
 use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use super::gaps::Reopen;
 use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::helm_view::{self, Content, Page, SharedHelm};
-use crate::live::TaskGuard;
+use crate::history::Target;
+use crate::live::{Store, TaskGuard};
 use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
 use crate::xray::{SharedTree, Xray};
@@ -57,6 +59,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         task: None,
         loc: None,
         mixed: Vec::new(),
+        limits: None,
     }
 }
 
@@ -64,19 +67,20 @@ impl AppController {
     // -------------------------------------------------------------- helm
 
     /// `:helm [ns] [/filter]`.
-    pub(super) fn open_helm(&mut self, r: ResourceCmd) {
+    pub(super) async fn open_helm(&mut self, r: ResourceCmd) {
         if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
         }
         let scope = r.namespace.map_or_else(|| self.active(), Namespaces::from);
-        self.open_helm_table(Page::Releases, scope, SharedHelm::default());
+        self.open_helm_table(Page::Releases, scope, SharedHelm::default())
+            .await;
         if let Some(f) = r.filter {
             self.act(k9rs_core::Action::SetFilter(f));
         }
     }
 
-    pub(super) fn open_helm_table(
+    pub(super) async fn open_helm_table(
         &mut self,
         page: Page,
         listed: impl Into<Namespaces>,
@@ -84,12 +88,21 @@ impl AppController {
     ) {
         let listed: Namespaces = listed.into();
         let scope = listed.covering();
+        let stores = [Driver::Secret, Driver::ConfigMap].map(helm_view::storage_gvr);
+        let reopen = Reopen::Helm {
+            page: page.clone(),
+            data: data.clone(),
+        };
+        let limits = self.limits(&stores, listed.clone(), reopen).await;
         let Some(live) = &self.live else { return };
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &k9rs_helm::rows::gvr());
-        let storage =
-            helm_view::Storage::subscribe(live.session.reflectors(), &listed, "owner=helm");
+        let storage = helm_view::Storage::subscribe_listed(
+            live.session.reflectors(),
+            stores.each_ref().map(|g| limits.listed(g)),
+            "owner=helm",
+        );
         let ns = match &scope {
             Scope::Namespace(n) => Some(n.clone()),
             _ => None,
@@ -117,11 +130,12 @@ impl AppController {
             special: Special::Helm,
             extra: Extra::Helm { page, data },
             task: Some(TaskGuard(task)),
+            limits: Some(limits.clone()),
             ..blank(ViewKind::Table, helm_view::storage_gvr(Driver::Secret))
         });
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
-            title,
+            title: limits.title(title),
         });
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
@@ -161,7 +175,8 @@ impl AppController {
                 };
                 if page == Page::Releases {
                     let scope = Scope::Namespace(meta.id.namespace.clone());
-                    self.open_helm_table(Page::History(meta.id), scope, data);
+                    self.open_helm_table(Page::History(meta.id), scope, data)
+                        .await;
                 } else {
                     self.helm_detail(key, Content::Values { all: false }).await;
                 }
@@ -359,15 +374,61 @@ impl AppController {
             if let Some(k) = &sel.key {
                 let gvr = top.gvr.clone();
                 let scope = k.namespace.clone().map_or(Scope::Cluster, Scope::Namespace);
-                self.push_xray(
-                    gvr,
-                    scope.into(),
-                    Some((k.namespace.clone(), k.name.clone())),
-                );
+                let only = Some((k.namespace.clone(), k.name.clone()));
+                self.push_xray(gvr, scope.into(), only).await;
             }
             return true;
         }
+        if plain_table
+            && press.allows("table.warnings")
+            && !key.ctrl
+            && !key.alt
+            && key.code == KeyCode::Char('W')
+            && matches!(top.kind, ViewKind::Table)
+        {
+            self.toggle_event_marks(sel);
+            return true;
+        }
         false
+    }
+
+    /// Do tables mark the rows with recent warnings?
+    pub(super) fn marks_events(&self) -> bool {
+        self.event_marks
+            .unwrap_or(self.cfg.settings.ui.event_markers)
+    }
+
+    /// `shift-w`: show or hide the `EV` column, by opening the table again with
+    /// the same filter and cursor.
+    fn toggle_event_marks(&mut self, sel: &Selection) {
+        let Some(top) = self.views.last() else { return };
+        let Some(loc) = top.loc.clone() else { return };
+        let Target::Table {
+            gvr,
+            rows,
+            containers_of: None,
+        } = loc.target
+        else {
+            return;
+        };
+        let on = !self.marks_events();
+        self.event_marks = Some(on);
+        self.restriction = self.restrictions.get(&top.view_gvr).cloned();
+        let selected = sel
+            .key
+            .as_ref()
+            .map(|k| (k.namespace.clone(), k.name.clone()));
+        self.restore = Some((sel.filter.clone(), selected));
+        self.replace_top();
+        self.open_table(gvr, loc.scope, rows, None, None);
+        self.act(k9rs_core::Action::Status(
+            if on {
+                "warning marks on"
+            } else {
+                "warning marks off"
+            }
+            .into(),
+        ));
     }
 
     // -------------------------------------------------------------- xray
@@ -386,25 +447,97 @@ impl AppController {
             self.set_namespace(ns).await;
         }
         let scope = self.scope_for(&gvr, None);
-        self.push_xray(gvr, scope, None);
+        self.push_xray(gvr, scope, None).await;
     }
 
-    fn push_xray(&mut self, gvr: Gvr, scope: Namespaces, only: Option<(Option<String>, String)>) {
+    pub(super) async fn push_xray(
+        &mut self,
+        gvr: Gvr,
+        scope: Namespaces,
+        only: Option<(Option<String>, String)>,
+    ) {
+        let Some(live) = &self.live else { return };
+        let kinds: Vec<Gvr> = Xray::kinds(&live.discovery, &gvr)
+            .into_iter()
+            .map(|(g, _)| g)
+            .collect();
+        let reopen = Reopen::Xray {
+            root: gvr.clone(),
+            only: only.clone(),
+        };
+        let limits = self.limits(&kinds, scope, reopen).await;
         let Some(live) = &self.live else { return };
         let xray = Xray::subscribe(
             live.session.reflectors(),
             &live.discovery,
             gvr.clone(),
-            &scope,
+            limits.asked.clone(),
+            |g| limits.listed(g).cloned(),
             only,
         );
-        let tree = SharedTree::new(TreeView::new(Vec::new()).with_theme(self.cfg.theme.clone()));
+        let view = TreeView::new(Vec::new())
+            .with_theme(self.cfg.theme.clone())
+            .with_note(limits.note.clone());
+        let tree = SharedTree::new(view);
         let task = tokio::spawn(xray.run(tree.clone(), self.actions.clone()));
         self.views.push(ViewState {
             task: Some(TaskGuard(task)),
+            limits: Some(limits),
             ..blank(ViewKind::Tree, gvr)
         });
         self.ui(UiCmd::PushTree(tree));
+    }
+
+    /// An action key on a tree node: the same actions as on a table row of
+    /// its kind.
+    pub(super) async fn node_key(&mut self, press: Press, selection: Selection) {
+        let Some(key) = selection.key.clone() else {
+            return;
+        };
+        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
+            return;
+        };
+        let ns = key.namespace.as_deref();
+        let obj = match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
+            Ok(obj) => obj,
+            Err(e) => return self.err(e.to_string()),
+        };
+        let mut store = Store::new();
+        store.insert((key.namespace.clone(), key.name.clone()), Arc::new(obj));
+        let Some(top) = self.views.last() else { return };
+        let descriptor = self.descriptor(&key.gvr);
+        let store = Arc::new(Mutex::new(store));
+        if let Some(ctx) = self.kind_ctx(top, &key.gvr, store, descriptor, true) {
+            self.svc.on_key(ctx, press, selection);
+        }
+    }
+
+    /// `y`, `d`, `l` and friends on a tree node, as `<gvr>|ns/name`.
+    pub(super) async fn node_select(&mut self, key: &str, intent: Intent) {
+        let Some((kind, key)) = key.split_once('|') else {
+            return;
+        };
+        let Some(live) = &self.live else { return };
+        let Some(gvr) = Xray::kinds(&live.discovery, &Gvr::pods())
+            .into_iter()
+            .map(|(g, _)| g)
+            .chain(live.discovery.iter().map(|(g, _)| g.clone()))
+            .find(|g| g.to_string() == kind)
+        else {
+            return;
+        };
+        let client = live.session.client().clone();
+        let (ns, name) = match key.split_once('/') {
+            Some((ns, n)) => (Some(ns.to_owned()), n),
+            None => (None, key),
+        };
+        match k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), name).await {
+            Ok(obj) => {
+                self.open_intent(intent, gvr, Arc::new(obj), key, false, ns)
+                    .await;
+            }
+            Err(e) => self.err(e.to_string()),
+        }
     }
 
     /// Enter on a tree node: its YAML.

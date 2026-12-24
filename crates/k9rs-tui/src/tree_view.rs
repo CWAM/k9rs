@@ -11,12 +11,13 @@ use k9rs_core::{Action, Health, KeyCode, ObjectKey};
 use k9rs_filter::FilterSpec;
 use k9rs_resources::tree::{EdgeKind, TreeNode};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::component::{Component, KeyHint};
+use crate::input::{DoubleClick, MouseInput};
 use crate::theme::Theme;
 
 /// One flattened row, owned so drawing and key handling need no borrow of the tree.
@@ -44,6 +45,11 @@ pub struct TreeView {
     cursor: usize,
     offset: usize,
     theme: Theme,
+    note: Option<String>,
+    /// Where the rows were last drawn.
+    body: Rect,
+    /// Row and time of the last click, to tell a double click.
+    clicked: DoubleClick,
 }
 
 impl TreeView {
@@ -57,7 +63,17 @@ impl TreeView {
             cursor: 0,
             offset: 0,
             theme: Theme::default(),
+            note: None,
+            body: Rect::default(),
+            clicked: DoubleClick::default(),
         }
+    }
+
+    /// Show `note` above the tree (why parts of it are missing).
+    #[must_use]
+    pub fn with_note(mut self, note: Option<String>) -> Self {
+        self.note = note;
+        self
     }
 
     /// Use `theme` for health colours and the selection.
@@ -273,13 +289,46 @@ impl Component for TreeView {
                     Vec::new()
                 }
                 KeyCode::Enter => self.selected().map(Action::Select).into_iter().collect(),
-                _ => Vec::new(),
+                // Not the tree's: an action on the node, for the application.
+                _ => vec![action.clone()],
             },
+            Action::Key(_) => vec![action.clone()],
             _ => Vec::new(),
         }
     }
 
-    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+    fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
+        match *event {
+            MouseInput::ScrollUp => self.move_by(-1),
+            MouseInput::ScrollDown => self.move_by(1),
+            MouseInput::Click { col, row } => {
+                if !self.body.contains(Position::new(col, row)) {
+                    return Vec::new();
+                }
+                let at = self.offset + usize::from(row - self.body.y);
+                if at >= self.rows().len() {
+                    return Vec::new();
+                }
+                self.cursor = at;
+                if self.clicked.click(at) {
+                    return self.selected().map(Action::Select).into_iter().collect();
+                }
+            }
+        }
+        vec![Action::Render]
+    }
+
+    fn draw(&mut self, frame: &mut Frame, mut area: Rect) {
+        if let Some(note) = &self.note
+            && area.height > 1
+        {
+            let line = Rect { height: 1, ..area };
+            let text = Paragraph::new(note.clone()).style(self.theme.flash_info);
+            frame.render_widget(text, line);
+            area.y += 1;
+            area.height -= 1;
+        }
+        self.body = area;
         let rows = self.rows();
         let height = usize::from(area.height);
         if rows.is_empty() {
@@ -318,6 +367,12 @@ impl Component for TreeView {
             KeyHint::new("space", "collapse"),
             KeyHint::new("←/→", "fold/unfold"),
             KeyHint::new("enter", "open"),
+            KeyHint::new("d", "describe"),
+            KeyHint::new("y", "yaml"),
+            KeyHint::new("l", "logs"),
+            KeyHint::new("s", "shell"),
+            KeyHint::new("e", "edit"),
+            KeyHint::new("ctrl-d", "delete"),
         ]
     }
 }
@@ -536,5 +591,25 @@ mod tests {
         // Only 3 rows fit: the cursor on row 4 forces a scroll.
         let out = render_to_string(40, 3, |f| view.draw(f, f.area()));
         k9rs_testkit::insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn a_double_click_opens_the_node_and_other_keys_are_passed_on() {
+        let mut v = TreeView::new(vec![node(
+            "Deployment",
+            "web",
+            None,
+            vec![node("Pod", "web-1", Some(EdgeKind::Owner), Vec::new())],
+        )]);
+        render_to_string(40, 5, |f| v.draw(f, f.area()));
+        let click = MouseInput::Click { col: 3, row: 1 };
+        assert_eq!(v.handle_mouse(&click), [Action::Render]);
+        let opened = v.handle_mouse(&click);
+        assert!(
+            matches!(opened.as_slice(), [Action::Select(k)] if k.name == "web-1"),
+            "{opened:?}"
+        );
+        let key = Action::Key(Key::ctrl('d'));
+        assert_eq!(v.handle_action(&key), std::slice::from_ref(&key));
     }
 }

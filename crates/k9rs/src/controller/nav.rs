@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use k9rs_config::state::StateFile;
 use k9rs_core::{Action, ColumnSpec, Gvr, ObjectKey, Scope};
-use k9rs_kube::ReflectorManager;
+use k9rs_kube::{MetricsSubscription, MetricsTarget, ReflectorManager};
+use k9rs_resources::Descriptor;
 use k9rs_tui::chrome::Rbac;
 use k9rs_tui::palette::PaletteDialog;
 use k9rs_tui::{DialogValue, KeyHint};
 use kube::api::{Api, ListParams};
 
-use super::{AppController, PICKER_TOKENS, Special, ViewKind, view_gvr};
+use super::gaps::Reopen;
+use super::{AppController, Live, PICKER_TOKENS, Special, ViewKind, view_gvr};
 use crate::command;
 use crate::drill::RowFilter;
 use crate::history::{History, Location, Target};
@@ -64,6 +66,30 @@ pub(super) fn watch(
         })
         .collect();
     Watch::new(subs)
+}
+
+/// The usage polls the rows of `gvr` need in the namespaces of `scope`.
+pub(super) fn metrics(
+    live: &Live,
+    desc: Option<&Descriptor>,
+    gvr: &Gvr,
+    scope: &Namespaces,
+) -> Vec<MetricsSubscription> {
+    if !desc.is_some_and(Descriptor::uses_metrics) {
+        return Vec::new();
+    }
+    scope
+        .scopes()
+        .iter()
+        // Nodes are cluster-wide; pods are asked for namespace by namespace,
+        // which is all a namespaced user may do.
+        .map(|s| match (gvr.resource.as_str(), s) {
+            ("nodes", _) => MetricsTarget::Nodes,
+            (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
+            _ => MetricsTarget::Pods(None),
+        })
+        .map(|target| live.metrics.subscribe(target))
+        .collect()
 }
 
 /// What was asked of a table and what RBAC let it show.
@@ -221,7 +247,7 @@ impl AppController {
             }
             Target::Mixed { title, kinds } => {
                 self.restore = Some((loc.filter.clone(), loc.selected.clone()));
-                self.open_mixed_again(title, kinds, loc.scope.clone());
+                self.open_mixed_again(title, kinds, loc.scope.clone()).await;
             }
             Target::Command(c) => Box::pin(self.command(&c)).await,
         }
@@ -339,7 +365,7 @@ impl AppController {
     }
 
     /// Is `resource` a list or a view name? Then open it and return `true`.
-    pub(super) fn open_kinds(
+    pub(super) async fn open_kinds(
         &mut self,
         resource: &str,
         ns: Option<crate::command::NsArg>,
@@ -375,15 +401,20 @@ impl AppController {
             }
         }
         let scope = ns.map_or_else(|| self.active(), Namespaces::from);
-        self.open_mixed(title, kinds, scope, text_filter);
+        self.open_mixed(title, kinds, scope, text_filter).await;
         true
     }
 
-    pub(super) fn open_mixed_again(&mut self, title: String, kinds: Vec<Gvr>, scope: Namespaces) {
-        self.open_mixed(title, kinds, scope, None);
+    pub(super) async fn open_mixed_again(
+        &mut self,
+        title: String,
+        kinds: Vec<Gvr>,
+        scope: Namespaces,
+    ) {
+        self.open_mixed(title, kinds, scope, None).await;
     }
 
-    fn open_mixed(
+    async fn open_mixed(
         &mut self,
         title: String,
         kinds: Vec<Gvr>,
@@ -391,6 +422,11 @@ impl AppController {
         text_filter: Option<String>,
     ) {
         self.prepare_table(&title, text_filter.is_some());
+        let reopen = Reopen::Mixed {
+            title: title.clone(),
+            kinds: kinds.clone(),
+        };
+        let limits = self.limits(&kinds, scope.clone(), reopen).await;
         let Some(live) = &self.live else { return };
         let id = self.next_id;
         self.next_id += 1;
@@ -399,22 +435,29 @@ impl AppController {
         let mut stores = Vec::new();
         let sources: Vec<Source> = kinds
             .iter()
-            .map(|gvr| {
+            .filter_map(|gvr| Some((gvr, limits.listed(gvr)?)))
+            .map(|(gvr, listed)| {
                 let desc = self.descriptor(gvr);
                 let namespaces = if self.namespaced(gvr) {
-                    scope.clone()
+                    listed.clone()
                 } else {
                     Scope::Cluster.into()
                 };
                 let store = Arc::new(Mutex::new(Store::new()));
                 stores.push((gvr.clone(), store.clone()));
                 Source {
+                    metrics: metrics(live, desc.as_deref(), gvr, &namespaces),
                     gvr: gvr.clone(),
                     kind: live
                         .discovery
                         .get(gvr)
                         .map_or_else(|| gvr.resource.clone(), |i| i.kind.clone()),
-                    watch: watch(mgr, gvr, &namespaces, desc.is_none()),
+                    watch: watch(
+                        mgr,
+                        gvr,
+                        &namespaces,
+                        !multi::needs_objects(desc.as_deref()),
+                    ),
                     desc,
                     store,
                 }
@@ -425,6 +468,7 @@ impl AppController {
         view.special = Special::Mixed;
         view.mixed = stores;
         view.task = Some(TaskGuard(task));
+        view.limits = Some(limits.clone());
         self.views.push(view);
         let shown = match &scope {
             Namespaces::One(Scope::Namespace(_)) | Namespaces::Many(_) => {
@@ -434,12 +478,20 @@ impl AppController {
         };
         self.ui(UiCmd::PushTable {
             gvr: vg,
-            title: shown,
+            title: limits.title(shown),
         });
         if let Some(f) = text_filter {
             self.act(Action::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
+        if let Some(ctx) = self.view_ctx() {
+            let keys = self.svc.override_keys(&ctx);
+            if !keys.is_empty() {
+                let view = ctx.view_gvr.clone();
+                self.ui(UiCmd::Overrides { view, keys });
+            }
+            self.svc.refresh_hints(ctx);
+        }
         self.record(Target::Mixed { title, kinds }, scope);
     }
 

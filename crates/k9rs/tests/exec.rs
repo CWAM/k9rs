@@ -71,6 +71,7 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
     };
     let descriptor = Registry::builtin().get(&Gvr::pods()).unwrap().clone();
     let ctx = ViewCtx {
+        peers: Arc::from([]),
         view_gvr: Gvr::new("k9rs.view", "1", "pods"),
         gvr: Gvr::pods(),
         descriptor: Some(Arc::new(descriptor)),

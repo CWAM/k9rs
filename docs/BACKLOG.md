@@ -19,14 +19,13 @@ may have been fixed in passing; check before working on it.
 - **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.
 - **Scrolling** sits at the 30.3 FPS redraw cap; shorten the render interval for headroom.
 - **Metrics polls:** 0.3–0.5 s of one core per poll at 50k pods (about 9 % idle CPU).
-- **Mixed-kind views** still re-render every row on any change.
 - **100k pods** not measured: the fake server has no lower-memory mode (generate pods lazily). Measure on real hardware with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built
 
-- **Mixed-kind views:** mutating actions, metrics, and an incremental (not full) re-render.
+- **Mixed-kind views:** no `EV` (warning) column; an `override: true` plugin of one kind takes its key from the rows of the others too.
 - **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
-- **XRay:** actions on tree nodes (Enter opens YAML only), ephemeral/claim-template PVC links, and children that are themselves custom resources (never watched).
+- **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** not recorded in the view history, and no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
@@ -36,15 +35,13 @@ may have been fixed in passing; check before working on it.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
-  - mixed-kind views, xray and pulses still watch secrets and config maps whole (#4248; single-kind tables do not);
-  - no column picker; RBAC-denied actions are refused when pressed, not greyed out;
+  - no column picker;
   - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
   - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
   - `k9rs-mcp`: MCP resources and HTTP transport.
 - **Phase 1 leftovers:**
-  - limited-RBAC fallback for mixed views, xray, Helm, pulses and metrics;
-  - a per-row event marker column;
+  - limited-RBAC fallback for `:capacity`; refused pod metrics are reported but not retried namespace by namespace.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;

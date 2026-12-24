@@ -421,7 +421,14 @@ fn extract_links(resource: &str, obj: &Value) -> Links {
                 })
                 .filter(|m| !m.is_empty());
         }
-        "pods" => links.refs = pod_refs(spec),
+        "pods" => {
+            let name = obj.pointer("/metadata/name").and_then(Value::as_str);
+            links.refs = pod_refs(name.unwrap_or_default(), spec);
+        }
+        "statefulsets" => {
+            let name = obj.pointer("/metadata/name").and_then(Value::as_str);
+            links.refs = claim_template_refs(name.unwrap_or_default(), spec);
+        }
         "persistentvolumeclaims" => {
             if let Some(pv) = str_at(spec, "volumeName") {
                 links.refs.push(("persistentvolumes", pv));
@@ -433,12 +440,36 @@ fn extract_links(resource: &str, obj: &Value) -> Links {
     links
 }
 
-/// Everything a Pod spec uses by name.
-fn pod_refs(spec: &Value) -> Vec<(&'static str, String)> {
+/// Most replicas of a StatefulSet whose claims are linked.
+const MAX_CLAIM_ORDINALS: u64 = 500;
+
+/// The claims a StatefulSet creates from its `volumeClaimTemplates`:
+/// `<template>-<set>-<ordinal>`.
+fn claim_template_refs(set: &str, spec: &Value) -> Vec<(&'static str, String)> {
+    let replicas = spec.get("replicas").and_then(Value::as_u64).unwrap_or(1);
+    let start = spec
+        .pointer("/ordinals/start")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let end = start.saturating_add(replicas.min(MAX_CLAIM_ORDINALS));
+    arr(spec, "volumeClaimTemplates")
+        .filter_map(|t| path_str(t, &["metadata", "name"]))
+        .flat_map(|t| {
+            (start..end).map(move |i| ("persistentvolumeclaims", format!("{t}-{set}-{i}")))
+        })
+        .collect()
+}
+
+/// Everything the spec of the Pod `pod` uses by name.
+fn pod_refs(pod: &str, spec: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
-    // TODO(phase-3): link ephemeral volumes (`volumes[].ephemeral`, PVC `<pod>-<volume>`)
-    // and StatefulSet `volumeClaimTemplates` (PVC `<template>-<sts>-<ordinal>`) directly.
     for vol in arr(spec, "volumes") {
+        // A generic ephemeral volume is a claim named `<pod>-<volume>`.
+        if vol.get("ephemeral").is_some()
+            && let Some(n) = str_at(vol, "name")
+        {
+            out.push(("persistentvolumeclaims", format!("{pod}-{n}")));
+        }
         if let Some(n) = path_str(vol, &["configMap", "name"]) {
             out.push(("configmaps", n));
         }
@@ -905,5 +936,36 @@ mod tests {
         let g = build(&deployment_chain());
         let t = g.tree_from("d1").expect("root");
         assert!(depth(&t) <= MAX_DEPTH);
+    }
+
+    #[test]
+    fn ephemeral_and_claim_template_volumes_link_their_claims() {
+        let meta = |name: &str| serde_json::json!({"name": name, "namespace": "n"});
+        let pod = serde_json::json!({"kind": "Pod", "metadata": meta("web"),
+            "spec": {"volumes": [{"name": "scratch", "ephemeral": {}}]}});
+        let set = serde_json::json!({"kind": "StatefulSet", "metadata": meta("db"),
+            "spec": {"replicas": 2, "volumeClaimTemplates": [{"metadata": {"name": "data"}}]}});
+        let claims: Vec<Value> = ["web-scratch", "data-db-0", "data-db-1", "data-db-2"]
+            .iter()
+            .map(|n| serde_json::json!({"kind": "PersistentVolumeClaim", "metadata": meta(n)}))
+            .collect();
+        let pvc = Gvr::core("v1", "persistentvolumeclaims");
+        let sets = Gvr::new("apps", "v1", "statefulsets");
+        let graph = OwnerGraph::build(
+            [(Gvr::pods(), &pod), (sets.clone(), &set)]
+                .into_iter()
+                .chain(claims.iter().map(|c| (pvc.clone(), c))),
+        );
+        let children = |gvr: &Gvr| {
+            let tree = graph
+                .tree_from(&graph.roots_for(gvr)[0])
+                .expect("root is known");
+            tree.children
+                .into_iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(children(&Gvr::pods()), ["web-scratch"]);
+        assert_eq!(children(&sets), ["data-db-0", "data-db-1"]);
     }
 }

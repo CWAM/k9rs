@@ -620,7 +620,8 @@ impl Root {
 
     /// A key the top view did not bind.
     fn unhandled_key(&mut self, k: Key) -> Vec<Action> {
-        if self.views.last().map(|v| v.kind) != Some(Kind::Table) {
+        let kind = self.views.last().map(|v| v.kind);
+        if !matches!(kind, Some(Kind::Table | Kind::Tree)) {
             return Vec::new();
         }
         let press = self
@@ -647,7 +648,7 @@ impl Root {
             KeyCode::Char('c')
                 if plain
                     && press.allows("table.copy")
-                    && !(self.cordons() && press.allows("cordon")) =>
+                    && !(self.cordons(&selection) && press.allows("cordon")) =>
             {
                 return self.copy_name(&selection);
             }
@@ -664,7 +665,11 @@ impl Root {
             (Some(intent), Some(key)) => {
                 self.snapshot();
                 CtlMsg::Select {
-                    key: multi::row_ref(self.top_gvr(), key),
+                    key: if kind == Some(Kind::Tree) {
+                        format!("{}|{key}", key.gvr)
+                    } else {
+                        multi::row_ref(self.top_gvr(), key)
+                    },
                     intent,
                 }
             }
@@ -711,10 +716,18 @@ impl Root {
         overridden.then(|| self.unhandled_key(k))
     }
 
-    /// Does `c` mean *cordon* (not copy) in the top view?
-    fn cordons(&self) -> bool {
+    /// Does `c` mean *cordon* (not copy) on the selected row?
+    fn cordons(&self, selection: &Selection) -> bool {
         let gvr = self.views.last().and_then(|v| v.gvr.as_ref());
-        !self.read_only && gvr.is_some_and(|g| g.resource == "nodes")
+        // Rows of a mixed view say their own kind.
+        let kind = gvr
+            .zip(selection.key.as_ref())
+            .and_then(|(v, k)| multi::row_kind(v, k));
+        !self.read_only
+            && kind.map_or_else(
+                || gvr.is_some_and(|g| g.resource == "nodes"),
+                |k| k == Gvr::nodes().to_string(),
+            )
     }
 
     fn copy_name(&mut self, selection: &Selection) -> Vec<Action> {
@@ -771,15 +784,30 @@ impl Root {
             let out = self.shell.handle_action(&Action::Key(k));
             return self.process(out);
         }
-        let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
-            let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
-            (v.kind.scope(), resource)
-        });
-        let press = self.keys.press(scope, resource, k);
+        // A key the tree does not use acts on the node, as on a table row.
+        let press = if let Some(resource) = self.node_resource(k) {
+            self.keys.press(Scope::Table, &resource, k)
+        } else {
+            let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
+                let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
+                (v.kind.scope(), resource)
+            });
+            self.keys.press(scope, resource, k)
+        };
         self.press = Some(press.clone());
         let out = self.pressed(&press);
         self.press = None;
         out
+    }
+
+    /// The resource of the tree node `k` would act on: `None` outside trees and
+    /// for the tree's own keys.
+    fn node_resource(&self, k: Key) -> Option<String> {
+        let tree = self.views.last().is_some_and(|v| v.kind == Kind::Tree);
+        if !tree || self.keys.binds(Scope::Xray, k) {
+            return None;
+        }
+        Some(self.shell.selection()?.key?.gvr.resource)
     }
 
     /// A key outside prompts and dialogs, already translated to the default
@@ -917,7 +945,10 @@ impl Root {
         if kind == Kind::Table {
             hints.extend(palette_keys(self.top_gvr()).into_iter().filter_map(|h| {
                 let key = self.keys.relabel(Scope::Table, &h.key)?;
-                Some(KeyHint::new(key, h.desc))
+                Some(KeyHint {
+                    denied: h.denied,
+                    ..KeyHint::new(key, h.desc)
+                })
             }));
         }
         let _ = self.ctl.send(CtlMsg::Palette { hints });
@@ -1057,6 +1088,7 @@ fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
         ("d", "Describe"),
         ("shift-e", "Events"),
         ("ctrl-o", "Explain"),
+        ("shift-w", "Mark warnings"),
         ("c", "Copy name"),
         ("ctrl-w", "Wide columns"),
         ("[", "Back"),
