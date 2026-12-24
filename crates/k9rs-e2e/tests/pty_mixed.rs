@@ -79,6 +79,8 @@ fn a_mixed_row_scales_opens_a_shell_and_runs_the_plugins_of_its_kind() {
     s.term.send(":deploy,svc\r");
     s.term.expect("peek-inside");
     s.term.send("/web Deployment\r");
+    // Let the filter land before acting on the row it leaves.
+    s.term.expect("deploy,svc(default) /web Deployment");
     s.term.send("s");
     s.term.expect("Scale deployment default/web");
     s.term.send("\x7f5\r");
