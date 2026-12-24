@@ -5,7 +5,7 @@ use crate::keys::Press;
 use crate::multi::Namespaces;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
 use k9rs_helm::Driver;
@@ -20,7 +20,7 @@ use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::diff_view;
 use crate::helm_view::{self, Content, Page, SharedHelm};
-use crate::live::TaskGuard;
+use crate::live::{Store, TaskGuard};
 use crate::live_diff::LiveDiff;
 use crate::msg::{Intent, UiCmd};
 use crate::xray::{SharedTree, Xray};
@@ -423,6 +423,7 @@ impl AppController {
             live.session.reflectors(),
             &live.discovery,
             gvr.clone(),
+            limits.asked.clone(),
             |g| limits.listed(g).cloned(),
             only,
         );
@@ -437,6 +438,58 @@ impl AppController {
             ..blank(ViewKind::Tree, gvr)
         });
         self.ui(UiCmd::PushTree(tree));
+    }
+
+    /// An action key on a tree node: the same actions as on a table row of
+    /// its kind.
+    pub(super) async fn node_key(&mut self, press: Press, selection: Selection) {
+        let Some(key) = selection.key.clone() else {
+            return;
+        };
+        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
+            return;
+        };
+        let ns = key.namespace.as_deref();
+        let obj = match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
+            Ok(obj) => obj,
+            Err(e) => return self.err(e.to_string()),
+        };
+        let mut store = Store::new();
+        store.insert((key.namespace.clone(), key.name.clone()), Arc::new(obj));
+        let Some(top) = self.views.last() else { return };
+        let descriptor = self.descriptor(&key.gvr);
+        let store = Arc::new(Mutex::new(store));
+        if let Some(ctx) = self.kind_ctx(top, &key.gvr, store, descriptor, true) {
+            self.svc.on_key(ctx, press, selection);
+        }
+    }
+
+    /// `y`, `d`, `l` and friends on a tree node, as `<gvr>|ns/name`.
+    pub(super) async fn node_select(&mut self, key: &str, intent: Intent) {
+        let Some((kind, key)) = key.split_once('|') else {
+            return;
+        };
+        let Some(live) = &self.live else { return };
+        let Some(gvr) = Xray::kinds(&live.discovery, &Gvr::pods())
+            .into_iter()
+            .map(|(g, _)| g)
+            .chain(live.discovery.iter().map(|(g, _)| g.clone()))
+            .find(|g| g.to_string() == kind)
+        else {
+            return;
+        };
+        let client = live.session.client().clone();
+        let (ns, name) = match key.split_once('/') {
+            Some((ns, n)) => (Some(ns.to_owned()), n),
+            None => (None, key),
+        };
+        match k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), name).await {
+            Ok(obj) => {
+                self.open_intent(intent, gvr, Arc::new(obj), key, false, ns)
+                    .await;
+            }
+            Err(e) => self.err(e.to_string()),
+        }
     }
 
     /// Enter on a tree node: its YAML.

@@ -48,7 +48,9 @@ and the footer and `?` show the keys in effect.
 
 ## Actions on the selected row
 
-Actions marked ✎ change the cluster and are absent in read-only mode.
+Actions marked ✎ change the cluster and are absent in read-only mode. Actions RBAC
+refuses are greyed out at the end of the footer and marked `not allowed` in the
+command palette.
 
 | Key | Action | Kinds |
 |---|---|---|
@@ -137,7 +139,7 @@ per line, and a slow expression is switched off.
 | View | Keys |
 |---|---|
 | `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
-| `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` open |
+| `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#resource-tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:` |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
 | `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile, `enter` opens its list |
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
@@ -270,7 +272,7 @@ and k9rs says so.
 | `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
-| `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
+| `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml`. Each row takes the keys and plugins of its own kind; `ctrl-d`, `r`, `ctrl-k`, `c`/`u` apply to marked rows of several kinds with one confirmation |
 | `:history` | visited views (`enter` jumps) |
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |

@@ -617,7 +617,8 @@ impl Root {
 
     /// A key the top view did not bind.
     fn unhandled_key(&mut self, k: Key) -> Vec<Action> {
-        if self.views.last().map(|v| v.kind) != Some(Kind::Table) {
+        let kind = self.views.last().map(|v| v.kind);
+        if !matches!(kind, Some(Kind::Table | Kind::Tree)) {
             return Vec::new();
         }
         let press = self
@@ -654,7 +655,11 @@ impl Root {
             (Some(intent), Some(key)) => {
                 self.snapshot();
                 CtlMsg::Select {
-                    key: multi::row_ref(self.top_gvr(), key),
+                    key: if kind == Some(Kind::Tree) {
+                        format!("{}|{key}", key.gvr)
+                    } else {
+                        multi::row_ref(self.top_gvr(), key)
+                    },
                     intent,
                 }
             }
@@ -769,15 +774,30 @@ impl Root {
             let out = self.shell.handle_action(&Action::Key(k));
             return self.process(out);
         }
-        let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
-            let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
-            (v.kind.scope(), resource)
-        });
-        let press = self.keys.press(scope, resource, k);
+        // A key the tree does not use acts on the node, as on a table row.
+        let press = if let Some(resource) = self.node_resource(k) {
+            self.keys.press(Scope::Table, &resource, k)
+        } else {
+            let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
+                let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
+                (v.kind.scope(), resource)
+            });
+            self.keys.press(scope, resource, k)
+        };
         self.press = Some(press.clone());
         let out = self.pressed(&press);
         self.press = None;
         out
+    }
+
+    /// The resource of the tree node `k` would act on: `None` outside trees and
+    /// for the tree's own keys.
+    fn node_resource(&self, k: Key) -> Option<String> {
+        let tree = self.views.last().is_some_and(|v| v.kind == Kind::Tree);
+        if !tree || self.keys.binds(Scope::Xray, k) {
+            return None;
+        }
+        Some(self.shell.selection()?.key?.gvr.resource)
     }
 
     /// A key outside prompts and dialogs, already translated to the default

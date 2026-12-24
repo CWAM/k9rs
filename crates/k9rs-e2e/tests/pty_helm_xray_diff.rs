@@ -291,3 +291,85 @@ fn secrets_are_listed_by_metadata_and_table_and_fetched_when_opened() {
     s.term.send("x");
     s.term.expect("token: hunter2");
 }
+
+/// The tree rows take the keys of table rows.
+#[test]
+fn xray_nodes_describe_log_shell_edit_and_delete() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let seen = tmp.path().join("seen");
+    let copy = seen.display().to_string();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let editor = home.join("editor.sh");
+        std::fs::write(&editor, format!("#!/bin/sh\ncp \"$1\" '{copy}'\n")).expect("script");
+        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        vec![("EDITOR".into(), editor.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    command(&mut s, "xray deploy default");
+    s.term.expect("Pod/web-7d9f8b6c5-abcde");
+    s.term.send("d"); // the deployment under the cursor
+    s.term.expect("Replicas:");
+    back(&mut s, "Replicas:");
+    s.term.send("e");
+    s.term.expect("no changes");
+    let edited = std::fs::read_to_string(&seen).expect("the editor ran");
+    assert!(edited.contains("kind: Deployment"), "{edited}");
+    // Deployment, ReplicaSet, then the first pod.
+    s.term.send("jj");
+    s.term.send("s");
+    s.term.expect(k9rs_fakeapi::SHELL_PROMPT.trim_end());
+    s.term.send("exit\r");
+    s.term.expect("exited");
+    s.term.send("l");
+    s.term.expect("logs default/web-7d9f8b6c5-abcde");
+    back(&mut s, "logs default/web-7d9f8b6c5-abcde");
+    s.term.send("\x04");
+    s.term.expect("Delete pod default/web-7d9f8b6c5-abcde");
+    s.term.send("y");
+    s.term.expect_gone("Pod/web-7d9f8b6c5-abcde");
+}
+
+/// A custom resource that owns a pod and is owned by a deployment is found
+/// through the pod's owner reference.
+#[test]
+fn xray_follows_owner_references_to_custom_resources() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let store = s.api.store();
+    let find = |group: &str, version: &str, plural: &str| {
+        store.find(group, version, plural).expect("known resource")
+    };
+    let (_, deployments) = store.list("apps", "deployments", Some("default"));
+    let web = deployments
+        .iter()
+        .find(|d| d["metadata"]["name"] == "web")
+        .expect("web");
+    let widgets = find("demo.k9rs.dev", "v1", "widgets");
+    let middle = store
+        .create(
+            &widgets,
+            Some("default"),
+            serde_json::json!({"apiVersion": "demo.k9rs.dev/v1", "kind": "Widget",
+                "metadata": {"name": "middle", "ownerReferences": [{"apiVersion": "apps/v1",
+                    "kind": "Deployment", "name": "web", "uid": web["metadata"]["uid"]}]}}),
+        )
+        .expect("widget");
+    store
+        .create(
+            &find("", "v1", "pods"),
+            Some("default"),
+            serde_json::json!({"apiVersion": "v1", "kind": "Pod",
+                "metadata": {"name": "under-widget", "ownerReferences": [{
+                    "apiVersion": "demo.k9rs.dev/v1", "kind": "Widget", "name": "middle",
+                    "uid": middle["metadata"]["uid"]}]},
+                "spec": {"containers": [{"name": "c", "image": "busybox"}]}}),
+        )
+        .expect("pod");
+    command(&mut s, "xray deploy default");
+    s.term.expect("Widget/middle");
+    s.term.expect("Pod/under-widget");
+}

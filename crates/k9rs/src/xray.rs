@@ -5,16 +5,19 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use futures::stream::{self, BoxStream, StreamExt};
+use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{Action, Gvr, ObjectKey, Scope};
 use k9rs_kube::{Discovery, ReflectorManager, SharedEvent};
 use k9rs_resources::tree::{OwnerGraph, TreeNode};
 use k9rs_tui::input::MouseInput;
-use k9rs_tui::{Component, KeyHint, TreeView};
+use k9rs_tui::{Component, KeyHint, Selection, TreeView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
+
+/// Most custom resource kinds one tree adds to the built-in ones.
+const MAX_EXTRA_KINDS: usize = 12;
 
 /// Rebuilds are spaced at least this far apart.
 const DEBOUNCE: Duration = Duration::from_millis(500);
@@ -73,12 +76,23 @@ impl Component for SharedTree {
     fn handle_mouse(&mut self, event: &MouseInput) -> Vec<Action> {
         self.lock().handle_mouse(event)
     }
+    fn selection(&self) -> Option<Selection> {
+        Some(Selection {
+            key: self.lock().selected(),
+            ..Selection::default()
+        })
+    }
     fn title(&self) -> String {
         "xray".to_owned()
     }
     fn hints(&self) -> Vec<KeyHint> {
         self.lock().hints()
     }
+}
+
+/// Is `group` one that custom resources live in?
+fn is_custom_group(group: &str) -> bool {
+    group.contains('.') && !group.ends_with(".k8s.io")
 }
 
 struct Source {
@@ -91,7 +105,13 @@ struct Source {
 /// The watches of one tree.
 pub struct Xray {
     sources: Vec<Source>,
-    events: BoxStream<'static, (usize, SharedEvent)>,
+    events: SelectAll<BoxStream<'static, (usize, SharedEvent)>>,
+    /// To watch the kinds that owners turn out to have.
+    reflectors: ReflectorManager,
+    discovery: Arc<Discovery>,
+    namespaces: Namespaces,
+    /// Kinds added after the start, at most [`MAX_EXTRA_KINDS`].
+    extra: usize,
     root: Gvr,
     only: Option<(Option<String>, String)>,
 }
@@ -124,50 +144,113 @@ impl Xray {
 
     /// Subscribe to [`Self::kinds`], each in the namespaces `listed` gives for
     /// it (`None`: not watched). `root` objects head the trees; `only`
-    /// restricts them to one object (`namespace`, `name`).
+    /// restricts them to one object (`namespace`, `name`). Custom resources
+    /// are added: those of a custom root's API group, and the kinds that
+    /// `ownerReferences` name, looked for in `namespaces`.
     pub fn subscribe(
         reflectors: &ReflectorManager,
-        discovery: &Discovery,
+        discovery: &Arc<Discovery>,
         root: Gvr,
+        namespaces: Namespaces,
         listed: impl Fn(&Gvr) -> Option<Namespaces>,
         only: Option<(Option<String>, String)>,
     ) -> Self {
-        let mut sources = Vec::new();
-        let mut streams = Vec::new();
-        for (gvr, meta) in Self::kinds(discovery, &root) {
-            let Some(namespaces) = listed(&gvr) else {
-                continue;
-            };
-            let info = discovery.get(&gvr);
-            let namespaces = if info.is_some_and(|i| !i.namespaced) {
-                Scope::Cluster.into()
-            } else {
-                namespaces
-            };
-            let subs = namespaces
-                .scopes()
-                .iter()
-                .map(|s| {
-                    if meta {
-                        reflectors.subscribe_metadata(&gvr, s)
-                    } else {
-                        reflectors.subscribe(&gvr, s)
-                    }
-                })
-                .collect();
-            streams.push(events(sources.len(), Watch::new(subs)));
-            sources.push(Source {
-                kind: info.map(|i| i.kind.clone()).unwrap_or_default(),
-                gvr,
-                objects: HashMap::new(),
-                synced: false,
-            });
-        }
-        Self {
-            sources,
-            events: stream::select_all(streams).boxed(),
+        let mut xray = Self {
+            sources: Vec::new(),
+            events: SelectAll::new(),
+            reflectors: reflectors.clone(),
+            discovery: discovery.clone(),
+            namespaces,
+            extra: 0,
             root,
             only,
+        };
+        for (gvr, meta) in Self::kinds(discovery, &xray.root) {
+            if let Some(namespaces) = listed(&gvr) {
+                xray.watch(gvr, &namespaces, meta);
+            }
+        }
+        // Operators' children are mostly kinds of their own group.
+        if is_custom_group(&xray.root.group) {
+            let mut siblings: Vec<Gvr> = discovery
+                .iter()
+                .map(|(g, _)| g)
+                .filter(|g| g.group == xray.root.group && !g.resource.contains('/'))
+                .cloned()
+                .collect();
+            siblings.sort();
+            for gvr in siblings {
+                xray.add_kind(gvr);
+            }
+        }
+        xray
+    }
+
+    fn watch(&mut self, gvr: Gvr, namespaces: &Namespaces, metadata: bool) {
+        let info = self.discovery.get(&gvr);
+        let namespaces = if info.is_some_and(|i| !i.namespaced) {
+            Scope::Cluster.into()
+        } else {
+            namespaces.clone()
+        };
+        let subs = namespaces
+            .scopes()
+            .iter()
+            .map(|s| {
+                if metadata {
+                    self.reflectors.subscribe_metadata(&gvr, s)
+                } else {
+                    self.reflectors.subscribe(&gvr, s)
+                }
+            })
+            .collect();
+        self.events
+            .push(events(self.sources.len(), Watch::new(subs)));
+        self.sources.push(Source {
+            kind: info.map(|i| i.kind.clone()).unwrap_or_default(),
+            gvr,
+            objects: HashMap::new(),
+            synced: false,
+        });
+    }
+
+    /// Watch one more kind, unless it already is or enough have been added. A
+    /// kind RBAC refuses simply stays empty.
+    fn add_kind(&mut self, gvr: Gvr) {
+        let known = self
+            .sources
+            .iter()
+            .any(|s| s.gvr.group == gvr.group && s.gvr.resource == gvr.resource);
+        if known || self.extra >= MAX_EXTRA_KINDS {
+            return;
+        }
+        self.extra += 1;
+        let namespaces = self.namespaces.clone();
+        self.watch(gvr, &namespaces, false);
+    }
+
+    /// Watch the custom kinds that own `obj`: they stand between a root and
+    /// the objects already watched.
+    fn add_owners(&mut self, obj: &Value) {
+        let owners = obj
+            .pointer("/metadata/ownerReferences")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        let wanted: Vec<Gvr> = owners
+            .filter_map(|o| {
+                let version = o.get("apiVersion")?.as_str()?;
+                let group = version.split_once('/').map_or("", |(g, _)| g);
+                let kind = o.get("kind")?.as_str()?;
+                is_custom_group(group).then_some(())?;
+                self.discovery
+                    .iter()
+                    .find(|(g, i)| g.group == group && i.kind == kind)
+                    .map(|(g, _)| g.clone())
+            })
+            .collect();
+        for gvr in wanted {
+            self.add_kind(gvr);
         }
     }
 
@@ -185,6 +268,10 @@ impl Xray {
             SharedEvent::Init => src.objects.clear(),
             SharedEvent::InitDone => src.synced = true,
             SharedEvent::InitApply(o) | SharedEvent::Apply(o) => {
+                self.add_owners(&o);
+                let Some(src) = self.sources.get_mut(i) else {
+                    return false;
+                };
                 // The graph edits `kind`, so it keeps its own copy.
                 let mut o = Arc::unwrap_or_clone(o);
                 let Some(k) = key(&o) else { return false };

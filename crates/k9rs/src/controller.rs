@@ -574,6 +574,10 @@ impl AppController {
         if press.builtin && self.extra_key(&press, &selection).await {
             return;
         }
+        if matches!(self.views.last().map(|v| &v.kind), Some(ViewKind::Tree)) {
+            self.node_key(press, selection).await;
+            return;
+        }
         if let (Some(live), Some(Special::Forwards)) =
             (&self.live, self.views.last().map(|v| v.special))
         {
@@ -1642,6 +1646,10 @@ impl AppController {
 
     async fn select(&mut self, key: &str, intent: Intent) {
         let Some(top) = self.views.last() else { return };
+        if matches!(top.kind, ViewKind::Tree) {
+            self.node_select(key, intent).await;
+            return;
+        }
         if !matches!(top.kind, ViewKind::Table) {
             return;
         }
@@ -1736,6 +1744,22 @@ impl AppController {
             };
             obj
         };
+        self.open_intent(intent, gvr, obj, key, in_containers, ns)
+            .await;
+    }
+
+    /// Show what `intent` asks for of `obj`, a `gvr` called `key` (`ns/name`).
+    async fn open_intent(
+        &mut self,
+        intent: Intent,
+        gvr: Gvr,
+        obj: Arc<Value>,
+        key: &str,
+        in_containers: bool,
+        ns: Option<String>,
+    ) {
+        // The name of the row, which in a container list is the container.
+        let name = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
         match intent {
             Intent::Yaml | Intent::Describe => {
                 let related = if intent == Intent::Describe {
