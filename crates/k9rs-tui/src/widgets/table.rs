@@ -358,25 +358,37 @@ impl Default for UsageLevels {
 
 impl UsageLevels {
     /// The style a cell of `column` adds to its row, if it is over a level.
-    fn style(&self, column: &str, cell: &CellValue, theme: &Theme) -> Option<Style> {
+    pub(crate) fn style(&self, column: &str, cell: &CellValue, theme: &Theme) -> Option<Style> {
         let CellValue::Percent(p) = cell else {
             return None;
         };
-        let (warn, critical) = if column.starts_with("%CPU") {
+        // Table columns are `%CPU…`; `:capacity` ones are `CPU REQ%`.
+        let share = |name: &str| {
+            column
+                .strip_prefix('%')
+                .is_some_and(|c| c.starts_with(name))
+                || (column.starts_with(name) && column.ends_with('%'))
+        };
+        let levels = if share("CPU") {
             self.cpu
-        } else if column.starts_with("%MEM") {
+        } else if share("MEM") {
             self.memory
         } else {
             return None;
         };
+        Self::over(levels, *p, theme)
+    }
+
+    /// The style of `percent` against `(warn, critical)`, if it is over one.
+    pub(crate) fn over((warn, critical): (i32, i32), percent: f64, theme: &Theme) -> Option<Style> {
         let of = |level: Style| {
             let mut s = Style::new().add_modifier(Modifier::BOLD);
             s.fg = level.fg;
             s
         };
-        if *p >= f64::from(critical) {
+        if percent >= f64::from(critical) {
             Some(of(theme.row_error))
-        } else if *p >= f64::from(warn) {
+        } else if percent >= f64::from(warn) {
             Some(of(theme.row_warn))
         } else {
             None

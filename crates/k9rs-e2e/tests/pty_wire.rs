@@ -142,9 +142,12 @@ fn pulses_shows_live_numbers_and_opens_lists() {
     s.term.expect("ready ");
     let screen = s.term.expect("run ");
     assert!(!screen.contains("ready 0/0"), "{screen}");
-    // Third tile: pods. Enter opens the list, Esc comes back, Esc leaves.
+    // Third tile: pods, on its running row. Enter opens those, Esc comes back,
+    // Esc leaves.
     s.term.send("ll\r");
     s.term.expect("RESTARTS");
+    s.term.expect("status.phase=Running");
+    s.term.expect_gone("pending-pod");
     s.term.send("\x1b");
     s.term.expect("WARNING EVENTS");
     s.term.send("\x1b");

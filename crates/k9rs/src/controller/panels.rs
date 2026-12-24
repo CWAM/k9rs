@@ -96,11 +96,13 @@ impl AppController {
         };
         let scope = self.scope_for(&Gvr::pods(), ns);
         let mgr = live.session.reflectors();
-        let view = SharedPulses::new(self.cfg.theme.clone());
+        let label = Some(scope.label()).filter(|l| l != "all");
+        let view = SharedPulses::new(self.cfg.theme.clone()).with_scope(label);
         let args = PulseArgs {
             pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
             deployments: super::nav::watch(mgr, &Gvr::deployments(), &scope, false),
             events: super::nav::watch(mgr, &Gvr::core("v1", "events"), &scope, false),
+            nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
             metrics: live.metrics.subscribe(MetricsTarget::Nodes),
             interval: self.cfg.metrics_interval,
             view: view.clone(),
@@ -132,9 +134,8 @@ impl AppController {
         let args = CapacityArgs {
             nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
             pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
-            node_metrics: label
-                .is_none()
-                .then(|| live.metrics.subscribe(MetricsTarget::Nodes)),
+            node_metrics: live.metrics.subscribe(MetricsTarget::Nodes),
+            scoped: label.is_some(),
             pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(pod_metrics)),
             view: view.clone(),
             tx: self.actions.clone(),

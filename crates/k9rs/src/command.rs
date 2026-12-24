@@ -327,6 +327,8 @@ pub struct ResourceCmd {
     pub namespace: Option<NsArg>,
     /// `-l` label selector.
     pub selector: Option<String>,
+    /// `--fields` field selector (`status.phase=Failed`), applied by k9rs.
+    pub fields: Option<String>,
     /// `/text` filter (rest of the line).
     pub filter: Option<String>,
     /// `@context` to switch to first.
@@ -531,7 +533,7 @@ fn words(s: &str) -> Vec<(usize, &str)> {
 
 /// Does this word end a `/filter` that is being read?
 fn ends_filter(word: &str) -> bool {
-    matches!(word, "-l" | "-n" | "-A" | "--all-namespaces")
+    matches!(word, "-l" | "--fields" | "-n" | "-A" | "--all-namespaces")
         || word.len() > 1 && word.starts_with(['@', '/'])
 }
 
@@ -660,6 +662,7 @@ pub fn parse(input: &str) -> Option<Command> {
     while let Some(t) = it.next() {
         match t {
             "-l" => cmd.selector = it.next().map(str::to_owned),
+            "--fields" => cmd.fields = it.next().map(str::to_owned),
             "-n" => cmd.namespace = it.next().map(ns_arg),
             "-A" | "--all-namespaces" => cmd.namespace = Some(NsArg::All),
             "-f" => cmd.filter = it.next().map(|f| format!("-f {f}")).or(cmd.filter),

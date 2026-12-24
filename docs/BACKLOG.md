@@ -29,7 +29,6 @@ may have been fixed in passing; check before working on it.
 - **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
 - **Logs:** pod-table CPU sparklines (`k9rs.sparklines`).
-- **Pulses:** the pods tile should open a phase-filtered list.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.

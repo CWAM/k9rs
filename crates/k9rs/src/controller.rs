@@ -963,10 +963,16 @@ impl AppController {
         if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
             return;
         }
-        let filter = r
-            .selector
-            .clone()
-            .map_or(RowFilter::None, RowFilter::Labels);
+        let filter = match r.fields.clone() {
+            Some(fields) => RowFilter::Selectors {
+                labels: r.selector.clone().unwrap_or_default(),
+                fields,
+            },
+            None => r
+                .selector
+                .clone()
+                .map_or(RowFilter::None, RowFilter::Labels),
+        };
         self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone())
             .await;
     }
@@ -1096,6 +1102,12 @@ impl AppController {
         };
         let title = match title.strip_prefix(&gvr.resource) {
             Some(rest) if self.cfg.settings.ui.use_full_gvr_title => format!("{gvr}{rest}"),
+            _ => title,
+        };
+        let title = match &filter {
+            RowFilter::Selectors { fields, .. } if !fields.is_empty() => {
+                format!("{title} {fields}")
+            }
             _ => title,
         };
         let restriction = self.restriction.take();

@@ -139,7 +139,7 @@ per line, and a slow expression is switched off.
 | `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
 | `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` open |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
-| `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile, `enter` opens its list |
+| `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile (on the pods tile: its running, pending or failed row), `enter` opens its list (those pods) |
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
 | log source list (`shift-p` in logs) | `j`/`k` or `up`/`down` move, `space`/`enter` mute or unmute, `esc` or `shift-p` close |
 
@@ -267,7 +267,7 @@ and k9rs says so.
 
 | Command | Does |
 |---|---|
-| `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
+| `:<kind> [ns] [-n ns\|-A] [-l selector] [--fields sel] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
 | `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml` |
@@ -293,11 +293,13 @@ arguments is typed into the prompt for you.
 ### Command arguments
 
 `:pod kube-system /re -l app=x @ctx` works in any order. A `/filter` may
-contain spaces: it ends at the next `-l`, `-n`, `-A`, `@context` or `/`, so put
+contain spaces: it ends at the next `-l`, `--fields`, `-n`, `-A`, `@context` or `/`, so put
 a namespace before it or use `-n`. `-f` does not end it (it is fuzzy filter
 syntax), and quotes keep anything (`/'a @b'`). As in k9s, a bare `app=x` or
 `env!=dev` is a label selector; quote a selector with spaces
 (`-l 'env in (a, b)'`).
+`--fields status.phase=Failed` keeps the objects whose fields match (checked by
+k9rs on what it watches, comma-separated, `=` or `!=`).
 
 ### Aliases
 

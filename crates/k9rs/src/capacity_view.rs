@@ -3,7 +3,8 @@
 //! report at most once per [`DEBOUNCE`]; closing the view releases the watches.
 //!
 //! In a namespace scope only the pods of those namespaces are watched and
-//! counted, and nodes show no usage: node metrics cover every pod on a node.
+//! counted, and usage is shown for the nodes they run on (it is the whole
+//! node's: node metrics cover every pod on it).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -69,22 +70,16 @@ pub struct CapacityArgs {
     pub nodes: SharedSubscription,
     /// Pods watch of the scope.
     pub pods: Watch,
-    /// Node metrics; `None` when the scope is not the whole cluster.
-    pub node_metrics: Option<MetricsSubscription>,
+    /// Node metrics.
+    pub node_metrics: MetricsSubscription,
+    /// Only some namespaces are counted.
+    pub scoped: bool,
     /// Pod metrics.
     pub pod_metrics: MetricsSubscription,
     /// The view to feed.
     pub view: SharedCapacity,
     /// Where redraw requests go.
     pub tx: UnboundedSender<Action>,
-}
-
-/// [`next_metrics`] of a subscription there may not be.
-async fn next_node_metrics(sub: Option<&mut MetricsSubscription>) -> MetricsState {
-    match sub {
-        Some(s) => next_metrics(s).await,
-        None => std::future::pending().await,
-    }
 }
 
 /// Wait for the next poll; a closed channel never yields again.
@@ -116,7 +111,7 @@ pub async fn run(mut a: CapacityArgs) {
         tokio::select! {
             Some(e) = a.nodes.recv_shared() => dirty |= apply(&mut nodes, e, &a.tx),
             Some(e) = a.pods.recv() => dirty |= apply(&mut pods, e, &a.tx),
-            state = next_node_metrics(a.node_metrics.as_mut()) => {
+            state = next_metrics(&mut a.node_metrics) => {
                 node_usage = state;
                 dirty = true;
             }
@@ -130,7 +125,11 @@ pub async fn run(mut a: CapacityArgs) {
                     && (dirty || built.is_none())
                     && built.is_none_or(|t| t.elapsed() >= DEBOUNCE)
                 {
-                    a.view.lock().set_report(report(&nodes, &pods, &node_usage, &pod_usage));
+                    let mut built_report = report(&nodes, &pods, &node_usage, &pod_usage);
+                    if a.scoped {
+                        built_report.usage_of_occupied_nodes_only();
+                    }
+                    a.view.lock().set_report(built_report);
                     built = Some(tokio::time::Instant::now());
                     dirty = false;
                     let _ = a.tx.send(Action::Render);

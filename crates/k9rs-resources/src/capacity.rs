@@ -290,6 +290,21 @@ impl CapacityReport {
         }
     }
 
+    /// Keep usage only for the nodes that run a counted pod, and total it
+    /// over those: for a report of some namespaces, what their nodes use.
+    pub fn usage_of_occupied_nodes_only(&mut self) {
+        for n in &mut self.nodes {
+            if n.pods == 0 {
+                n.usage = None;
+            }
+        }
+        self.totals.usage = self
+            .nodes
+            .iter()
+            .filter_map(|n| n.usage)
+            .reduce(Amounts::plus);
+    }
+
     /// Column layout for [`node_rows`](Self::node_rows).
     pub fn node_columns() -> Vec<ColumnSpec> {
         let num = |name: &str, kind: ColumnKind| ColumnSpec {
@@ -442,6 +457,30 @@ mod tests {
 
     fn res(cpu: &str, mem: &str) -> Value {
         json!({"resources": {"requests": {"cpu": cpu, "memory": mem}, "limits": {"cpu": cpu, "memory": mem}}})
+    }
+
+    #[test]
+    fn scoped_usage_is_that_of_the_nodes_in_use() {
+        let nodes = [node("a", "4", "8Gi", "10"), node("b", "4", "8Gi", "10")];
+        let pods = [pod(
+            "ns",
+            "p",
+            Some("a"),
+            "Running",
+            &json!([res("1", "1Gi")]),
+        )];
+        let mut set = MetricsSet::new();
+        for (name, cpu) in [("a", "1"), ("b", "2")] {
+            set.insert_object(
+                ObjectKey::new(nodes_gvr(), None, name),
+                MetricsSample::parse(cpu, "1Gi"),
+            );
+        }
+        let mut report = CapacityReport::build(&nodes, &pods, Some(&set));
+        report.usage_of_occupied_nodes_only();
+        assert!(report.nodes[0].usage.is_some());
+        assert!(report.nodes[1].usage.is_none());
+        assert_eq!(report.totals.usage.map(|u| u.cpu), Some(q("1")));
     }
 
     #[test]

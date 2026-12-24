@@ -448,8 +448,14 @@ impl Root {
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
                 UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
-                UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
-                UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
+                UiCmd::PushPulses(v) => {
+                    v.lock().set_levels(self.prefs.levels);
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(v));
+                }
+                UiCmd::PushCapacity(v) => {
+                    v.lock().set_levels(self.prefs.levels);
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(v));
+                }
                 UiCmd::SetDetailText(text) => self.replace_detail(text, None, None),
                 UiCmd::SetDiff { text, gutter, feed } => {
                     self.replace_detail(text, Some(gutter), Some(feed));
