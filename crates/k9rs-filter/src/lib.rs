@@ -189,6 +189,21 @@ impl FilterSpec {
         hit != self.inverse
     }
 
+    /// [`matches_row`](Self::matches_row) without the highlight ranges, which
+    /// cost an allocation per row: whether the row passes, and for a fuzzy
+    /// filter ([`ranks_by_score`](Self::ranks_by_score)) its score. The score
+    /// of other filters is 0.
+    pub fn rank_row(&self, text: &str, labels: &BTreeMap<String, String>) -> Option<u32> {
+        if self.labels.as_ref().is_some_and(|sel| !sel.matches(labels)) {
+            return None;
+        }
+        match &self.text {
+            Text::Never => None,
+            Text::Fuzzy(p) if !self.inverse => fuzzy_score(p, text),
+            _ => self.matches(text).then_some(0),
+        }
+    }
+
     /// Match a row: its display text and its labels. Returns `None` when the
     /// row is filtered out, or `Some` with a score and highlight ranges.
     ///
@@ -859,5 +874,40 @@ mod tests {
         assert!(!spec("!~ngx").ranks_by_score());
         assert!(!spec("ngx").ranks_by_score());
         assert!(!spec("").ranks_by_score());
+    }
+}
+
+#[cfg(test)]
+mod rank_tests {
+    use super::*;
+
+    #[test]
+    fn rank_row_agrees_with_matches_row() {
+        let labels = BTreeMap::from([("app".to_owned(), "web".to_owned())]);
+        for filter in [
+            "",
+            "web",
+            "WEB",
+            "!web",
+            "^we",
+            "x*",
+            "-f wb",
+            "~wb",
+            "!-f wb",
+            "-l app=web",
+            "-l app=db",
+            "(",
+            "-f zz",
+        ] {
+            let spec = FilterSpec::compile(filter);
+            for text in ["web 1/1 Running", "db 0/1", ""] {
+                let full = spec.matches_row(text, &labels);
+                let rank = spec.rank_row(text, &labels);
+                assert_eq!(rank.is_some(), full.is_some(), "{filter:?} {text:?}");
+                if spec.ranks_by_score() {
+                    assert_eq!(rank, full.map(|m| m.score), "{filter:?} {text:?}");
+                }
+            }
+        }
     }
 }
