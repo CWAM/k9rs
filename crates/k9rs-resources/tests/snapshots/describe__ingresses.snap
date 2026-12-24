@@ -14,7 +14,7 @@ Rules:
   Host          Path  Backends
   ----          ----  --------
   shop.example
-                /     web:80
-                /api  api:http
+                /     web:80 (10.0.0.7:8080)
+                /api  api:http (<error: services "api" not found>)
 Annotations:    kubernetes.io/ingress.class: nginx
 Events:  <none>

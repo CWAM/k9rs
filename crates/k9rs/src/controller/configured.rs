@@ -83,6 +83,7 @@ impl AppController {
                 | Command::Logs(_)
                 | Command::Crd
                 | Command::History
+                | Command::Explain(_)
                 | Command::Ctx(None)
                 | Command::Ns(None),
             ) => true,

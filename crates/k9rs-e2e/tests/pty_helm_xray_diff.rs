@@ -171,6 +171,36 @@ fn diff_compares_an_object_across_namespaces() {
 }
 
 #[test]
+fn a_diff_of_two_objects_follows_both() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    command(
+        &mut s,
+        "diff cm/app-config default @k9rs-fake-system -n kube-system",
+    );
+    s.term.expect("LOG_LEVEL: debug");
+    let store = s.api.store();
+    let res = store.find("", "v1", "configmaps").expect("configmaps");
+    let set = |namespace: &str, value: &str| {
+        store
+            .update(&res, Some(namespace), "app-config", |obj| {
+                obj["data"]["LOG_LEVEL"] = value.into();
+                Ok(())
+            })
+            .expect("update");
+    };
+    set("default", "trace");
+    s.term.expect("LOG_LEVEL: trace");
+    set("kube-system", "error");
+    s.term.expect("LOG_LEVEL: error");
+    store
+        .delete(&res, Some("kube-system"), "app-config")
+        .expect("delete");
+    s.term.expect("(deleted; this is its last state)");
+}
+
+#[test]
 fn diff_across_contexts_uses_the_selected_rows_namespace() {
     let Some(mut s) = Session::start_ready() else {
         return;

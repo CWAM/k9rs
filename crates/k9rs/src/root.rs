@@ -458,6 +458,9 @@ impl Root {
                     };
                     self.push(meta, Box::new(v));
                 }
+                UiCmd::PushSchema(view) => {
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(view));
+                }
                 UiCmd::PushTree(tree) => {
                     self.push(ViewMeta::new(Kind::Tree), Box::new(tree));
                 }
@@ -650,6 +653,13 @@ impl Root {
             }
             _ => None,
         };
+        if k.ctrl && k.code == KeyCode::Char('o') && !overridden && press.allows("table.explain") {
+            let row = selection.key.as_ref();
+            let row = row.map(|key| multi::row_ref(self.top_gvr(), key));
+            self.snapshot();
+            let _ = self.ctl.send(CtlMsg::Explain(row));
+            return Vec::new();
+        }
         let msg = match (intent, &selection.key) {
             (Some(intent), Some(key)) => {
                 self.snapshot();
@@ -831,6 +841,9 @@ impl Root {
             };
         }
         let msg = match (top, k.code) {
+            (Kind::Detail, KeyCode::Char('o')) if k.ctrl && press.allows("detail.explain") => {
+                Some(CtlMsg::Explain(None))
+            }
             _ if k.ctrl || k.alt => None,
             (Kind::Detail, KeyCode::Char('D')) if press.allows("detail.diff") => {
                 Some(CtlMsg::ToggleDiff)
@@ -1043,6 +1056,7 @@ fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
         ("y", "YAML"),
         ("d", "Describe"),
         ("shift-e", "Events"),
+        ("ctrl-o", "Explain"),
         ("c", "Copy name"),
         ("ctrl-w", "Wide columns"),
         ("[", "Back"),

@@ -42,6 +42,7 @@ and the footer and `?` show the keys in effect.
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
+| `ctrl-o` | explain: browse the schema of the table's kind ([below](#explain)) |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
 | `shift-h` | hide or show completed pods (pod tables) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
@@ -89,6 +90,7 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
 | `x` | decode or encode a secret (YAML) |
+| `ctrl-o` | explain: browse the schema of the object's kind |
 | `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line |
 | `m` | show managed fields (YAML); in the diff: hide or show the field managers |
 | `a` | all values (Helm values) |
@@ -143,6 +145,23 @@ per line, and a slow expression is switched off.
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
 | log source list (`shift-p` in logs) | `j`/`k` or `up`/`down` move, `space`/`enter` mute or unmute, `esc` or `shift-p` close |
 
+## Explain
+
+`:explain [<kind>[.field.path]]` or `ctrl-o` in a table or YAML view shows a
+kind's fields from the server's OpenAPI v3 schema, CRDs included: name, type,
+`-required-`, and below the list the description, enum values and default of
+the field under the cursor. Without an argument `:explain` takes the kind of
+the view. Documents are cached next to the discovery cache.
+
+| Key | Action | Id (`panels`) |
+|---|---|---|
+| `enter`, `l`, right | into the field | `table.enter`, `nav.right` |
+| `backspace`, `h`, left, `esc` | up (`esc` closes at the top) | `panel.back`, `nav.left` |
+| `j`/`k`, `g`/`G`, `pageup`/`pagedown` | move | `nav.*` |
+| `/` | search field names below the current one; `enter` goes there | `prompt.filter` |
+
+The keys that open it are `table.explain` and `detail.explain`.
+
 ## Hot keys and jumps
 
 `hotkeys.yaml` (k9s format) binds a key to a `:command`:
@@ -189,8 +208,19 @@ jumps:
     targetNamespace: ''   # '' = the object's, 'all', a name or a template
 ```
 
-Templates support `{{ .a.b }}` and `{{ index .a.b "key" }}`. For kinds without
-a built-in view the selectors see object metadata only.
+Templates are Go templates, as in k9s, limited to:
+
+* values `.`, `.a.b`, `$`, `$.a.b`, strings, numbers, `true`, `false`, `nil`,
+  `( … )` and `|` pipelines;
+* the functions `index`, `len`, `slice`, `print`, `println`, `printf` (verbs
+  `%s %v %d %q %%`), `urlquery`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `and`,
+  `or`, `not`;
+* `if` / `else if` / `else`, `with`, `range`, `end`, comments and `{{-` `-}}`.
+
+A rule with any other function, a variable or `define`/`template` is listed by
+`:warnings` at start and fails when used. A value the object does not have is
+an error (Go would write `<no value>`). For kinds without a built-in view the
+selectors see object metadata only.
 
 ## Presets
 
@@ -221,9 +251,9 @@ unbind: [kill]                # off every key; `kill: []` does it in one section
 
 The new keys replace the old ones, which become free for plugins and hot keys.
 Sections are `global`, `table`, `detail`, `logs`, `xray` and `panels`
-(`:pulses`, `:capacity`); an action listed under `global` that belongs to
+(`:pulses`, `:capacity`, `:explain`); an action listed under `global` that belongs to
 narrower sections is moved in all of them. Keys are written `x`, `shift-x`,
-`ctrl-x`, `alt-x`, `f5`, `space`, `enter`, `esc`, `tab`, `up`, `pageup`, ….
+`ctrl-o`, `alt-x`, `f5`, `space`, `enter`, `esc`, `tab`, `up`, `pageup`, ….
 
 An entry with an unknown action, a key that cannot be read or a key another
 action has on the same view is left at its default, and `:warnings` says how to
@@ -235,11 +265,11 @@ prompts and dialogs are not remappable.
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
-| `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
-| `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy` |
+| `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
+| `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.collapse`, `table.enter` |
-| `panels` | `nav.*`, `table.enter`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
+| `panels` | `nav.*`, `table.enter`, `panel.back`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 
 ## Settings and flags that change behaviour
 
@@ -275,8 +305,9 @@ and k9rs says so.
 | `:aliases`, `:crd`, `:help` | aliases, custom resource definitions, help |
 | `:xray <kind> [ns]` | owner tree |
 | `:pulses [ns]`, `:pu` | live cluster health tiles |
-| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects; another context is connected in the background (`esc` cancels); in an all- or multi-namespace table the selected row's namespace is "here" |
+| `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects, read in the background (`esc` cancels while another context connects); the diff follows changes to both; in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
+| `:explain [<kind>[.field.path]]` | browse the schema of a kind (see [Explain](#explain)) |
 | `:capacity [ns\|all]`, `:cap` | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
 | `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined |
 | `:jaq` | filter JSON log lines with a `jaq` expression (in a log view, as `E`) |

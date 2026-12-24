@@ -1,0 +1,297 @@
+{
+ "components": {
+  "schemas": {
+   "io.k8s.api.apps.v1.Deployment": {
+    "description": "Deployment enables declarative updates for Pods and ReplicaSets.",
+    "properties": {
+     "apiVersion": {
+      "description": "APIVersion defines the versioned schema of this representation of an object.",
+      "type": "string"
+     },
+     "kind": {
+      "description": "Kind is a string value representing the REST resource this object represents.",
+      "type": "string"
+     },
+     "metadata": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
+       }
+      ],
+      "default": {},
+      "description": "Standard object's metadata."
+     },
+     "spec": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.api.apps.v1.DeploymentSpec"
+       }
+      ],
+      "default": {},
+      "description": "Specification of the desired behavior."
+     }
+    },
+    "type": "object",
+    "x-kubernetes-group-version-kind": [
+     {
+      "group": "apps",
+      "kind": "Deployment",
+      "version": "v1"
+     }
+    ]
+   },
+   "io.k8s.api.apps.v1.DeploymentSpec": {
+    "description": "DeploymentSpec is the specification of the desired behavior of the Deployment.",
+    "properties": {
+     "replicas": {
+      "default": 1,
+      "description": "Number of desired pods.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "selector": {
+      "additionalProperties": {
+       "default": "",
+       "type": "string"
+      },
+      "description": "Label selector for pods.",
+      "type": "object"
+     },
+     "strategy": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.api.apps.v1.DeploymentStrategy"
+       }
+      ],
+      "default": {},
+      "description": "The deployment strategy to use to replace existing pods with new ones."
+     },
+     "template": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.api.core.v1.PodTemplateSpec"
+       }
+      ],
+      "default": {},
+      "description": "Template describes the pods that will be created."
+     }
+    },
+    "required": [
+     "selector",
+     "template"
+    ],
+    "type": "object"
+   },
+   "io.k8s.api.apps.v1.DeploymentStrategy": {
+    "description": "DeploymentStrategy describes how to replace existing pods with new ones.",
+    "properties": {
+     "type": {
+      "description": "Type of deployment.",
+      "enum": [
+       "Recreate",
+       "RollingUpdate"
+      ],
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "io.k8s.api.core.v1.Container": {
+    "description": "A single application container that you want to run within a pod.",
+    "properties": {
+     "command": {
+      "description": "Entrypoint array. Not executed within a shell.",
+      "items": {
+       "default": "",
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "image": {
+      "description": "Container image name.",
+      "type": "string"
+     },
+     "imagePullPolicy": {
+      "description": "Image pull policy.",
+      "enum": [
+       "Always",
+       "IfNotPresent",
+       "Never"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "default": "",
+      "description": "Name of the container specified as a DNS_LABEL.",
+      "type": "string"
+     },
+     "ports": {
+      "description": "List of ports to expose from the container.",
+      "items": {
+       "allOf": [
+        {
+         "$ref": "#/components/schemas/io.k8s.api.core.v1.ContainerPort"
+        }
+       ],
+       "default": {}
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "io.k8s.api.core.v1.ContainerPort": {
+    "description": "ContainerPort represents a network port in a single container.",
+    "properties": {
+     "containerPort": {
+      "default": 0,
+      "description": "Number of port to expose on the pod's IP address.",
+      "format": "int32",
+      "type": "integer"
+     },
+     "name": {
+      "description": "A name for the port.",
+      "type": "string"
+     },
+     "protocol": {
+      "default": "TCP",
+      "description": "Protocol for port.",
+      "enum": [
+       "SCTP",
+       "TCP",
+       "UDP"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "containerPort"
+    ],
+    "type": "object"
+   },
+   "io.k8s.api.core.v1.PodSpec": {
+    "description": "PodSpec is a description of a pod.",
+    "properties": {
+     "containers": {
+      "description": "List of containers belonging to the pod.",
+      "items": {
+       "allOf": [
+        {
+         "$ref": "#/components/schemas/io.k8s.api.core.v1.Container"
+        }
+       ],
+       "default": {}
+      },
+      "type": "array"
+     },
+     "nodeName": {
+      "description": "NodeName indicates in which node this pod is scheduled.",
+      "type": "string"
+     },
+     "nodeSelector": {
+      "additionalProperties": {
+       "default": "",
+       "type": "string"
+      },
+      "description": "NodeSelector is a selector which must be true for the pod to fit on a node.",
+      "type": "object"
+     },
+     "restartPolicy": {
+      "description": "Restart policy for all containers within the pod.",
+      "enum": [
+       "Always",
+       "Never",
+       "OnFailure"
+      ],
+      "type": "string"
+     },
+     "terminationGracePeriodSeconds": {
+      "default": 30,
+      "description": "Duration in seconds the pod needs to terminate gracefully.",
+      "format": "int64",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "containers"
+    ],
+    "type": "object"
+   },
+   "io.k8s.api.core.v1.PodTemplateSpec": {
+    "description": "PodTemplateSpec describes the data a pod should have when created from a template.",
+    "properties": {
+     "metadata": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta"
+       }
+      ],
+      "default": {},
+      "description": "Standard object's metadata."
+     },
+     "spec": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.api.core.v1.PodSpec"
+       }
+      ],
+      "default": {},
+      "description": "Specification of the desired behavior of the pod."
+     }
+    },
+    "type": "object"
+   },
+   "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta": {
+    "description": "ObjectMeta is metadata that all persisted resources must have.",
+    "properties": {
+     "annotations": {
+      "additionalProperties": {
+       "default": "",
+       "type": "string"
+      },
+      "description": "Annotations is an unstructured key value map stored with a resource.",
+      "type": "object"
+     },
+     "creationTimestamp": {
+      "allOf": [
+       {
+        "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Time"
+       }
+      ],
+      "description": "CreationTimestamp is the server time when this object was created."
+     },
+     "labels": {
+      "additionalProperties": {
+       "default": "",
+       "type": "string"
+      },
+      "description": "Map of string keys and values that can be used to organize and categorize objects.",
+      "type": "object"
+     },
+     "name": {
+      "description": "Name must be unique within a namespace. Cannot be updated.",
+      "type": "string"
+     },
+     "namespace": {
+      "description": "Namespace defines the space within which each name must be unique.",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "io.k8s.apimachinery.pkg.apis.meta.v1.Time": {
+    "description": "Time is a wrapper around time.Time.",
+    "format": "date-time",
+    "type": "string"
+   }
+  }
+ },
+ "info": {
+  "title": "Kubernetes",
+  "version": "v1.31.0"
+ },
+ "openapi": "3.0.0"
+}

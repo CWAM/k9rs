@@ -182,7 +182,12 @@ impl Shell {
                 ids::BACK if key.code == KeyCode::Esc && !self.stack.owns_escape() => {
                     // A view may have been opened with a filter already set.
                     let filtered = self.stack.selection().is_some_and(|s| !s.filter.is_empty());
-                    if self.filter_active || filtered {
+                    // A view that keeps track of its filter knows best.
+                    let active = self
+                        .stack
+                        .filter_text()
+                        .map_or(self.filter_active, |f| !f.is_empty());
+                    if active || filtered {
                         self.filter_active = false;
                         self.flash.clear_prefix(FILTER_ERROR);
                         return self

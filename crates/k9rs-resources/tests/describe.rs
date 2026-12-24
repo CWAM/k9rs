@@ -56,6 +56,23 @@ fn related(resource: &str) -> Related {
             "status": {"phase": phase},
         })
     };
+    let owned = |name: &str, kind: &str, parent: &str, phase: &str| {
+        let mut p = pod(name, phase, "x");
+        p["metadata"]["ownerReferences"] =
+            json!([{"kind": kind, "name": parent, "controller": true}]);
+        p
+    };
+    let replica_set = |name: &str, image: &str, want: u64, have: u64| {
+        json!({
+            "metadata": {"name": name, "ownerReferences": [
+                {"kind": "Deployment", "name": "web", "controller": true}]},
+            "spec": {"replicas": want, "template": {
+                "metadata": {"labels": {"app": "web", "pod-template-hash": name}},
+                "spec": {"containers": [
+                    {"name": "nginx", "image": image, "ports": [{"containerPort": 80}]}]}}},
+            "status": {"replicas": have},
+        })
+    };
     let mut r = Related::default();
     match resource {
         "pods" => r.events = vec![event("BackOff", 12), event("Pulled", 1)],
@@ -64,6 +81,41 @@ fn related(resource: &str) -> Related {
                 pod("web-1", "Running", "x"),
                 pod("done", "Succeeded", "x"),
             ]);
+            r.lease = Some(json!({"spec": {"holderIdentity": "worker-1",
+                "renewTime": "2026-01-02T11:59:55.000000Z"}}));
+        }
+        "deployments" => {
+            r.replica_sets = Some(vec![
+                replica_set("web-old", "nginx:1.26", 1, 1),
+                replica_set("web-idle", "nginx:1.25", 0, 0),
+                replica_set("web-new", "nginx:1.27", 3, 2),
+            ]);
+        }
+        "replicasets" => {
+            r.pods = Some(vec![
+                owned("web-1", "ReplicaSet", "web-7d9", "Running"),
+                owned("web-2", "ReplicaSet", "web-7d9", "Pending"),
+                owned("stray", "ReplicaSet", "other", "Running"),
+            ]);
+        }
+        "statefulsets" => {
+            r.pods = Some(vec![owned("db-0", "StatefulSet", "db", "Running")]);
+        }
+        "daemonsets" => {
+            r.pods = Some(vec![
+                owned("agent-a", "DaemonSet", "agent", "Running"),
+                owned("agent-b", "DaemonSet", "agent", "Failed"),
+            ]);
+        }
+        "ingresses" => {
+            // `web` exists; `api` does not.
+            r.services = Some(vec![json!({"metadata": {"name": "web"},
+                "spec": {"ports": [{"name": "http", "port": 80}]}})]);
+            r.endpoint_slices = Some(vec![json!({
+                "metadata": {"labels": {"kubernetes.io/service-name": "web"}},
+                "ports": [{"name": "http", "port": 8080}],
+                "endpoints": [{"addresses": ["10.0.0.7"]}],
+            })]);
         }
         "persistentvolumeclaims" => {
             r.pods = Some(vec![

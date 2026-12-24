@@ -1,7 +1,10 @@
 //! `jumps.yaml`: what Enter does on a kind, as configured by the user (k9s
 //! custom jumps).
 
+use std::collections::BTreeMap;
+
 use k9rs_config::k9s::Jump;
+use k9rs_resources::template::Template;
 use serde_json::Value;
 
 /// Where a jump leads, with its templates filled in from the source object.
@@ -47,33 +50,26 @@ pub fn resolve(rule: &Jump, source: &Value) -> Result<Target, String> {
     })
 }
 
-/// The subset of Go templates jump rules use: `{{ .a.b }}` and
-/// `{{ index .a.b "key.with/dots" }}`.
+/// Fill in one of a rule's templates (see [`k9rs_resources::template`]).
 fn render(template: &str, source: &Value) -> Result<String, String> {
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        let (before, after) = rest.split_at(start);
-        let end = after
-            .find("}}")
-            .ok_or_else(|| format!("unclosed {{{{ in {template:?}"))?;
-        let mut expr = &after[2..end];
-        let mut tail = &after[end + 2..];
-        let mut before = before;
-        if let Some(e) = expr.strip_prefix('-') {
-            expr = e;
-            before = before.trim_end();
+    Template::parse(template)?.render(source)
+}
+
+/// What is wrong with the templates of `rules`, for `:warnings`.
+pub fn check(rules: &BTreeMap<String, Jump>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (source, rule) in rules {
+        for (field, template) in [
+            ("labelSelector", &rule.label_selector),
+            ("fieldSelector", &rule.field_selector),
+            ("targetNamespace", &rule.target_namespace),
+        ] {
+            if let Err(e) = Template::parse(template) {
+                problems.push(format!("{source}: {field}: {e}"));
+            }
         }
-        if let Some(e) = expr.strip_suffix('-') {
-            expr = e;
-            tail = tail.trim_start();
-        }
-        out.push_str(before);
-        out.push_str(&eval(expr.trim(), source)?);
-        rest = tail;
     }
-    out.push_str(rest);
-    Ok(out)
+    problems
 }
 
 fn field<'a>(mut at: &'a Value, path: &str) -> Option<&'a Value> {
@@ -81,32 +77,6 @@ fn field<'a>(mut at: &'a Value, path: &str) -> Option<&'a Value> {
         at = at.get(part)?;
     }
     Some(at)
-}
-
-fn eval(expr: &str, source: &Value) -> Result<String, String> {
-    let unsupported = || format!("unsupported template expression {expr:?}");
-    let found = if let Some(args) = expr.strip_prefix("index ") {
-        let mut words = args.split_whitespace();
-        let base = words.next().filter(|w| w.starts_with('.'));
-        let mut at = field(source, base.ok_or_else(unsupported)?);
-        for word in words {
-            let key = word.trim_matches('"');
-            at = at.and_then(|v| match key.parse::<usize>() {
-                Ok(i) if v.is_array() => v.get(i),
-                _ => v.get(key),
-            });
-        }
-        at
-    } else if expr.starts_with('.') && !expr.contains(char::is_whitespace) {
-        field(source, expr)
-    } else {
-        return Err(unsupported());
-    };
-    match found {
-        Some(Value::String(s)) => Ok(s.clone()),
-        Some(v @ (Value::Number(_) | Value::Bool(_))) => Ok(v.to_string()),
-        _ => Err(format!("the object has no value for {expr}")),
-    }
 }
 
 /// Does `obj` pass the field selector `a.b=v,c!=w`?
@@ -135,6 +105,58 @@ pub fn fields_match(selector: &str, obj: &Value) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_rules_k9s_ships_work() {
+        // jumps/{certificates,karpenter,persistentvolumeclaims}.yaml of k9s.
+        let src = json!({"metadata": {"name": "w", "namespace": "ns"},
+            "spec": {"volumeName": "pv-1"}});
+        for (labels, fields, namespace, want) in [
+            (
+                "",
+                "metadata.name={{.metadata.name}}",
+                "{{.metadata.namespace}}",
+                ("", "metadata.name=w"),
+            ),
+            (
+                "karpenter.sh/nodepool={{.metadata.name}}",
+                "",
+                "",
+                ("karpenter.sh/nodepool=w", ""),
+            ),
+            (
+                "",
+                "metadata.name={{.spec.volumeName}}",
+                "",
+                ("", "metadata.name=pv-1"),
+            ),
+        ] {
+            let rule = Jump {
+                target_gvr: "v1/secrets".into(),
+                label_selector: labels.into(),
+                field_selector: fields.into(),
+                target_namespace: namespace.into(),
+            };
+            let t = resolve(&rule, &src).expect("target");
+            assert_eq!((t.labels.as_str(), t.fields.as_str()), want);
+            assert_eq!(t.namespace.as_deref(), Some("ns"));
+            assert!(check(&BTreeMap::from([("x".into(), rule)])).is_empty());
+        }
+    }
+
+    #[test]
+    fn unknown_functions_are_reported() {
+        let rule = Jump {
+            target_gvr: "v1/pods".into(),
+            label_selector: "app={{ lower .metadata.name }}".into(),
+            ..Jump::default()
+        };
+        let problems = check(&BTreeMap::from([("apps/v1/deployments".into(), rule)]));
+        assert_eq!(
+            problems,
+            ["apps/v1/deployments: labelSelector: unknown function \"lower\""]
+        );
+    }
 
     #[test]
     fn templates_and_namespaces() {

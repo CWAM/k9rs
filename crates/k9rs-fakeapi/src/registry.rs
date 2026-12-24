@@ -82,6 +82,9 @@ const BUILTIN: &[Row] = &[
     ("rbac.authorization.k8s.io", "v1", "rolebindings", "RoleBinding", "rolebinding", true, &[], &[]),
     ("rbac.authorization.k8s.io", "v1", "clusterroles", "ClusterRole", "clusterrole", false, &[], &[]),
     ("rbac.authorization.k8s.io", "v1", "clusterrolebindings", "ClusterRoleBinding", "clusterrolebinding", false, &[], &[]),
+    ("discovery.k8s.io", "v1", "endpointslices", "EndpointSlice", "endpointslice", true, &[], &[]),
+    ("coordination.k8s.io", "v1", "leases", "Lease", "lease", true, &[], &[]),
+    ("networking.k8s.io", "v1", "ingresses", "Ingress", "ingress", true, &["ing"], &[]),
     ("apiextensions.k8s.io", "v1", "customresourcedefinitions", "CustomResourceDefinition", "customresourcedefinition", false, &["crd", "crds"], &[]),
 ];
 

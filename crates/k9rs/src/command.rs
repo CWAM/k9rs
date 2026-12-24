@@ -63,6 +63,8 @@ pub enum Verb {
     Xray,
     /// Compare two objects.
     Diff,
+    /// The schema of a kind.
+    Explain,
     /// Create from a template.
     Create,
     /// Apply a manifest.
@@ -160,6 +162,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         "compare two objects",
     )
     .needs_args(),
+    spec(
+        Verb::Explain,
+        &["explain"],
+        "[kind[.field]]",
+        "browse the schema of a kind",
+    ),
     spec(
         Verb::Pulses,
         &["pulses", "pulse", "pu"],
@@ -399,6 +407,8 @@ pub enum Command {
     },
     /// `:diff kind/name side [side]`.
     Diff(DiffCmd),
+    /// `:explain [kind[.field.path]]`.
+    Explain(Option<String>),
     /// `:create`, `:apply` or `:cp`, with the rest of the line as typed.
     Workflow {
         /// `create`, `apply` or `cp`.
@@ -613,6 +623,9 @@ pub fn parse(input: &str) -> Option<Command> {
     };
     match verb {
         Some(Verb::Diff) => return Some(parse_diff(&rest)),
+        Some(Verb::Explain) => {
+            return Some(Command::Explain(rest.first().map(|s| (*s).to_owned())));
+        }
         Some(Verb::Warnings) => return Some(Command::Warnings),
         Some(Verb::ReadOnly) => {
             return Some(match rest.first().copied() {

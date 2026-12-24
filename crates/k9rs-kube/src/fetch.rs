@@ -142,8 +142,8 @@ pub async fn fetch_table(
 }
 
 /// Everything `describe` shows besides the object `obj` itself: its events
-/// (matched by `kind` and name) and, depending on `gvr`, the pods, endpoint
-/// slices, quotas and limit ranges around it.
+/// (matched by `kind` and name) and, depending on `gvr`, the pods, replica
+/// sets, services, endpoint slices, lease, quotas and limit ranges around it.
 ///
 /// Never fails: an event error is reported in [`Related::events_error`], and
 /// other data that cannot be read (RBAC, say) is left out.
@@ -168,7 +168,20 @@ pub async fn describe_related(
             let on_node = format!("spec.nodeName={name}");
             let query = [("fieldSelector", on_node.as_str())];
             related.pods = items(client, &Gvr::pods(), None, &query).await;
+            let leases = Gvr::new("coordination.k8s.io", "v1", "leases");
+            related.lease = get_object(client, &leases, Some("kube-node-lease"), name)
+                .await
+                .ok();
         }
+        ("apps", "deployments") => {
+            let sets = Gvr::new("apps", "v1", "replicasets");
+            related.replica_sets = selected(client, &sets, ns, obj).await;
+        }
+        ("apps", "replicasets" | "statefulsets" | "daemonsets")
+        | ("", "replicationcontrollers") => {
+            related.pods = selected(client, &Gvr::pods(), ns, obj).await;
+        }
+        ("networking.k8s.io", "ingresses") => ingress_backends(client, ns, obj, &mut related).await,
         ("", "persistentvolumeclaims") => {
             related.pods = items(client, &Gvr::pods(), ns, &[]).await;
         }
@@ -191,6 +204,53 @@ pub async fn describe_related(
         _ => {}
     }
     related
+}
+
+/// The `gvr` objects of `ns` that `obj`'s `spec.selector` matches; `None`
+/// without a selector or when they cannot be listed.
+async fn selected(client: &Client, gvr: &Gvr, ns: Option<&str>, obj: &Value) -> Option<Vec<Value>> {
+    let selector = k9rs_filter::selector_string(obj.pointer("/spec/selector")?)?;
+    if selector.is_empty() {
+        return None;
+    }
+    items(client, gvr, ns, &[("labelSelector", &selector)]).await
+}
+
+/// The services an ingress sends to, and their endpoint slices.
+async fn ingress_backends(client: &Client, ns: Option<&str>, obj: &Value, related: &mut Related) {
+    let paths = obj
+        .pointer("/spec/rules")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r.pointer("/http/paths")?.as_array())
+        .flatten()
+        .filter_map(|p| p.get("backend"));
+    let names: std::collections::BTreeSet<&str> = obj
+        .pointer("/spec/defaultBackend")
+        .into_iter()
+        .chain(paths)
+        .filter_map(|b| b.pointer("/service/name")?.as_str())
+        .collect();
+    if names.is_empty() {
+        return;
+    }
+    let services = Gvr::core("v1", "services");
+    let mut found = Vec::new();
+    for name in &names {
+        match get_object(client, &services, ns, name).await {
+            Ok(service) => found.push(service),
+            // Not there is an answer; anything else means "unknown".
+            Err(Error::Connect(kube::Error::Api(e))) if e.code == 404 => {}
+            Err(_) => return,
+        }
+    }
+    related.services = Some(found);
+    let names: Vec<&str> = names.into_iter().collect();
+    let of_them = format!("kubernetes.io/service-name in ({})", names.join(","));
+    let slices = Gvr::new("discovery.k8s.io", "v1", "endpointslices");
+    let query = [("labelSelector", of_them.as_str())];
+    related.endpoint_slices = items(client, &slices, ns, &query).await;
 }
 
 /// The items of one list request; `None` if it failed.

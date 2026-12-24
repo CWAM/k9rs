@@ -49,3 +49,13 @@ status:
   capacity: {cpu: "2", memory: 4Gi, pods: "110"}
   allocatable: {cpu: "2", memory: 4Gi, pods: "110"}
   nodeInfo: {kubeletVersion: v1.30.4, osImage: Debian GNU/Linux 12 (bookworm), kernelVersion: 6.8.0-fake, containerRuntimeVersion: containerd://1.7.18, architecture: amd64}
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: k9rs-control-plane, namespace: kube-node-lease, creationTimestamp: "-30d"}
+spec: {holderIdentity: k9rs-control-plane, leaseDurationSeconds: 40, renewTime: "2026-01-01T00:00:00Z"}
+---
+apiVersion: coordination.k8s.io/v1
+kind: Lease
+metadata: {name: k9rs-worker, namespace: kube-node-lease, creationTimestamp: "-30d"}
+spec: {holderIdentity: k9rs-worker, leaseDurationSeconds: 40, renewTime: "2026-01-01T00:00:00Z"}

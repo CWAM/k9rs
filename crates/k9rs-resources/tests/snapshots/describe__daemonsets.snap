@@ -14,6 +14,7 @@ Number of Nodes Ready:                           2
 Number of Nodes Scheduled with Up-to-date Pods:  3
 Number of Nodes Scheduled with Available Pods:   2
 Number of Nodes Misscheduled:                    0
+Pods Status:                                     1 Running / 0 Waiting / 0 Succeeded / 1 Failed
 Pod Template:
   Labels:           app=agent
   Annotations:      scrape: true

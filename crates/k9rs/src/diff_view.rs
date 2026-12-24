@@ -78,6 +78,17 @@ fn changed(lines: &[DiffLine]) -> bool {
         .any(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
 }
 
+/// Fill in the `apiVersion` and `kind` that listed and watched objects may
+/// lack, so that their absence does not show up as a difference.
+pub fn fill_type_meta(obj: &mut Value, api_version: &str, kind: &str) {
+    if let Some(m) = obj.as_object_mut() {
+        m.entry("apiVersion").or_insert_with(|| api_version.into());
+        if !kind.is_empty() {
+            m.entry("kind").or_insert_with(|| kind.into());
+        }
+    }
+}
+
 /// Live object against its last-applied configuration, with the field manager
 /// of every line when `owners` and the object has `managedFields`. Without the
 /// annotation the live object is shown with its owners; `None` if it has
@@ -90,12 +101,7 @@ pub fn last_applied(
     owners: bool,
 ) -> Option<(String, Gutter)> {
     let mut obj = obj.clone();
-    if let Some(m) = obj.as_object_mut() {
-        m.entry("apiVersion").or_insert_with(|| api_version.into());
-        if !kind.is_empty() {
-            m.entry("kind").or_insert_with(|| kind.into());
-        }
-    }
+    fill_type_meta(&mut obj, api_version, kind);
     let managed = obj
         .pointer("/metadata/managedFields")
         .and_then(Value::as_array)

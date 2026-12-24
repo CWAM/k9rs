@@ -1,9 +1,10 @@
-//! `shift-d` in a YAML view: the diff against last-applied, kept current by a
-//! watch of the one object it shows.
+//! Diff views kept current by watches of the objects they show: `shift-d` in a
+//! YAML view (against last-applied) and `:diff` (two objects).
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use k9rs_core::{Action, Gvr, WatchEvent};
+use k9rs_core::{Action, ConnState, Gvr, WatchEvent};
+use k9rs_resources::diff;
 use k9rs_tui::{DetailFeed, DetailUpdate};
 use kube::Client;
 use serde_json::Value;
@@ -12,11 +13,49 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::diff_view::{self, Gutter};
 use crate::live::TaskGuard;
 
-struct State {
+/// An object as a watch of it last saw it.
+struct Seen {
     obj: Value,
+    deleted: bool,
+    /// Whether the current list has the object.
+    listed: bool,
+}
+
+impl Seen {
+    fn new(obj: Value) -> Self {
+        Self {
+            obj,
+            deleted: false,
+            listed: false,
+        }
+    }
+
+    /// Take in a watch event; `true` if the object or its existence changed.
+    fn apply(&mut self, event: WatchEvent) -> bool {
+        match event {
+            WatchEvent::Init => self.listed = false,
+            WatchEvent::InitApply(obj) | WatchEvent::Apply(obj) => {
+                self.listed = true;
+                if obj != self.obj || self.deleted {
+                    self.obj = obj;
+                    self.deleted = false;
+                    return true;
+                }
+            }
+            WatchEvent::InitDone if !self.listed => {
+                return !std::mem::replace(&mut self.deleted, true);
+            }
+            WatchEvent::Delete(_) => return !std::mem::replace(&mut self.deleted, true),
+            WatchEvent::InitDone | WatchEvent::Status(_) => {}
+        }
+        false
+    }
+}
+
+struct State {
+    seen: Seen,
     /// Show the field-owner gutter (`m`).
     owners: bool,
-    deleted: bool,
 }
 
 struct Target {
@@ -34,8 +73,8 @@ impl Target {
 
     fn render(&self, state: &State) -> Option<(String, Gutter)> {
         let (mut text, mut gutter) =
-            diff_view::last_applied(&state.obj, &self.api_version, &self.kind, state.owners)?;
-        if state.deleted {
+            diff_view::last_applied(&state.seen.obj, &self.api_version, &self.kind, state.owners)?;
+        if state.seen.deleted {
             text.insert_str(0, "# deleted; this is its last state\n");
             if !gutter.is_empty() {
                 gutter.insert(0, ('-', String::new()));
@@ -82,9 +121,8 @@ impl LiveDiff {
             api_version: gvr.api_version(),
             kind,
             state: Mutex::new(State {
-                obj,
+                seen: Seen::new(obj),
                 owners: true,
-                deleted: false,
             }),
             feed: DetailFeed::default(),
             actions,
@@ -106,7 +144,7 @@ impl LiveDiff {
 
     /// The object as last seen.
     pub fn object(&self) -> Value {
-        self.target.lock().obj.clone()
+        self.target.lock().seen.obj.clone()
     }
 
     /// `m`: hide or show the field owners.
@@ -118,24 +156,122 @@ impl LiveDiff {
 }
 
 async fn follow(mut watch: k9rs_kube::Subscription, target: Arc<Target>) {
-    // Whether the current list has the object.
-    let mut listed = false;
     while let Some(event) = watch.rx.recv().await {
         let mut state = target.lock();
-        match event {
-            WatchEvent::Init => listed = false,
-            WatchEvent::InitApply(obj) | WatchEvent::Apply(obj) => {
-                listed = true;
-                if obj == state.obj && !state.deleted {
-                    continue;
-                }
-                state.obj = obj;
-                state.deleted = false;
-            }
-            WatchEvent::InitDone if !listed => state.deleted = true,
-            WatchEvent::Delete(_) => state.deleted = true,
-            WatchEvent::InitDone | WatchEvent::Status(_) => continue,
+        if state.seen.apply(event) {
+            target.publish(&state);
         }
-        target.publish(&state);
     }
+}
+
+/// One object of a two-sided diff.
+pub struct PairSide {
+    /// The cluster it is on.
+    pub client: Client,
+    /// Its kind there.
+    pub gvr: Gvr,
+    /// Its namespace.
+    pub namespace: Option<String>,
+    /// How the view names the side.
+    pub label: String,
+    /// The object as first read.
+    pub obj: Value,
+}
+
+/// What the header says of a side.
+struct SideState {
+    label: String,
+    seen: Seen,
+    api_version: String,
+    kind: String,
+    /// The server no longer lets us watch.
+    frozen: bool,
+}
+
+impl SideState {
+    fn label(&self) -> String {
+        let mut label = self.label.clone();
+        if self.seen.deleted {
+            label.push_str(" (deleted; this is its last state)");
+        } else if self.frozen {
+            label.push_str(" (not live: cannot watch)");
+        }
+        label
+    }
+
+    fn apply(&mut self, event: WatchEvent) -> bool {
+        match event {
+            WatchEvent::Status(ConnState::Forbidden(_) | ConnState::Failed(_)) => {
+                !std::mem::replace(&mut self.frozen, true)
+            }
+            WatchEvent::InitApply(mut obj) => {
+                diff_view::fill_type_meta(&mut obj, &self.api_version, &self.kind);
+                self.seen.apply(WatchEvent::InitApply(obj))
+            }
+            WatchEvent::Apply(mut obj) => {
+                diff_view::fill_type_meta(&mut obj, &self.api_version, &self.kind);
+                self.seen.apply(WatchEvent::Apply(obj))
+            }
+            other => self.seen.apply(other),
+        }
+    }
+}
+
+fn across(a: &SideState, b: &SideState) -> (String, Gutter) {
+    let d = diff::diff_objects_across(&a.label(), &a.seen.obj, &b.label(), &b.seen.obj);
+    diff_view::across(&d)
+}
+
+/// Compare two objects of the same `kind`, and publish the comparison to the
+/// returned feed whenever either changes, for as long as the future is polled.
+/// Returns the comparison of the objects as they are now with it.
+pub fn live_pair(
+    [a, b]: [PairSide; 2],
+    kind: &str,
+    actions: UnboundedSender<Action>,
+) -> (String, Gutter, DetailFeed, impl Future<Output = ()> + use<>) {
+    let open = |side: PairSide| {
+        let name = side
+            .obj
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let watch =
+            k9rs_kube::watch_object(side.client, &side.gvr, side.namespace.as_deref(), &name);
+        let api_version = side.gvr.api_version();
+        let mut obj = side.obj;
+        diff_view::fill_type_meta(&mut obj, &api_version, kind);
+        let state = SideState {
+            label: side.label,
+            seen: Seen::new(obj),
+            api_version,
+            kind: kind.to_owned(),
+            frozen: false,
+        };
+        (watch, state)
+    };
+    let ((mut watch_a, mut a), (mut watch_b, mut b)) = (open(a), open(b));
+    let (text, gutter) = across(&a, &b);
+    let feed = DetailFeed::default();
+    let out = feed.clone();
+    let follow = async move {
+        loop {
+            let changed = tokio::select! {
+                Some(event) = watch_a.rx.recv() => a.apply(event),
+                Some(event) = watch_b.rx.recv() => b.apply(event),
+                else => break,
+            };
+            if changed {
+                let (text, gutter) = across(&a, &b);
+                out.publish(DetailUpdate {
+                    title: None,
+                    text,
+                    gutter,
+                });
+                let _ = actions.send(Action::Render);
+            }
+        }
+    };
+    (text, gutter, feed, follow)
 }
