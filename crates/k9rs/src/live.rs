@@ -21,6 +21,7 @@ use crate::cluster::fetch_tables;
 use crate::drill::{RowFilter, row_matches};
 use crate::multi::Watch;
 use crate::pf;
+use crate::trend::Trend;
 
 /// `(namespace, name)` of a stored object.
 pub type StoreKey = (Option<String>, String);
@@ -83,6 +84,8 @@ pub struct LiveArgs {
     pub client: Client,
     /// How the table is sorted, kept current by the view.
     pub sort: SortProbe,
+    /// Add the CPU sparkline column (`k9rs.sparklines`, pod tables).
+    pub sparklines: bool,
 }
 
 fn store_key(obj: &Value) -> Option<StoreKey> {
@@ -215,6 +218,8 @@ struct Renderer {
     containers: bool,
     /// Where the `PF` column is, and what to mark in it.
     marks: Option<(pf::PfColumn, Arc<pf::Marks>)>,
+    /// The CPU sparkline column, after `PF` is in place.
+    trend: Option<Trend>,
     resource: String,
 }
 
@@ -223,6 +228,9 @@ impl Renderer {
         let mut row = present_row(row, &self.view_gvr);
         if let Some((column, marks)) = &self.marks {
             column.fill(&mut row, &self.resource, marks);
+        }
+        if let Some(trend) = &self.trend {
+            trend.fill(&mut row);
         }
         row
     }
@@ -283,20 +291,32 @@ impl Renderer {
             all_namespaces: self.all_ns,
             metrics,
         };
-        let column = |i| self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
+        let column = |i| {
+            let i = self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
+            self.trend.as_ref().map_or(i, |t| t.shifted(i))
+        };
         let mut out = Vec::new();
         for o in objs {
             let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
                 continue;
             };
-            let mut cells = self.desc.render_metrics(o, &rc);
-            cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
+            let mut cells: Vec<_> = self
+                .desc
+                .render_metrics(o, &rc)
+                .into_iter()
+                .map(|(i, v)| (column(i), v))
+                .collect();
+            if let Some(trend) = &self.trend {
+                let key = (row.key.namespace.clone(), row.key.name.clone());
+                cells.push((trend.at(), trend.cell(&key)));
+            }
+            cells.retain(|(i, v)| row.cells.get(*i) != Some(v));
             if cells.is_empty() {
                 continue;
             }
             let mut new = Row::clone(row);
             for (i, v) in cells {
-                if let Some(cell) = new.cells.get_mut(column(i)) {
+                if let Some(cell) = new.cells.get_mut(i) {
                     *cell = v;
                 }
             }
@@ -402,6 +422,12 @@ pub async fn run(mut a: LiveArgs) {
     if marks.is_none() {
         a.forwards = None;
     }
+    let trend = (a.sparklines
+        && a.data_gvr == Gvr::pods()
+        && a.containers_of.is_none()
+        && !a.metrics.is_empty())
+    .then(|| Trend::add(&mut cols))
+    .flatten();
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let mut r = Renderer {
         desc: desc.clone(),
@@ -409,6 +435,7 @@ pub async fn run(mut a: LiveArgs) {
         all_ns,
         containers: a.containers_of.is_some(),
         marks,
+        trend,
         resource: match &a.containers_of {
             Some((_, pod)) => pf::container_resource(pod),
             None => a.data_gvr.resource.clone(),
@@ -485,6 +512,10 @@ pub async fn run(mut a: LiveArgs) {
             }
             changed = metrics_changed(&mut a.metrics) => {
                 metrics_now = changed;
+                if let (Some(trend), Some(metrics)) = (&mut r.trend, &metrics_now) {
+                    let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    trend.record(st.keys(), metrics);
+                }
                 if a.pods.is_some() {
                     pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
                 }
@@ -695,6 +726,7 @@ mod tests {
             tx,
             client: k9rs_testkit::fake_api::mock_client().0,
             sort: SortProbe::default(),
+            sparklines: false,
         })));
         let list = || {
             let objs = (0..PARALLEL_MIN).map(|i| shared_pod(&format!("p{i:05}"), "ns"));
@@ -730,6 +762,7 @@ mod tests {
             all_ns: true,
             containers: false,
             marks: None,
+            trend: None,
             resource: "pods".into(),
         };
         // Names ascend while ages descend: the newest pods are the last names.
@@ -826,6 +859,7 @@ mod tests {
             all_ns: true,
             containers: false,
             marks: Some((column, Arc::default())),
+            trend: None,
             resource: "pods".into(),
         };
         let usage = |a: &str, b: &str| {

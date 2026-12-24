@@ -99,6 +99,8 @@ pub struct ControllerConfig {
     pub logger: Logger,
     /// `k9rs.logs.json_pretty`: log views start with JSON pretty-printed.
     pub json_pretty: bool,
+    /// `k9rs.sparklines`: pod tables draw a CPU sparkline.
+    pub sparklines: bool,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
     /// Shell and port-forward settings.
@@ -154,6 +156,7 @@ impl ControllerConfig {
             connect: ConnectOptions::default(),
             logger: Logger::default(),
             json_pretty: true,
+            sparklines: false,
             theme: Theme::default(),
             exec: Arc::default(),
             config_dir: None,
@@ -1155,6 +1158,7 @@ impl AppController {
             tx: self.actions.clone(),
             client: live.session.client().clone(),
             sort: sort.clone(),
+            sparklines: self.cfg.sparklines,
         };
         let task = tokio::spawn(live::run(args));
         self.views.push(ViewState {

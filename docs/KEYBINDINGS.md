@@ -250,6 +250,7 @@ prompts and dialogs are not remappable.
 | `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 30) |
 | `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins. `system` is built in and uses only the terminal's own colours |
 | `k9rs.skins: [{match: <regex>, skin: <name>}]` | a skin by context or cluster name, the first match; a context's own `skin` comes before it, `ui.skin` after |
+| `k9rs.sparklines: true` | pod tables get a `CPU-TREND` column: a sparkline of the last 8 metrics polls, each pod on its own scale |
 | `--headless`, `--logoless`, `--crumbsless`, `ui.crumbsless` | hide the header, logo, breadcrumbs (`ctrl-e`, `ctrl-g` toggle header and breadcrumbs) |
 | `--keymap k9s\|vim\|emacs` | overrides `k9rs.keymap` |
 | `noExitOnCtrlC` | `Ctrl-C` does nothing; `:q` quits |

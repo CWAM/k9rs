@@ -158,6 +158,11 @@
           },
           "type": "array"
         },
+        "sparklines": {
+          "default": false,
+          "description": "Draw a CPU sparkline of the last metrics polls in pod tables.",
+          "type": "boolean"
+        },
         "sync_kubectl_context": {
           "default": false,
           "description": "Also write the chosen context to kubectl's `current-context`.",
@@ -625,6 +630,7 @@
         "metrics_interval_secs": 10,
         "restore_port_forwards": false,
         "skins": [],
+        "sparklines": false,
         "sync_kubectl_context": false,
         "views": {}
       },

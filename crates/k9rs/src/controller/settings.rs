@@ -38,6 +38,7 @@ impl ControllerConfig {
             .clone_from(&config.k9rs.default_filters);
         self.logger = config.logger.clone();
         self.json_pretty = config.k9rs.logs.json_pretty;
+        self.sparklines = config.k9rs.sparklines;
         self.sync_kubectl_context = config.k9rs.sync_kubectl_context;
         self.allow_read_only_override |= config.k9rs.allow_read_only_override;
         if let Some(timeout) = prefs::api_timeout(config) {

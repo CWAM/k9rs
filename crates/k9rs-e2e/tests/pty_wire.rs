@@ -188,3 +188,21 @@ fn capacity_keeps_to_the_current_namespace_until_0_shows_all() {
     s.term.send("\t");
     s.term.expect("kube-system");
 }
+
+#[test]
+fn pod_tables_draw_cpu_sparklines_when_asked() {
+    let Some(s) = Session::start_with(Options::default(), &[], |home| {
+        let env = fast_metrics(home);
+        let path = home.join("config/k9rs/config.yaml");
+        std::fs::write(
+            path,
+            "k9rs:\n  metrics_interval_secs: 1\n  sparklines: true\n",
+        )
+        .expect("write config");
+        env
+    }) else {
+        return;
+    };
+    s.term.expect("CPU-TREND");
+    s.term.expect("█");
+}
