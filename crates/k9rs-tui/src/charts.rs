@@ -396,6 +396,7 @@ impl PulseView {
 
     /// Draw the grid into `area`: CPU, MEM and PODS on the top row,
     /// DEPLOYMENTS and EVENTS below.
+    #[allow(clippy::too_many_lines)]
     pub fn draw(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let [top, bottom] = Layout::vertical([Constraint::Ratio(1, 2); 2]).areas(area);
         let [cpu, mem, pods] = Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(top);
