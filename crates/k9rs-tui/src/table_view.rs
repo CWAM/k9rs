@@ -1,12 +1,14 @@
 //! [`TableView`]: a resource list with sorting, filtering, marks and a cursor.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use k9rs_config::state::ColumnLayout;
 use k9rs_core::{Action, ColumnSpec, ConnState, Delta, Gvr, Key, ObjectKey, Row, Timestamp};
 use k9rs_filter::{FilterError, FilterSpec};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 
 use crate::component::{Component, KeyHint, Selection};
 use crate::input::DoubleClick;
@@ -52,6 +54,10 @@ impl RowSource for View<'_> {
     }
 }
 
+/// How a table is sorted (column name, descending), shared with whoever feeds
+/// it so that it can order a partial first screen the same way.
+pub type SortProbe = Arc<Mutex<Option<(String, bool)>>>;
+
 /// A table of one resource type. Feed it [`Action::SetColumns`] and
 /// [`Action::TableDelta`] for its [`Gvr`].
 #[allow(clippy::struct_excessive_bools)]
@@ -71,12 +77,19 @@ pub struct TableView {
     interactive_threshold: usize,
     pending_relayout: bool,
     sort: Option<SortIndicator>,
+    /// Told when completed rows are hidden or shown again.
+    on_hide_completed: Option<Box<dyn Fn(bool) + Send>>,
+    /// Told how the table is sorted.
+    sort_probe: Option<SortProbe>,
     /// Sort to apply when the columns arrive (column name, direction).
     initial_sort: Option<(String, SortDir)>,
     /// Column the cursor is on for `shift-o` and the column keys (k9s "selected
     /// column"). Always a visible column when there is one.
     selected_column: usize,
     wide: bool,
+    /// The user's choice of columns, and the column indices it amounts to.
+    layout: Option<ColumnLayout>,
+    order: Option<Vec<usize>>,
     levels: UsageLevels,
     marks: HashSet<ObjectKey>,
     mark_anchor: Option<usize>,
@@ -119,9 +132,13 @@ impl TableView {
             interactive_threshold: INTERACTIVE_THRESHOLD,
             pending_relayout: false,
             sort: None,
+            on_hide_completed: None,
+            sort_probe: None,
             initial_sort: None,
             selected_column: 0,
             wide: false,
+            layout: None,
+            order: None,
             levels: UsageLevels::default(),
             marks: HashSet::new(),
             mark_anchor: None,
@@ -161,6 +178,71 @@ impl TableView {
     /// Change the title after construction.
     pub fn set_title(&mut self, title: impl Into<String>) {
         self.title = title.into();
+    }
+
+    /// Open with completed pods hidden (`shift-h`).
+    #[must_use]
+    pub fn with_hide_completed(mut self, hide: bool) -> Self {
+        self.hide_completed = hide;
+        self
+    }
+
+    /// Call `f` when the user hides or shows completed pods.
+    #[must_use]
+    pub fn on_hide_completed(mut self, f: impl Fn(bool) + Send + 'static) -> Self {
+        self.on_hide_completed = Some(Box::new(f));
+        self
+    }
+
+    /// Show these columns, in this order.
+    #[must_use]
+    pub fn with_column_layout(mut self, layout: Option<ColumnLayout>) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// Work out [`Self::order`] from the layout and the columns there are.
+    fn apply_layout(&mut self) {
+        self.order = self.layout.as_ref().map(|layout| {
+            let mut order: Vec<usize> = layout
+                .shown
+                .iter()
+                .filter_map(|n| self.column_named(n))
+                .collect();
+            let listed = |name: &str| {
+                let mut all = layout.shown.iter().chain(&layout.hidden);
+                all.any(|n| n.eq_ignore_ascii_case(name))
+            };
+            // Columns the layout does not know keep their default.
+            order.extend(
+                (0..self.columns.len())
+                    .filter(|&i| !self.columns[i].wide && !listed(&self.columns[i].name)),
+            );
+            if order.is_empty() && !self.columns.is_empty() {
+                order.push(self.name_column());
+            }
+            order
+        });
+    }
+
+    /// Keep `probe` up to date with the sort column and direction.
+    #[must_use]
+    pub fn with_sort_probe(mut self, probe: SortProbe) -> Self {
+        self.sort_probe = Some(probe);
+        self
+    }
+
+    fn publish_sort(&self) {
+        let Some(probe) = &self.sort_probe else {
+            return;
+        };
+        let sort = self.sort.and_then(|s| {
+            let column = self.columns.get(s.column)?;
+            Some((column.name.clone(), s.dir == SortDir::Desc))
+        });
+        if sort.is_some() {
+            *probe.lock().unwrap_or_else(PoisonError::into_inner) = sort;
+        }
     }
 
     /// Sort by the column named `column` once the columns are known;
@@ -497,12 +579,16 @@ impl TableView {
         };
         self.sort = Some(SortIndicator { column: col, dir });
         self.selected_column = col;
+        self.publish_sort();
         self.rebuild(false);
         Vec::new()
     }
 
     /// Indices of the columns on screen: wide columns only in wide mode.
     fn visible_columns(&self) -> Vec<usize> {
+        if let Some(order) = &self.order {
+            return order.clone();
+        }
         self.columns
             .iter()
             .enumerate()
@@ -587,6 +673,9 @@ impl TableView {
             }
             ids::HIDE_COMPLETED if self.gvr.resource == "pods" => {
                 self.hide_completed = !self.hide_completed;
+                if let Some(f) = &self.on_hide_completed {
+                    f(self.hide_completed);
+                }
                 self.rebuild(false);
             }
             ids::FAULTS => {
@@ -694,6 +783,7 @@ impl Component for TableView {
         match action {
             Action::SetColumns(gvr, cols) if *gvr == self.gvr => {
                 self.columns.clone_from(cols);
+                self.apply_layout();
                 if self.sort.is_some_and(|s| s.column >= cols.len()) {
                     self.sort = None;
                 }
@@ -709,6 +799,7 @@ impl Component for TableView {
                         dir: SortDir::Asc,
                     });
                 }
+                self.publish_sort();
                 // The cursor starts on the sort column, as in k9s.
                 self.selected_column = self.sort.map_or(self.name_column(), |s| s.column);
                 self.fix_selected_column();
@@ -773,6 +864,7 @@ impl Component for TableView {
         };
         let widget = ResourceTable::new(&self.columns, &view, &self.theme, self.now)
             .wide(self.wide)
+            .order(self.order.as_deref())
             .sorted_by(self.sort)
             .levels(self.levels)
             .dim(self.dim);
@@ -848,6 +940,85 @@ impl Component for TableView {
             title.push_str(" [faults only]");
         }
         title
+    }
+
+    /// `pods(ns)[12] /filter`, each part in the skin's title style for it.
+    fn frame_title(&self, theme: &Theme) -> Option<Line<'static>> {
+        // The parts keep the title's background.
+        let part = |text: String, style| Span::styled(text, theme.title.patch(style));
+        let base = theme.title;
+        let mut spans = Vec::new();
+        match self.title.split_once('(').and_then(|(name, rest)| {
+            let (scope, after) = rest.split_once(')')?;
+            Some((name, scope, after))
+        }) {
+            Some((name, scope, after)) => {
+                spans.push(part(format!("{name}("), base));
+                spans.push(part(scope.to_owned(), theme.title_highlight));
+                spans.push(part(format!("){after}"), base));
+            }
+            None => spans.push(part(self.title.clone(), base)),
+        }
+        spans.push(part(format!("[{}]", self.index.len()), theme.title_counter));
+        let title = self.title();
+        let mut rest = &title[self.title.len()..];
+        if !self.filter_text.is_empty() {
+            let filter = format!(" /{}", self.filter_text);
+            if let Some(after) = rest.strip_prefix(&filter) {
+                spans.push(part(filter, theme.title_filter));
+                rest = after;
+            }
+        }
+        if !rest.is_empty() {
+            spans.push(part(rest.to_owned(), base));
+        }
+        Some(Line::from(spans))
+    }
+
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        let shown = self.visible_columns();
+        let hidden = (0..self.columns.len()).filter(|i| !shown.contains(i));
+        let name = |i: usize, on| (self.columns[i].name.clone(), on);
+        let choices: Vec<_> = shown
+            .iter()
+            .map(|&i| name(i, true))
+            .chain(hidden.map(|i| name(i, false)))
+            .collect();
+        (!choices.is_empty()).then_some(choices)
+    }
+
+    fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
+        if *view != self.gvr {
+            return;
+        }
+        let dir = if descending {
+            SortDir::Desc
+        } else {
+            SortDir::Asc
+        };
+        // Also for columns still on their way.
+        self.initial_sort = Some((column.to_owned(), dir));
+        self.sort = None;
+        if let Some(column) = self.columns.iter().position(|c| c.name == column) {
+            self.sort = Some(SortIndicator { column, dir });
+            self.publish_sort();
+            self.rebuild(true);
+        }
+    }
+
+    fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
+        self.keymap = Arc::clone(table);
+    }
+
+    fn set_mouse(&mut self, on: bool) {
+        self.mouse_enabled = on;
+    }
+
+    fn set_column_layout(&mut self, layout: Option<ColumnLayout>) {
+        self.layout = layout;
+        self.apply_layout();
+        self.fix_selected_column();
+        self.relayout();
     }
 
     fn hints(&self) -> Vec<KeyHint> {

@@ -8,12 +8,11 @@ may have been fixed in passing; check before working on it.
 
 - **Exec:**
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
-- **`ui.reactive`:** open tables keep their columns and sort until reopened; a new `noExitOnCtrlC`, mouse or frame-rate setting needs a restart.
+- **`ui.reactive`:** a changed kubeconfig list (`k9rs.kubeconfigs`) or metrics interval needs a restart; mixed-kind views and open detail and log views keep what they were opened with.
 - **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
 
 ## Performance (see `docs/performance.md`)
 
-- **Partial first screen ignores the sort:** on the first load of a list over 4 000 rows sorted by something other than name (newest first, say), the 500-row partial screen holds the first 500 by name; the order jumps when the full list arrives and the cursor follows its object.
 - **Memory at 50k pods:** about 24 KiB per pod, and not reduced yet. Objects as `serde_json::Value` are about 11 KiB of it (12 times their JSON); store them compactly and parse on demand.
 - **Row size** (about 2.6 KiB): share the `Gvr` of `ObjectKey` and avoid copying labels.
 - **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.
@@ -24,20 +23,14 @@ may have been fixed in passing; check before working on it.
 ## Not yet built
 
 - **Mixed-kind views:** no `EV` (warning) column; an `override: true` plugin of one kind takes its key from the rows of the others too.
-- **History:** YAML, describe, log and Helm sub-page views aren't recorded. Hide-completed resets per view.
 - **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
-- **`:logs`:** not recorded in the view history, and no previous-instance form.
+- **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
-- **Logs:** pod-table CPU sparklines (`k9rs.sparklines`).
-- **Pulses:** the pods tile should open a phase-filtered list.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
-- **Theme:** the skin's `title_counter` and `title_filter` styles are never drawn; detail and prompt views use no border/title styles.
 - **Roadmap gaps not listed elsewhere:**
-  - no column picker;
-  - no tabs or split panes; no pinned contexts; no ephemeral-storage or GPU columns;
-  - per-cluster skin by regex (#1487), system 16-colour theme (#1234), tmux truecolor detection (#4285);
+  - no tabs or split panes;
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant;
   - `k9rs-mcp`: MCP resources and HTTP transport.
 - **Phase 1 leftovers:**

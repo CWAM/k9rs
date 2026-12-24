@@ -1,8 +1,11 @@
 //! The [`Component`] trait.
 
+use crate::theme::Theme;
+use k9rs_config::state::ColumnLayout;
 use k9rs_core::{Action, ObjectKey};
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::Line;
 
 use crate::input::MouseInput;
 
@@ -81,6 +84,30 @@ pub trait Component {
     fn title(&self) -> String {
         String::new()
     }
+
+    /// The title of the view's frame, in the theme's title styles; `None` to
+    /// draw [`title`](Self::title) plainly.
+    fn frame_title(&self, _theme: &Theme) -> Option<Line<'static>> {
+        None
+    }
+
+    /// The columns of a table as `(name, shown)`, in display order; `None`
+    /// for views without columns to choose.
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        None
+    }
+
+    /// Show these columns in this order (`None`: the default ones).
+    fn set_column_layout(&mut self, _layout: Option<ColumnLayout>) {}
+
+    /// Sort the table listening on `view` by the column called `column`.
+    fn resort(&mut self, _view: &k9rs_core::Gvr, _column: &str, _descending: bool) {}
+
+    /// Use new table bindings in a view already open.
+    fn set_keymap(&mut self, _table: &std::sync::Arc<crate::Keymap>) {}
+
+    /// Turn mouse handling on or off in a view already open.
+    fn set_mouse(&mut self, _on: bool) {}
 
     /// Footer key hints for this component.
     fn hints(&self) -> Vec<KeyHint> {

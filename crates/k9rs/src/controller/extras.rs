@@ -18,7 +18,7 @@ use super::gaps::Reopen;
 use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::helm_view::{self, Content, Page, SharedHelm};
-use crate::history::Target;
+use crate::history::{HelmPage, ObjectView, Target};
 use crate::live::{Store, TaskGuard};
 use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
@@ -57,6 +57,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         log: None,
         extra: Extra::None,
         task: None,
+        opened: None,
         loc: None,
         mixed: Vec::new(),
         limits: None,
@@ -124,6 +125,10 @@ impl AppController {
             tx: self.actions.clone(),
         }));
         let hints = helm_view::hints(&page, !self.state.read_only && helm_available());
+        let revisions = match &page {
+            Page::History(id) => Some(id.clone()),
+            Page::Releases => None,
+        };
         self.views.push(ViewState {
             view_gvr: vg.clone(),
             scope_ns: ns,
@@ -140,6 +145,9 @@ impl AppController {
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
         self.check_rbac(&helm_view::storage_gvr(Driver::Secret), &listed);
+        if let Some(id) = revisions {
+            self.record(Target::HelmHistory(id), listed);
+        }
     }
 
     /// The revision a row key of the top helm table stands for.
@@ -178,41 +186,24 @@ impl AppController {
                     self.open_helm_table(Page::History(meta.id), scope, data)
                         .await;
                 } else {
-                    self.helm_detail(key, Content::Values { all: false }).await;
+                    self.helm_detail(key, HelmPage::Values).await;
                 }
             }
-            Intent::Yaml => self.helm_detail(key, Content::Manifest).await,
-            Intent::Describe => self.helm_detail(key, Content::Notes).await,
+            Intent::Yaml => self.helm_detail(key, HelmPage::Manifest).await,
+            Intent::Describe => self.helm_detail(key, HelmPage::Notes).await,
             _ => {}
         }
     }
 
-    async fn helm_detail(&mut self, key: &str, content: Content) {
-        let Some((page, data, meta)) = self.helm_row(key) else {
+    async fn helm_detail(&mut self, key: &str, page: HelmPage) {
+        let Some((_, data, meta)) = self.helm_row(key) else {
             return;
         };
-        let Some(live) = &self.live else { return };
-        let mgr = live.session.reflectors().clone();
-        let client = live.session.client().clone();
-        match helm_view::load(&client, &data, &meta).await {
-            Ok(release) => {
-                let follow = matches!(content, Content::Diff(_)).then(|| helm_view::DiffSource {
-                    mgr,
-                    client,
-                    data,
-                    id: meta.id.clone(),
-                    // From the releases table the diff follows upgrades; a
-                    // history row stays on its revision.
-                    revision: matches!(page, Page::History(_)).then_some(meta.revision),
-                });
-                self.push_helm_detail(release, content, follow);
-            }
-            Err(e) => self.err(e),
-        }
+        self.show_helm_page(data, meta, page).await;
     }
 
     async fn helm_diff(&mut self, key: &str) {
-        let Some((_, data, meta)) = self.helm_row(key) else {
+        let Some((table, data, meta)) = self.helm_row(key) else {
             return;
         };
         let previous = data
@@ -223,22 +214,18 @@ impl AppController {
             .rev()
             .find(|m| m.revision < meta.revision)
             .cloned();
-        let Some(previous) = previous else {
+        let Some(old) = previous else {
             self.act(k9rs_core::Action::Status(
                 "no earlier revision to compare with".into(),
             ));
             return;
         };
-        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
-            return;
-        };
-        match helm_view::load(&client, &data, &previous).await {
-            Ok(old) => self.helm_detail(key, Content::Diff(old)).await,
-            Err(e) => self.err(e),
-        }
+        let latest = table == Page::Releases;
+        self.show_helm_page(data, meta, HelmPage::Diff { old, latest })
+            .await;
     }
 
-    fn push_helm_detail(
+    pub(super) fn push_helm_detail(
         &mut self,
         release: Arc<k9rs_helm::Release>,
         content: Content,
@@ -354,10 +341,10 @@ impl AppController {
             match key.code {
                 _ if !bound => {}
                 KeyCode::Char('v') => {
-                    self.helm_detail(&row, Content::Values { all: false }).await;
+                    self.helm_detail(&row, HelmPage::Values).await;
                 }
-                KeyCode::Char('m') => self.helm_detail(&row, Content::Manifest).await,
-                KeyCode::Char('n') => self.helm_detail(&row, Content::Notes).await,
+                KeyCode::Char('m') => self.helm_detail(&row, HelmPage::Manifest).await,
+                KeyCode::Char('n') => self.helm_detail(&row, HelmPage::Notes).await,
                 KeyCode::Char('D') => self.helm_diff(&row).await,
                 KeyCode::Char('r') => self.helm_mutate(&row, true),
                 _ => self.helm_mutate(&row, false),
@@ -551,12 +538,13 @@ impl AppController {
                 let title = format!("yaml {key}");
                 self.push_detail(
                     title,
-                    key.gvr,
+                    key.gvr.clone(),
                     &obj,
                     Intent::Yaml,
                     false,
                     k9rs_core::Related::default(),
                 );
+                self.record_object(&key.gvr, &obj, ObjectView::Yaml { decoded: false });
             }
             Err(e) => self.err(e.to_string()),
         }
@@ -620,6 +608,8 @@ impl AppController {
             Ok(p) => p,
             Err(e) => return self.err(e),
         };
+        // As it can be asked again from the history: nothing left to the cursor.
+        let explicit = plan.explicit.clone();
         let token = DIFF_TOKENS + self.next_id;
         self.next_id += 1;
         let lines = ProgressLines::default();
@@ -641,7 +631,7 @@ impl AppController {
                 peers,
             });
         });
-        self.compare.running = Some((token, TaskGuard(task)));
+        self.compare.running = Some((token, TaskGuard(task), explicit));
     }
 
     /// Who is compared with what, from what the controller knows now.
@@ -670,6 +660,12 @@ impl AppController {
             label,
         };
         let remote_ns = cmd.namespace.clone().unwrap_or(current);
+        let explicit = DiffCmd {
+            left: left.clone(),
+            right: Some(right.clone()),
+            namespace: Some(remote_ns.clone()),
+            ..cmd.clone()
+        };
         let mut sides = Vec::new();
         for side in [left, right] {
             sides.push(match side {
@@ -696,6 +692,7 @@ impl AppController {
         let kind = live.discovery.get(&gvr).map(|i| i.kind.clone());
         Ok(DiffPlan {
             kind: kind.unwrap_or_default(),
+            explicit,
             resource: cmd.resource,
             name: cmd.name,
             gvr,
@@ -718,13 +715,9 @@ impl AppController {
     /// A background comparison has finished.
     pub(super) fn compared(&mut self, done: Compared) {
         self.compare.peers.extend(done.peers);
-        let Some((token, _)) = &self.compare.running else {
+        let Some((_, _, cmd)) = self.compare.running.take_if(|(t, ..)| *t == done.token) else {
             return;
         };
-        if *token != done.token {
-            return;
-        }
-        self.compare.running = None;
         self.ui(UiCmd::CloseDialog(done.token));
         match done.result {
             Ok(d) => {
@@ -746,6 +739,8 @@ impl AppController {
                     gutter,
                     feed: Some(feed),
                 });
+                let scope = self.active();
+                self.record(Target::Diff(cmd), scope);
             }
             Err(e) => self.err(e),
         }
@@ -753,7 +748,7 @@ impl AppController {
 
     /// Stop a comparison in progress (Esc, or the session it was for is gone).
     pub(super) fn cancel_compare(&mut self) {
-        if let Some((token, _)) = self.compare.running.take() {
+        if let Some((token, ..)) = self.compare.running.take() {
             self.ui(UiCmd::CloseDialog(token));
         }
     }
@@ -776,7 +771,7 @@ pub(super) struct Peer {
 
 /// The `:diff` in progress and the sessions of earlier ones.
 pub(super) struct CompareState {
-    running: Option<(u64, TaskGuard)>,
+    running: Option<(u64, TaskGuard, DiffCmd)>,
     peers: HashMap<String, Peer>,
     pub(super) done: (UnboundedSender<Compared>, UnboundedReceiver<Compared>),
 }
@@ -793,7 +788,7 @@ impl Default for CompareState {
 
 impl CompareState {
     pub(super) fn owns(&self, token: u64) -> bool {
-        self.running.as_ref().is_some_and(|(t, _)| *t == token)
+        self.running.as_ref().is_some_and(|(t, ..)| *t == token)
     }
 }
 
@@ -836,6 +831,7 @@ enum Side {
 
 struct DiffPlan {
     kind: String,
+    explicit: DiffCmd,
     resource: String,
     name: String,
     gvr: Gvr,

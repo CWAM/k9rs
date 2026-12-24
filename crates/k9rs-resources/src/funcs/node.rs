@@ -93,6 +93,10 @@ fn node_mem_alloc(c: &Ctx<'_>) -> CellValue {
     CellValue::Quantity(qty_at(c.obj, "/status/allocatable/memory"))
 }
 
+fn node_ephemeral_alloc(c: &Ctx<'_>) -> CellValue {
+    CellValue::Quantity(qty_at(c.obj, "/status/allocatable/ephemeral-storage"))
+}
+
 fn pct(used: Option<Quantity>, total: Quantity) -> CellValue {
     used.and_then(|u| u.percent_of(total))
         .map_or(CellValue::Missing, |p| CellValue::Percent(p.floor()))
@@ -162,6 +166,7 @@ pub(super) const CELL_FNS: &[(&str, CellFn)] = &[
     ("node_mem_allocatable", node_mem_alloc),
     ("node_cpu_pct", node_cpu_pct),
     ("node_mem_pct", node_mem_pct),
+    ("node_ephemeral_allocatable", node_ephemeral_alloc),
     ("node_gpu_allocatable", node_gpu_alloc),
     ("node_gpu_capacity", node_gpu_cap),
     ("node_gpu_shared_allocatable", node_gpu_shared_alloc),

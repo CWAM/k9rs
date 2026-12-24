@@ -122,6 +122,7 @@ impl AppController {
             log: None,
             extra: super::Extra::None,
             task: Some(TaskGuard(task)),
+            opened: None,
             loc: None,
             mixed: Vec::new(),
             limits: None,

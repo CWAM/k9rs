@@ -42,13 +42,13 @@ pub mod tree_view;
 pub mod view_stack;
 pub mod widgets;
 
-pub use app::App;
+pub use app::{App, LiveOptions, Tuner};
 pub use color::ColorMode;
 pub use component::{Component, KeyHint, Selection};
 pub use detail::{DetailFeed, DetailUpdate, DetailView, Highlighter};
 pub use dialog::{
-    ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec, InputDialog,
-    PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
+    ColumnsDialog, ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec,
+    InputDialog, PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
 };
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};
@@ -56,7 +56,7 @@ pub use log_view::{LogLine, LogStatus, LogView, LogViewConfig};
 pub use prompt::{Prompt, PromptMode};
 pub use schema_view::{SchemaView, SharedSchema};
 pub use shell::Shell;
-pub use table_view::TableView;
+pub use table_view::{SortProbe, TableView};
 pub use theme::Theme;
 pub use tree_view::TreeView;
 pub use view_stack::ViewStack;

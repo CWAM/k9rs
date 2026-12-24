@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
 use k9rs_core::{Action, Related};
+use k9rs_tui::LiveOptions;
 
 use super::{AppController, ControllerConfig};
 use crate::command::{self, Command};
@@ -38,6 +39,12 @@ impl ControllerConfig {
             .clone_from(&config.k9rs.default_filters);
         self.logger = config.logger.clone();
         self.json_pretty = config.k9rs.logs.json_pretty;
+        self.sparklines = config.k9rs.sparklines;
+        self.options = LiveOptions {
+            fps: config.k9rs.fps,
+            mouse: config.ui.enable_mouse,
+            no_exit_on_ctrl_c: config.no_exit_on_ctrl_c,
+        };
         self.sync_kubectl_context = config.k9rs.sync_kubectl_context;
         self.allow_read_only_override |= config.k9rs.allow_read_only_override;
         if let Some(timeout) = prefs::api_timeout(config) {
@@ -49,6 +56,8 @@ impl ControllerConfig {
         exec.port_forward_address
             .clone_from(&config.port_forward_address);
         exec.debug_image.clone_from(&config.k9rs.debug.image);
+        let secs = config.k9rs.node_shell.deadline_secs;
+        exec.node_shell_deadline = (secs > 0).then(|| Duration::from_secs(secs.into()));
         self.exec = std::sync::Arc::new(exec);
         prefs::unsupported(config, file)
     }
@@ -66,6 +75,14 @@ impl ControllerConfig {
 
 impl AppController {
     /// The preferences in effect, to the TUI.
+    /// Frame rate, mouse and Ctrl-C, which the running UI can take over.
+    fn send_options(&mut self) {
+        if let Some(tuner) = &self.cfg.tuner {
+            tuner.set(self.cfg.options);
+        }
+        self.ui(UiCmd::Mouse(self.cfg.options.mouse));
+    }
+
     pub(super) fn send_prefs(&mut self) {
         let prefs = Prefs::new(&self.cfg.settings, &self.context_logo);
         self.ui(UiCmd::Prefs(prefs));
@@ -154,6 +171,11 @@ impl AppController {
             dir.join("config.yaml"),
             dir.join("skins/*.yaml"),
             dir.join("plugins/*.yaml"),
+            dir.join("views.yaml"),
+            dir.join("keymap.yaml"),
+            dir.join("aliases.yaml"),
+            dir.join("hotkeys.yaml"),
+            dir.join("jumps.yaml"),
         ];
         for c in self.cfg.kubeconfigs.contexts() {
             inputs.push(paths::context_config_path(&dir, &c.cluster, &c.name));
@@ -183,10 +205,12 @@ impl AppController {
             config.apply_cli(&source.cli);
             let read_only = self.cfg.state.read_only;
             problems.extend(self.cfg.apply_config(&config, loaded.path.as_deref()));
+            self.reload_keys(&config.k9rs.keymap);
             self.cfg.state.read_only = config.read_only;
             if let Some(themes) = &mut self.cfg.themes {
                 themes.config_skin.clone_from(&config.ui.skin);
                 themes.invert = config.ui.invert;
+                themes.rules.clone_from(&config.k9rs.skins);
             }
             if read_only != config.read_only {
                 self.apply_context_read_only(self.context_read_only);
@@ -208,8 +232,11 @@ impl AppController {
             let file = file.unwrap_or_default();
             self.context_logo = file.logo;
         }
+        let before = self.table_settings();
         self.load_user_files(&cluster, &context);
         self.apply_skin(&context);
         self.send_prefs();
+        self.send_options();
+        self.reapply_tables(&before);
     }
 }

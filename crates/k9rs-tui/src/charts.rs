@@ -29,6 +29,7 @@ use ratatui::widgets::{
 
 use crate::component::{Component, KeyHint};
 use crate::theme::Theme;
+use crate::widgets::UsageLevels;
 
 /// The eight sparkline levels, lowest first.
 pub const SPARK_LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -286,6 +287,10 @@ pub struct PulseSample {
     pub cpu_cores: f64,
     /// Cluster memory usage in bytes.
     pub memory_bytes: f64,
+    /// Allocatable CPU of all nodes in cores (0 when unknown).
+    pub cpu_allocatable: f64,
+    /// Allocatable memory of all nodes in bytes (0 when unknown).
+    pub memory_allocatable: f64,
     /// Pods in phase `Running`.
     pub pods_running: u32,
     /// Pods in phase `Pending`.
@@ -313,6 +318,9 @@ pub struct PulseView {
     events: MetricHistory,
     latest: Option<PulseSample>,
     focus: Option<usize>,
+    /// The row of the PODS tile that is picked (running, pending, failed).
+    phase: Option<usize>,
+    levels: UsageLevels,
     no_metrics: bool,
     denied: [bool; Self::TILES],
 }
@@ -329,6 +337,21 @@ impl PulseView {
     /// The highlighted tile.
     pub fn focus(&self) -> Option<usize> {
         self.focus
+    }
+
+    /// Highlight one row of the PODS tile: running, pending or failed.
+    pub fn set_phase(&mut self, phase: Option<usize>) {
+        self.phase = phase;
+    }
+
+    /// The highlighted row of the PODS tile.
+    pub fn phase(&self) -> Option<usize> {
+        self.phase
+    }
+
+    /// Colour CPU and MEMORY at these shares of the allocatable amounts.
+    pub fn set_levels(&mut self, levels: UsageLevels) {
+        self.levels = levels;
     }
 
     /// Say that there are no usage metrics: CPU and MEMORY read `n/a`.
@@ -354,6 +377,8 @@ impl PulseView {
             events: MetricHistory::new(capacity),
             latest: None,
             focus: None,
+            phase: None,
+            levels: UsageLevels::default(),
             no_metrics: false,
             denied: [false; Self::TILES],
         }
@@ -379,6 +404,7 @@ impl PulseView {
 
     /// Draw the grid into `area`: CPU, MEM and PODS on the top row,
     /// DEPLOYMENTS and EVENTS below.
+    #[allow(clippy::too_many_lines)]
     pub fn draw(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let [top, bottom] = Layout::vertical([Constraint::Ratio(1, 2); 2]).areas(area);
         let [cpu, mem, pods] = Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(top);
@@ -403,22 +429,53 @@ impl PulseView {
             tile(frame, area, theme, title, self.focus == Some(i))
         };
 
+        // Usage with its share of what can be allocated, coloured over a level.
+        let amount = |used: f64, whole: f64, format: AxisFormat, levels, i: usize| {
+            let text = format.format(used);
+            let known = whole > 0.0 && !self.no_metrics && !denied[i] && have;
+            let share = known.then(|| used / whole * 100.0);
+            match share {
+                Some(p) => {
+                    let mut style = theme.value;
+                    if let Some(over) = UsageLevels::over(levels, p, theme) {
+                        style = style.patch(over);
+                    }
+                    (format!("{text}  ({p:.0}%)"), style)
+                }
+                None => (usage(text, i), theme.value),
+            }
+        };
+
         let inner = tile(frame, cpu, "CPU", 0);
+        let (header, style) = amount(
+            s.cpu_cores,
+            s.cpu_allocatable,
+            AxisFormat::Cpu,
+            self.levels.cpu,
+            0,
+        );
         series_tile(
             frame,
             inner,
             theme,
-            &usage(AxisFormat::Cpu.format(s.cpu_cores), 0),
+            (&header, style),
             &self.cpu,
             AxisFormat::Cpu,
         );
 
         let inner = tile(frame, mem, "MEMORY", 1);
+        let (header, style) = amount(
+            s.memory_bytes,
+            s.memory_allocatable,
+            AxisFormat::Memory,
+            self.levels.memory,
+            1,
+        );
         series_tile(
             frame,
             inner,
             theme,
-            &usage(AxisFormat::Memory.format(s.memory_bytes), 1),
+            (&header, style),
             &self.memory,
             AxisFormat::Memory,
         );
@@ -449,7 +506,11 @@ impl PulseView {
             };
             let [lbl, spark] =
                 Layout::horizontal([Constraint::Length(2), Constraint::Min(0)]).areas(row);
-            frame.render_widget(Span::styled(*label, theme.label), lbl);
+            let mut style = theme.label;
+            if self.focus == Some(2) && self.phase == Some(i) {
+                style = style.add_modifier(Modifier::REVERSED);
+            }
+            frame.render_widget(Span::styled(*label, style), lbl);
             let values: Vec<f64> = history.values().collect();
             frame.render_widget(CellSparkline::new(&values).style(theme.value), spark);
         }
@@ -459,9 +520,12 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &dash(
-                format!("ready {}/{}", s.deployments_ready, s.deployments_total),
-                3,
+            (
+                &dash(
+                    format!("ready {}/{}", s.deployments_ready, s.deployments_total),
+                    3,
+                ),
+                theme.value,
             ),
             &self.deployments,
             AxisFormat::Count,
@@ -472,7 +536,7 @@ impl PulseView {
             frame,
             inner,
             theme,
-            &dash(format!("{}", s.warning_events), 4),
+            (&dash(format!("{}", s.warning_events), 4), theme.value),
             &self.events,
             AxisFormat::Count,
         );
@@ -506,11 +570,14 @@ fn series_tile(
     frame: &mut Frame,
     inner: Rect,
     theme: &Theme,
-    header: &str,
+    (header, style): (&str, Style),
     history: &MetricHistory,
     format: AxisFormat,
 ) {
-    let (_, body) = split_header(frame, inner, theme, header);
+    let (head, body) = split_header(frame, inner, theme, header);
+    frame
+        .buffer_mut()
+        .set_stringn(head.x, head.y, header, usize::from(head.width), style);
     if body.height >= 4 {
         frame.render_widget(LineChart::new(history, format).style(theme.value), body);
     } else if body.height >= 1 {
@@ -553,6 +620,7 @@ pub struct CapacityView {
     theme: Theme,
     /// The namespaces the report is limited to.
     scope: Option<String>,
+    levels: UsageLevels,
 }
 
 impl Default for CapacityView {
@@ -579,6 +647,7 @@ impl CapacityView {
             filter: String::new(),
             theme: Theme::default(),
             scope: None,
+            levels: UsageLevels::default(),
         }
     }
 
@@ -593,6 +662,11 @@ impl CapacityView {
     pub fn with_scope(mut self, scope: Option<String>) -> Self {
         self.scope = scope;
         self
+    }
+
+    /// Colour CPU and memory percentages at these levels.
+    pub fn set_levels(&mut self, levels: UsageLevels) {
+        self.levels = levels;
     }
 
     /// Replace the report shown; the cursor stays on the same name.
@@ -728,7 +802,9 @@ impl CapacityView {
             .border_style(theme.border)
             .title(Span::styled(
                 match &self.scope {
-                    Some(s) => format!(" Cluster totals · pods of {s} only (0: all) "),
+                    Some(s) => {
+                        format!(" Cluster totals · pods of {s} only (0: all) · use: whole node ")
+                    }
                     None => " Cluster totals ".to_owned(),
                 },
                 theme.title,
@@ -747,6 +823,7 @@ impl CapacityView {
             frame,
             cpu_row,
             theme,
+            self.levels.cpu,
             "CPU",
             req.cpu,
             &format!(
@@ -759,6 +836,7 @@ impl CapacityView {
             frame,
             mem_row,
             theme,
+            self.levels.memory,
             "MEM",
             req.memory,
             &format!(
@@ -789,6 +867,7 @@ impl CapacityView {
                 cursor: self.cursor,
                 offset: self.offset,
                 hscroll: self.hscroll,
+                levels: self.levels,
             },
         );
         frame.render_widget(widget, table);
@@ -843,17 +922,16 @@ fn gauge(
     frame: &mut Frame,
     area: Rect,
     theme: &Theme,
+    levels: (i32, i32),
     name: &str,
     percent: Option<f64>,
     text: &str,
 ) {
     let pct = percent.filter(|p| p.is_finite());
     let ratio = pct.map_or(0.0, |p| (p / 100.0).clamp(0.0, 1.0));
-    let style = if pct.is_some_and(|p| p > 100.0) {
-        theme.row_error
-    } else {
-        theme.row_ok
-    };
+    let style = pct
+        .and_then(|p| UsageLevels::over(levels, p, theme))
+        .unwrap_or(theme.row_ok);
     let label = match pct {
         Some(p) => format!("{name} req {p:.0}%  {text}"),
         None => format!("{name} req -  {text}"),
@@ -871,6 +949,7 @@ struct TableState {
     cursor: usize,
     offset: usize,
     hscroll: usize,
+    levels: UsageLevels,
 }
 
 /// A bordered table of report columns and rows. The first column always shows;
@@ -922,9 +1001,14 @@ fn report_table<'a>(
         .enumerate()
         .skip(state.offset)
         .map(|(n, row)| {
-            let cells = shown
-                .iter()
-                .filter_map(|&i| Some(aligned(row.cells.get(i)?.display(now), columns[i].align)));
+            let cells = shown.iter().filter_map(|&i| {
+                let value = row.cells.get(i)?;
+                let cell = aligned(value.display(now), columns[i].align);
+                Some(match state.levels.style(&columns[i].name, value, theme) {
+                    Some(over) => cell.style(over),
+                    None => cell,
+                })
+            });
             let style = theme.health_style(row.health);
             TableRow::new(cells).style(if n == state.cursor {
                 style.add_modifier(Modifier::REVERSED)
@@ -977,6 +1061,21 @@ mod tests {
         h.push(at(2), 1.0);
         h.push(at(3), 2.0);
         assert_eq!(h.values().collect::<Vec<_>>(), vec![2.0]);
+    }
+
+    #[test]
+    fn thresholds_colour_capacity_percentages() {
+        let theme = Theme::default();
+        let levels = UsageLevels {
+            cpu: (10, 20),
+            memory: (70, 90),
+        };
+        let style =
+            |column: &str| levels.style(column, &k9rs_core::CellValue::Percent(15.0), &theme);
+        assert!(style("CPU REQ%").is_some());
+        assert!(style("%CPU/R").is_some());
+        assert!(style("MEM USE%").is_none());
+        assert!(style("CPU REQ").is_none());
     }
 
     #[test]
@@ -1085,6 +1184,8 @@ mod tests {
             p.record(
                 at(i64::from(i) * 15),
                 PulseSample {
+                    cpu_allocatable: 8.0,
+                    memory_allocatable: 0.0,
                     cpu_cores: 0.2 + f64::from(i) * 0.05,
                     memory_bytes: f64::from(i + 1) * 256.0 * 1024.0 * 1024.0,
                     pods_running: 40 + i,

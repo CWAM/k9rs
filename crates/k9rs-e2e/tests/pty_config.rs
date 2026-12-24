@@ -318,3 +318,43 @@ fn pod_counting_can_be_disabled() {
         .unwrap_or_default();
     assert_eq!((pods.list, pods.watch), (0, 0));
 }
+
+#[test]
+fn a_reactive_config_reshapes_open_tables_and_rebinds_keys() {
+    let mut dir = None;
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
+        dir = Some(home.join("config/k9rs"));
+        Vec::new()
+    }) else {
+        return;
+    };
+    let dir = dir.expect("home");
+    s.term.expect("READY");
+    // New columns for the table on screen.
+    std::fs::write(
+        dir.join("views.yaml"),
+        "views:\n  v1/pods:\n    columns:\n    - NAME\n    - STATUS\n",
+    )
+    .expect("views");
+    s.term.expect_gone("READY");
+    s.term.expect("crashloop");
+    // A new key for help, without a restart.
+    std::fs::write(dir.join("keymap.yaml"), "global:\n  help: f5\n").expect("keymap");
+    // Nothing on screen tells this reload from the one before.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    s.term.send("\x1b[15~");
+    s.term.expect("help[");
+    s.term.send("\x1b");
+    s.term.expect_gone("help[");
+    // `noExitOnCtrlC` takes hold too.
+    std::fs::write(
+        dir.join("config.yaml"),
+        "k9s:\n  noExitOnCtrlC: true\n  ui:\n    reactive: true\n",
+    )
+    .expect("config");
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    s.term.send("\x03");
+    s.term.send(":ns\r");
+    s.term.expect("kube-system");
+}

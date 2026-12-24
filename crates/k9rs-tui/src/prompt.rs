@@ -363,7 +363,11 @@ impl Prompt {
             .map(|s| s[self.input.len()..].to_owned())
             .unwrap_or_default();
         let line = Line::from(vec![
-            Span::styled(mode.glyph().to_string(), theme.prompt),
+            // The mode marker takes the colour of a focused border.
+            Span::styled(
+                mode.glyph().to_string(),
+                theme.prompt.patch(theme.border_focus),
+            ),
             Span::styled(self.input.clone(), theme.prompt),
             Span::styled(ghost, theme.prompt_ghost),
         ]);

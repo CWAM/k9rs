@@ -4,7 +4,7 @@
 //! context live here, never in `config.yaml` (ADR-0011). All writes go through
 //! [`StateFile::update`], which keeps fields this version does not know.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -27,12 +27,32 @@ pub struct StateFile {
     /// Filters saved with `ctrl-s`, per resource (plural), oldest first.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub filters: BTreeMap<String, Vec<String>>,
+    /// Resources (plural) whose tables hide completed rows (`shift-h`).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub hide_completed: BTreeSet<String>,
+    /// Pinned contexts, in key order (`alt-1` first).
+    pub pinned_contexts: Vec<String>,
+    /// The column choice of a resource's tables (`shift-c`), per resource
+    /// (plural).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, ColumnLayout>,
     /// Commands the log pipe has run, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pipe_history: Vec<String>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Which columns a table shows, and in what order. A column in neither list
+/// keeps its default: shown unless it is a wide one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ColumnLayout {
+    /// Columns shown, in order.
+    pub shown: Vec<String>,
+    /// Columns hidden.
+    pub hidden: Vec<String>,
 }
 
 /// State remembered per context.

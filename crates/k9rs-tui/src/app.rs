@@ -52,11 +52,47 @@ impl Suspender {
     }
 }
 
+/// Options the running [`App`] can take over (`ui.reactive`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveOptions {
+    /// Cap on redraws per second.
+    pub fps: u16,
+    /// Capture the mouse.
+    pub mouse: bool,
+    /// Keep running on Ctrl-C.
+    pub no_exit_on_ctrl_c: bool,
+}
+
+impl Default for LiveOptions {
+    fn default() -> Self {
+        Self {
+            fps: 30,
+            mouse: false,
+            no_exit_on_ctrl_c: false,
+        }
+    }
+}
+
+/// Sends [`LiveOptions`] to an [`App`]; see [`App::tuner`].
+#[derive(Debug, Clone)]
+pub struct Tuner {
+    tx: UnboundedSender<LiveOptions>,
+}
+
+impl Tuner {
+    /// Apply `options`; ignored once the application is gone.
+    pub fn set(&self, options: LiveOptions) {
+        let _ = self.tx.send(options);
+    }
+}
+
 /// Owns the root component and drives the loop.
 #[allow(clippy::struct_excessive_bools)]
 pub struct App {
     suspend_tx: UnboundedSender<SuspendJob>,
     suspend_rx: UnboundedReceiver<SuspendJob>,
+    tune_tx: UnboundedSender<LiveOptions>,
+    tune_rx: UnboundedReceiver<LiveOptions>,
     root: Box<dyn Component>,
     render_interval: Duration,
     tx: UnboundedSender<Action>,
@@ -72,6 +108,7 @@ impl App {
     pub fn new(root: Box<dyn Component>) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let (suspend_tx, suspend_rx) = mpsc::unbounded_channel();
+        let (tune_tx, tune_rx) = mpsc::unbounded_channel();
         Self {
             suspend_tx,
             suspend_rx,
@@ -81,9 +118,25 @@ impl App {
             rx,
             should_quit: false,
             ignore_ctrl_c: false,
+            tune_tx,
+            tune_rx,
             dirty: true,
             mouse: false,
         }
+    }
+
+    /// A handle for changing options while the application runs.
+    pub fn tuner(&self) -> Tuner {
+        Tuner {
+            tx: self.tune_tx.clone(),
+        }
+    }
+
+    /// Take over changed options; `true` when the mouse capture must change.
+    fn tune(&mut self, options: LiveOptions) -> bool {
+        self.render_interval = frame_interval(options.fps);
+        self.ignore_ctrl_c = options.no_exit_on_ctrl_c;
+        std::mem::replace(&mut self.mouse, options.mouse) != options.mouse
     }
 
     /// Deliver mouse events to the root component (the terminal must also have
@@ -238,6 +291,16 @@ impl App {
                     events = EventStream::new();
                     self.dirty = true;
                 }
+                Some(options) = self.tune_rx.recv() => {
+                    let old = self.render_interval;
+                    if self.tune(options) {
+                        crate::terminal::set_mouse(options.mouse)?;
+                    }
+                    if self.render_interval != old {
+                        render = interval(self.render_interval);
+                        render.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                    }
+                }
                 _ = tick.tick() => self.update(&Action::Tick),
                 _ = render.tick() => self.render(terminal)?,
             }
@@ -261,6 +324,23 @@ mod tests {
         assert_eq!(app.event_action(&ctrl_c), Some(Action::Quit));
         let app = app.with_no_exit_on_ctrl_c(true);
         assert_eq!(app.event_action(&ctrl_c), None);
+    }
+
+    #[test]
+    fn options_can_change_while_running() {
+        let mut app = App::new(Box::new(Home::default()));
+        let mut options = LiveOptions {
+            fps: 10,
+            mouse: true,
+            no_exit_on_ctrl_c: true,
+        };
+        app.tuner().set(options);
+        let queued = app.tune_rx.try_recv().unwrap();
+        assert!(app.tune(queued), "the mouse capture changes");
+        assert_eq!(app.render_interval, Duration::from_millis(100));
+        assert!(app.ignore_ctrl_c && app.mouse);
+        options.fps = 20;
+        assert!(!app.tune(options));
     }
 
     #[test]

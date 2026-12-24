@@ -74,6 +74,8 @@ pub enum CtlMsg {
     Forward,
     /// `-`: back to the view shown before this one, and back again.
     LastView,
+    /// `alt-1`…`alt-9`: switch to the context pinned in this slot (from 0).
+    PinnedContext(usize),
     /// `ctrl-p`: open the command palette.
     Palette {
         /// Footer hints of the current view (its actions and plugins).
@@ -81,6 +83,20 @@ pub enum CtlMsg {
     },
     /// `ctrl-s` in the filter prompt.
     SaveFilter(String),
+    /// The columns of a resource's tables were chosen (`None`: the default).
+    SaveColumns {
+        /// The resource (plural).
+        resource: String,
+        /// The choice.
+        layout: Option<k9rs_config::state::ColumnLayout>,
+    },
+    /// `shift-h` hid or showed the completed rows of a resource.
+    HideCompleted {
+        /// The resource (plural).
+        resource: String,
+        /// Now hidden.
+        hide: bool,
+    },
     /// Enter on the namespaces table with several rows marked.
     Namespaces(Vec<String>),
     /// Connect and open the first view.
@@ -115,6 +131,19 @@ pub enum CtlMsg {
 pub enum UiCmd {
     /// How the TUI looks (changes with the context and the config file).
     Prefs(crate::prefs::Prefs),
+    /// The configured sort of an open table changed.
+    Resort {
+        /// The table.
+        view: Gvr,
+        /// The column.
+        column: String,
+        /// Descending.
+        newest_first: bool,
+    },
+    /// `keymap.yaml` or the preset was read again.
+    Keys(std::sync::Arc<crate::keys::Keys>),
+    /// `enableMouse` as the configuration now says.
+    Mouse(bool),
     /// The hot keys in effect (they depend on the context).
     Hotkeys(std::sync::Arc<crate::hotkeys::Hotkeys>),
     /// Push a table view for this (view-unique) GVR.
@@ -183,6 +212,10 @@ pub enum UiCmd {
         selected: Option<(Option<String>, String)>,
         /// Saved filters of the kind.
         saved: Vec<String>,
+        /// Completed rows are hidden for the kind.
+        hide_completed: bool,
+        /// The columns chosen for the kind.
+        columns: Option<k9rs_config::state::ColumnLayout>,
     },
     /// The saved filters of the top view changed.
     SavedFilters(Vec<String>),
@@ -201,6 +234,8 @@ pub enum UiCmd {
     Busy(bool),
     /// Read-only mode was switched.
     ReadOnly(bool),
+    /// The table pushed next reports its sort here.
+    SortProbe(k9rs_tui::SortProbe),
     /// Sort the table pushed next by this column.
     PrepareSort {
         /// Column name.

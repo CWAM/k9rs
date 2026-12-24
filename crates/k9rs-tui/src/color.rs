@@ -41,38 +41,60 @@ pub enum ColorMode {
 }
 
 impl ColorMode {
-    /// Detect from the process environment (`COLORTERM`, `TERM`, `TMUX`).
+    /// Detect from the process environment (`COLORTERM`, `TERM`, `TMUX`,
+    /// `STY`) and, inside tmux, from what tmux knows of the outer terminal.
     pub fn detect() -> Self {
-        Self::from_env(|k| std::env::var(k).ok())
+        Self::from_env_with(|k| std::env::var(k).ok(), tmux_features)
     }
 
-    /// Detect with a custom environment lookup (tests).
+    /// [`from_env_with`](Self::from_env_with) without asking tmux.
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self::from_env_with(get, || None)
+    }
+
+    /// Detect with a custom environment lookup, and `tmux_features` for the
+    /// client's terminal features (`#{client_termfeatures}`), called only
+    /// inside tmux when the variables do not settle it.
     ///
     /// Rules, in order:
-    /// 1. `COLORTERM` containing `truecolor` or `24bit` means true colour. This is
-    ///    also trusted inside tmux, which passes the variable through. Plain GNU
-    ///    `screen` (a `TERM` starting with `screen` and no `TMUX`) is capped at 256.
-    /// 2. `TERM` containing `truecolor`, `24bit` or `direct` (for example
+    /// 1. GNU `screen` (`STY` set or a `TERM` starting with `screen`, outside
+    ///    tmux) is capped at 256 colours unless its `TERM` says more: it passes
+    ///    `COLORTERM` through but not 24-bit colour.
+    /// 2. `COLORTERM` containing `truecolor` or `24bit` means true colour. This
+    ///    is also trusted inside tmux, which converts what the outer terminal
+    ///    cannot show.
+    /// 3. `TERM` containing `truecolor`, `24bit` or `direct` (for example
     ///    `tmux-direct`, `xterm-direct`) means true colour.
-    /// 3. `TERM` containing `256`, starting with `xterm`, `tmux` or `screen`, or
+    /// 4. Inside tmux, the client feature `RGB` (from `-T` or
+    ///    `terminal-features`) means true colour, although `TERM` and
+    ///    `COLORTERM` say nothing of it (k9s #4285).
+    /// 5. `TERM` containing `256`, starting with `xterm`, `tmux` or `screen`, or
     ///    naming a modern emulator (`kitty`, `alacritty`, `wezterm`, `foot`,
     ///    `rxvt`) means 256 colours.
-    /// 4. Anything else (`linux`, `vt100`, `dumb`, unset) is 16 colours.
-    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Self {
+    /// 6. Anything else (`linux`, `vt100`, `dumb`, unset) is 16 colours.
+    pub fn from_env_with(
+        get: impl Fn(&str) -> Option<String>,
+        tmux_features: impl FnOnce() -> Option<String>,
+    ) -> Self {
         let term = get("TERM").unwrap_or_default().to_ascii_lowercase();
         let colorterm = get("COLORTERM").unwrap_or_default().to_ascii_lowercase();
-        let in_tmux = get("TMUX").is_some_and(|v| !v.is_empty()) || term.starts_with("tmux");
-        let plain_screen = term.starts_with("screen") && !in_tmux;
+        let in_tmux = get("TMUX").is_some_and(|v| !v.is_empty());
+        let in_screen =
+            !in_tmux && (term.starts_with("screen") || get("STY").is_some_and(|v| !v.is_empty()));
         if term == "dumb" {
             return Self::Ansi16;
         }
-        if !plain_screen && (colorterm.contains("truecolor") || colorterm.contains("24bit")) {
+        if !in_screen && (colorterm.contains("truecolor") || colorterm.contains("24bit")) {
             return Self::TrueColor;
         }
         if ["truecolor", "24bit", "direct"]
             .iter()
             .any(|t| term.contains(t))
         {
+            return Self::TrueColor;
+        }
+        let rgb = |features: String| features.split(',').any(|f| f.trim() == "RGB");
+        if in_tmux && tmux_features().is_some_and(rgb) {
             return Self::TrueColor;
         }
         let modern = [
@@ -107,6 +129,34 @@ impl ColorMode {
             (_, c) => c,
         }
     }
+}
+
+/// What tmux knows the attached client's terminal can do; `None` if it does
+/// not answer in time.
+fn tmux_features() -> Option<String> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("tmux")
+        .args(["display-message", "-p", "#{client_termfeatures}"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let out = child.wait_with_output().ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// xterm's default RGB values for palette entries 0..16.
@@ -471,6 +521,28 @@ mod tests {
             ])),
             ColorMode::TrueColor
         );
+    }
+
+    #[test]
+    fn tmux_is_asked_about_the_outer_terminal() {
+        let inside = [("TMUX", "x"), ("TERM", "tmux-256color")];
+        let mode = |features: &str| {
+            let features = features.to_owned();
+            ColorMode::from_env_with(env(&inside), move || Some(features))
+        };
+        assert_eq!(mode("256,RGB,title\n"), ColorMode::TrueColor);
+        assert_eq!(mode("256,title\n"), ColorMode::Ansi256);
+        // Not inside tmux: nobody is asked.
+        let outside = [("TERM", "xterm-256color")];
+        let asked = ColorMode::from_env_with(env(&outside), || panic!("asked tmux"));
+        assert_eq!(asked, ColorMode::Ansi256);
+        // screen passes COLORTERM on but not the colours themselves.
+        let screen = [
+            ("STY", "1.pts"),
+            ("TERM", "screen-256color"),
+            ("COLORTERM", "truecolor"),
+        ];
+        assert_eq!(ColorMode::from_env(env(&screen)), ColorMode::Ansi256);
     }
 
     #[test]

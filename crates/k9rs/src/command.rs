@@ -57,6 +57,10 @@ pub enum Verb {
     Logs,
     /// Contexts.
     Ctx,
+    /// Pin a context to a key.
+    Pin,
+    /// Remove a pin.
+    Unpin,
     /// Namespaces.
     Ns,
     /// Relationship tree.
@@ -134,6 +138,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         &["ctx", "context", "contexts"],
         "[name]",
         "list or switch contexts",
+    ),
+    spec(
+        Verb::Pin,
+        &["pin"],
+        "[context]",
+        "pin a context to alt-1…alt-9",
+    ),
+    spec(
+        Verb::Unpin,
+        &["unpin"],
+        "[context]",
+        "remove a pinned context",
     ),
     spec(
         Verb::Ns,
@@ -335,6 +351,8 @@ pub struct ResourceCmd {
     pub namespace: Option<NsArg>,
     /// `-l` label selector.
     pub selector: Option<String>,
+    /// `--fields` field selector (`status.phase=Failed`), applied by k9rs.
+    pub fields: Option<String>,
     /// `/text` filter (rest of the line).
     pub filter: Option<String>,
     /// `@context` to switch to first.
@@ -396,6 +414,10 @@ pub enum Command {
     Logs(LogsCmd),
     /// `:ctx [name]`.
     Ctx(Option<String>),
+    /// `:pin [context]`.
+    Pin(Option<String>),
+    /// `:unpin [context]`.
+    Unpin(Option<String>),
     /// `:ns [name]`.
     Ns(Option<NsArg>),
     /// `:xray <kind> [ns]`.
@@ -541,7 +563,7 @@ fn words(s: &str) -> Vec<(usize, &str)> {
 
 /// Does this word end a `/filter` that is being read?
 fn ends_filter(word: &str) -> bool {
-    matches!(word, "-l" | "-n" | "-A" | "--all-namespaces")
+    matches!(word, "-l" | "--fields" | "-n" | "-A" | "--all-namespaces")
         || word.len() > 1 && word.starts_with(['@', '/'])
 }
 
@@ -656,6 +678,12 @@ pub fn parse(input: &str) -> Option<Command> {
         }
         Some(Verb::Pipe) => return Some(Command::Pipe),
         Some(Verb::Jaq) => return Some(Command::Jaq),
+        Some(Verb::Pin) => {
+            return Some(Command::Pin(rest.first().map(|s| (*s).to_owned())));
+        }
+        Some(Verb::Unpin) => {
+            return Some(Command::Unpin(rest.first().map(|s| (*s).to_owned())));
+        }
         Some(Verb::Ctx) => {
             return Some(Command::Ctx(rest.first().map(|s| (*s).to_owned())));
         }
@@ -673,6 +701,7 @@ pub fn parse(input: &str) -> Option<Command> {
     while let Some(t) = it.next() {
         match t {
             "-l" => cmd.selector = it.next().map(str::to_owned),
+            "--fields" => cmd.fields = it.next().map(str::to_owned),
             "-n" => cmd.namespace = it.next().map(ns_arg),
             "-A" | "--all-namespaces" => cmd.namespace = Some(NsArg::All),
             "-f" => cmd.filter = it.next().map(|f| format!("-f {f}")).or(cmd.filter),
@@ -783,6 +812,11 @@ mod tests {
     fn specials() {
         assert_eq!(parse(":q"), Some(Command::Quit));
         assert_eq!(parse("quit"), Some(Command::Quit));
+        assert_eq!(parse("pin"), Some(Command::Pin(None)));
+        assert_eq!(
+            parse("unpin prod"),
+            Some(Command::Unpin(Some("prod".into())))
+        );
         assert_eq!(parse("ctx"), Some(Command::Ctx(None)));
         assert_eq!(parse("ctx prod"), Some(Command::Ctx(Some("prod".into()))));
         assert_eq!(parse("ns"), Some(Command::Ns(None)));

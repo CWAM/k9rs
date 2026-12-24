@@ -64,9 +64,17 @@ pub const LOGO_MIN_WIDTH: u16 = 80;
 
 /// The frame around the main view: themed border, title in the top edge.
 pub fn frame_block(title: &str, theme: &Theme) -> Block<'static> {
-    Block::bordered()
-        .border_style(theme.border)
-        .title(Span::styled(format!(" {title} "), theme.title))
+    titled_block(
+        Line::from(Span::styled(title.to_owned(), theme.title)),
+        theme,
+    )
+}
+
+/// [`frame_block`] with a title already styled in parts.
+pub fn titled_block(mut title: Line<'static>, theme: &Theme) -> Block<'static> {
+    title.spans.insert(0, Span::styled(" ", theme.title));
+    title.spans.push(Span::styled(" ", theme.title));
+    Block::bordered().border_style(theme.border).title(title)
 }
 
 /// Two-line header: identity on the first line, namespace/RBAC/connection on the second.

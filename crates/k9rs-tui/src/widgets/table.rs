@@ -236,11 +236,18 @@ impl TableState {
         wide: bool,
         avail: u16,
     ) -> Vec<(usize, u16)> {
-        let mut cols: Vec<(usize, u16)> = columns
+        let shown: Vec<usize> = (0..columns.len())
+            .filter(|&i| wide || !columns[i].wide)
+            .collect();
+        self.widths_of(&shown, avail)
+    }
+
+    /// [`column_widths`](Self::column_widths) of the columns `shown`, in that
+    /// order.
+    pub fn widths_of(&self, shown: &[usize], avail: u16) -> Vec<(usize, u16)> {
+        let mut cols: Vec<(usize, u16)> = shown
             .iter()
-            .enumerate()
-            .filter(|(_, c)| wide || !c.wide)
-            .map(|(i, _)| (i, self.natural.get(i).copied().unwrap_or(8)))
+            .map(|&i| (i, self.natural.get(i).copied().unwrap_or(8)))
             .collect();
         let total = |cols: &[(usize, u16)]| -> u32 {
             cols.iter().map(|(_, w)| u32::from(*w)).sum::<u32>()
@@ -287,6 +294,7 @@ pub struct ResourceTable<'a> {
     theme: &'a Theme,
     now: Timestamp,
     wide: bool,
+    order: Option<&'a [usize]>,
     sort: Option<SortIndicator>,
     dim: bool,
     levels: UsageLevels,
@@ -306,6 +314,7 @@ impl<'a> ResourceTable<'a> {
             theme,
             now,
             wide: false,
+            order: None,
             sort: None,
             dim: false,
             levels: UsageLevels::default(),
@@ -315,6 +324,13 @@ impl<'a> ResourceTable<'a> {
     /// Show `wide` columns too.
     pub fn wide(mut self, wide: bool) -> Self {
         self.wide = wide;
+        self
+    }
+
+    /// Show exactly these columns, in this order, whatever
+    /// [`wide`](Self::wide) says.
+    pub fn order(mut self, order: Option<&'a [usize]>) -> Self {
+        self.order = order;
         self
     }
 
@@ -358,25 +374,37 @@ impl Default for UsageLevels {
 
 impl UsageLevels {
     /// The style a cell of `column` adds to its row, if it is over a level.
-    fn style(&self, column: &str, cell: &CellValue, theme: &Theme) -> Option<Style> {
+    pub(crate) fn style(&self, column: &str, cell: &CellValue, theme: &Theme) -> Option<Style> {
         let CellValue::Percent(p) = cell else {
             return None;
         };
-        let (warn, critical) = if column.starts_with("%CPU") {
+        // Table columns are `%CPU…`; `:capacity` ones are `CPU REQ%`.
+        let share = |name: &str| {
+            column
+                .strip_prefix('%')
+                .is_some_and(|c| c.starts_with(name))
+                || (column.starts_with(name) && column.ends_with('%'))
+        };
+        let levels = if share("CPU") {
             self.cpu
-        } else if column.starts_with("%MEM") {
+        } else if share("MEM") {
             self.memory
         } else {
             return None;
         };
+        Self::over(levels, *p, theme)
+    }
+
+    /// The style of `percent` against `(warn, critical)`, if it is over one.
+    pub(crate) fn over((warn, critical): (i32, i32), percent: f64, theme: &Theme) -> Option<Style> {
         let of = |level: Style| {
             let mut s = Style::new().add_modifier(Modifier::BOLD);
             s.fg = level.fg;
             s
         };
-        if *p >= f64::from(critical) {
+        if percent >= f64::from(critical) {
             Some(of(theme.row_error))
-        } else if *p >= f64::from(warn) {
+        } else if percent >= f64::from(warn) {
             Some(of(theme.row_warn))
         } else {
             None
@@ -451,7 +479,10 @@ impl StatefulWidget for ResourceTable<'_> {
         if state.natural.len() != self.columns.len() {
             state.relayout(self.columns, self.source, self.now);
         }
-        let widths = state.column_widths(self.columns, self.wide, area.width);
+        let widths = match self.order {
+            Some(order) => state.widths_of(order, area.width),
+            None => state.column_widths(self.columns, self.wide, area.width),
+        };
         let body_h = usize::from(area.height.saturating_sub(1));
         let len = self.source.len();
         state.fit_viewport(body_h, len);

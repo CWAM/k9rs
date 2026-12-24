@@ -108,6 +108,33 @@ impl Component for ViewStack {
         self.views.last().map_or_else(String::new, |v| v.title())
     }
 
+    fn frame_title(&self, theme: &crate::theme::Theme) -> Option<ratatui::text::Line<'static>> {
+        self.views.last().and_then(|v| v.frame_title(theme))
+    }
+
+    fn column_choices(&self) -> Option<Vec<(String, bool)>> {
+        self.views.last().and_then(|v| v.column_choices())
+    }
+
+    fn set_column_layout(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
+        if let Some(v) = self.views.last_mut() {
+            v.set_column_layout(layout);
+        }
+    }
+
+    fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
+        let each = self.views.iter_mut();
+        each.for_each(|v| v.resort(view, column, descending));
+    }
+
+    fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
+        self.views.iter_mut().for_each(|v| v.set_keymap(table));
+    }
+
+    fn set_mouse(&mut self, on: bool) {
+        self.views.iter_mut().for_each(|v| v.set_mouse(on));
+    }
+
     fn owns_escape(&self) -> bool {
         self.views.last().is_some_and(|v| v.owns_escape())
     }

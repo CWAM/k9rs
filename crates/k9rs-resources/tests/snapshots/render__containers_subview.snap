@@ -20,6 +20,7 @@ expression: "table(d, &objs, &RenderCtx { all_namespaces: false, metrics: Some(&
  %MEM/R                 156%
  %MEM/L                 78%
  GPU/RL                 0:0
+*EPH/RL                 0:0
  PORTS                  
 *VALID                  
  AGE                    26h
@@ -41,6 +42,7 @@ expression: "table(d, &objs, &RenderCtx { all_namespaces: false, metrics: Some(&
  %MEM/R                 
  %MEM/L                 
  GPU/RL                 0:0
+*EPH/RL                 0:0
  PORTS                  
 *VALID                  
  AGE                    26h

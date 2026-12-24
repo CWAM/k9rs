@@ -581,6 +581,33 @@ impl Descriptor {
             .collect()
     }
 
+    /// Only the cell of column `index` of [`Self::column_specs`], in a row
+    /// that otherwise holds the object's key: enough to order rows by that
+    /// column without rendering them. `None` if [`Self::render`] would return
+    /// `None` or there is no such column.
+    pub fn render_column(&self, obj: &Value, index: usize, rc: &RenderCtx<'_>) -> Option<Row> {
+        let plan = self.plan.as_ref()?;
+        let col = self.visible(rc.all_namespaces).nth(index)?;
+        let key = ObjectKey::from_value(&self.gvr, obj)?;
+        let (metrics, pod_count) = self.metrics_for(&key, obj, rc);
+        let none = HealthReport::default();
+        let mut ctx = Ctx {
+            obj,
+            metrics,
+            pod_count,
+            health: &none,
+            cells: None,
+        };
+        let report = plan.health.map_or_else(HealthReport::default, |f| f(&ctx));
+        ctx.health = &report;
+        Some(Row {
+            key,
+            cells: vec![self.eval_col(col, &ctx)],
+            health: report.health,
+            labels: std::collections::BTreeMap::new(),
+        })
+    }
+
     /// Render many objects, skipping nameless ones.
     pub fn render_all(&self, objs: &[Value], rc: &RenderCtx<'_>) -> Vec<Row> {
         objs.iter().filter_map(|o| self.render(o, rc)).collect()

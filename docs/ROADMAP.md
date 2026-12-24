@@ -180,7 +180,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
   - format only the visible window
   - sort with typed values (`Quantity`, durations, ints), fixing #3793 and #4423
   - wide mode, column sort keys, marks
-  - *Partial:* windowed rendering, typed sorting, wide mode and marks work. Sort keys are name, age and status, plus `shift-o` on the column the cursor is on (`shift-left`/`shift-right` move it, as in k9s). Typed sorting is tested for every column kind. No column picker yet.
+  - *Partial:* windowed rendering, typed sorting, wide mode and marks work. Sort keys are name, age and status, plus `shift-o` on the column the cursor is on (`shift-left`/`shift-right` move it, as in k9s). Typed sorting is tested for every column kind. `shift-c` shows, hides and reorders columns, remembered per resource in the state file.
 - [x] **Command and filter:**
   - `:` grammar (`:pod kube-system /re -l app=x @ctx`) with a single tested parser
   - `/` filter: regex with smart case (ripgrep), `!` inverse, `-l`, `-f` fuzzy (nucleo)
@@ -262,10 +262,10 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Navigation and workspace**
 - [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
-  - *Partial:* `[`/`]` history and `:history` work; no tabs or split panes.
+  - *Partial:* `[`/`]` history and `:history` cover tables, YAML, describe, logs, Helm pages, `:diff` and `:logs`; no tabs or split panes.
 - [x] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens). On `ctrl-p` (`ctrl-k` is kill).
-- [ ] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
-  - *Partial:* saved/default filters and `shift-h` hide-completed work; number keys switch favourite namespaces (k9s), not pinned contexts.
+- [x] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
+  - *Status:* done, on `alt-1`…`alt-9` (`:pin`, `:unpin`), since number keys switch favourite namespaces (k9s).
 
 **Multi-scope views**
 - [x] Choose several namespaces at once (#1679): `:pods a,b`, `-n a,b`, multi-select in `:ns`.
@@ -273,7 +273,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Insight**
 - [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
-  - *Partial:* `:pulses` dashboard and `:capacity` view work; per-pod sparklines and ephemeral-storage columns not yet.
+  - *Partial:* `:pulses`, `:capacity`, CPU sparklines in pod tables (`k9rs.sparklines`), and ephemeral-storage and GPU columns (wide mode) work. No sparklines for containers or nodes, and no memory sparkline.
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
   - *Partial:* `:xray` and `X` show a tree whose nodes take the table actions; custom resources are found in the root's API group and through `ownerReferences` (at most 12 kinds). A custom resource that owns nothing and hangs under a built-in root is not found, and it is not proven for arbitrary kinds.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
@@ -282,13 +282,15 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).
-  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell and node debug (`shift-d` on a node, as `kubectl debug node`) are behind the k9s `nodeShell` feature gate; their pods have a 4 h deadline and leftovers are swept at the next start. Neither has run on a real cluster, and their RBAC needs are not shown in the UI.
+  - *Partial:* `shift-d` adds an ephemeral debug container (image, target, kubectl profiles) and attaches; node shell and node debug (`shift-d` on a node, as `kubectl debug node`) are behind the k9s `nodeShell` feature gate; their pods have a deadline (4 h, `k9rs.node_shell.deadline_secs`) and leftovers are swept at the next start. Neither has run on a real cluster, and their RBAC needs are not shown in the UI.
 - [x] File copy between a pod and your machine with progress, over a native tar stream (#658): `t` or `:cp`. Links are skipped.
 - [x] Create a resource from a template or a blank YAML in `$EDITOR` (#2001, #969): `:create [kind]`, `ctrl-n`, `:apply <file>`.
 - [ ] Helm: releases, history, values, diff and rollback, fetching revisions lazily (k9s downloads every revision on each refresh, #4375). Failed and pending releases are shown (#1841).
   - *Partial:* `:helm` with history, values, manifest, notes, diff, and rollback/uninstall through the `helm` CLI. Secret and ConfigMap storage drivers (not SQL).
 
 **Theming:** per-cluster skin selected by a regex (#1487), the system 16-colour theme (#1234), correct truecolor and 256-colour detection under tmux (#4285).
+
+*Status:* done: `k9rs.skins`, the built-in `system` skin, and tmux is asked for the client's `RGB` feature. The tmux query is tested with a stand-in, not a real tmux.
 
 **Exit:**
 - Each P0 and P1 recommendation in [feature-requests.md §5](research/feature-requests.md#5-recommendations-for-k9rs) is shipped or explicitly deferred with a reason.

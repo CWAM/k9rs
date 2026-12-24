@@ -19,6 +19,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     10.0.0.5
  NODE                   node-1
 *SERVICE-ACCOUNT        web
@@ -45,6 +46,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   n/a
 *SERVICE-ACCOUNT        n/a
@@ -71,6 +73,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   node-2
 *SERVICE-ACCOUNT        n/a
@@ -97,6 +100,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     10.0.0.6
  NODE                   node-1
 *SERVICE-ACCOUNT        n/a
@@ -123,6 +127,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     10.0.0.7
  NODE                   node-1
 *SERVICE-ACCOUNT        n/a
@@ -149,6 +154,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     10.0.0.8
  NODE                   node-1
 *SERVICE-ACCOUNT        n/a
@@ -175,6 +181,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   node-2
 *SERVICE-ACCOUNT        n/a
@@ -201,6 +208,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   node-2
 *SERVICE-ACCOUNT        n/a
@@ -227,6 +235,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   node-3
 *SERVICE-ACCOUNT        n/a
@@ -253,6 +262,7 @@ expression: "render_kind(&Gvr::pods(), &items(&fixture(\"pods\")), true)"
  %MEM/R                 
  %MEM/L                 
 *GPU/RL                 0:0
+*EPH/RL                 0:0
  IP                     n/a
  NODE                   node-1
 *SERVICE-ACCOUNT        n/a

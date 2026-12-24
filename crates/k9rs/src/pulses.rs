@@ -1,9 +1,10 @@
 //! `:pulses`: the [`PulseView`] in the app and the task feeding it.
 //!
-//! The task holds watches on pods, deployments and events plus a node metrics
-//! subscription; they are released when the view is closed. A sample is
+//! The task holds watches on pods, deployments, events and nodes plus a node
+//! metrics subscription; they are released when the view is closed. A sample is
 //! recorded once the watches have synced and then every metrics interval.
-//! `h` `l` / arrows / `Tab` pick a tile and `Enter` opens its list.
+//! `h` `l` / arrows / `Tab` pick a tile (or a phase on the pods tile) and
+//! `Enter` opens its list.
 
 use crate::multi::Watch;
 use std::collections::HashMap;
@@ -28,8 +29,17 @@ const HISTORY: usize = 120;
 /// How often the task looks whether a sample is due.
 const TICK: Duration = Duration::from_millis(250);
 
-/// The command `Enter` runs on each tile, in [`PulseView`]'s tile order.
-const TILE_COMMANDS: [&str; PulseView::TILES] = ["nodes", "nodes", "pods", "deploy", "events"];
+/// What the arrows walk over: a tile of [`PulseView`] and, on the pods tile,
+/// one of the phases it counts. `Enter` runs the command.
+const STOPS: [(usize, Option<usize>, &str); 7] = [
+    (0, None, "nodes"),
+    (1, None, "nodes"),
+    (2, Some(0), "pods --fields status.phase=Running"),
+    (2, Some(1), "pods --fields status.phase=Pending"),
+    (2, Some(2), "pods --fields status.phase=Failed"),
+    (3, None, "deploy"),
+    (4, None, "events"),
+];
 
 /// A watched set of objects, reduced to what is needed of each. A re-list
 /// replaces the set only once it is complete.
@@ -123,6 +133,16 @@ fn deployment_ready(d: &Value) -> bool {
     at("/status/readyReplicas").unwrap_or(0) >= at("/spec/replicas").unwrap_or(1)
 }
 
+/// The allocatable `(cores, bytes)` of a node.
+fn allocatable(node: &Value) -> (f64, f64) {
+    let at = |p: &str| node.pointer(p).and_then(Value::as_str).unwrap_or_default();
+    let sample = MetricsSample::parse(
+        at("/status/allocatable/cpu"),
+        at("/status/allocatable/memory"),
+    );
+    (sample.cpu.as_f64(), sample.memory.as_f64())
+}
+
 /// When a `Warning` event last happened; `None` for other events.
 fn warning_time(e: &Value) -> Option<Timestamp> {
     let warning = e.pointer("/type").and_then(Value::as_str) == Some("Warning");
@@ -138,6 +158,8 @@ pub struct PulseData {
     pub deployments: Mirror<bool>,
     /// Events: the time of a warning.
     pub events: Mirror<Option<Timestamp>>,
+    /// Nodes: allocatable `(cores, bytes)`.
+    pub nodes: Mirror<(f64, f64)>,
     /// Cluster `(cores, bytes)` in use.
     pub usage: Option<(f64, f64)>,
 }
@@ -156,6 +178,11 @@ impl PulseData {
     /// Feed one `Event` event.
     pub fn event(&mut self, e: SharedEvent) {
         self.events.apply(e, warning_time);
+    }
+
+    /// Feed one node event.
+    pub fn node(&mut self, e: SharedEvent) {
+        self.nodes.apply(e, allocatable);
     }
 
     /// Feed a metrics poll.
@@ -181,7 +208,13 @@ impl PulseData {
         let pods = |p: Phase| count(self.pods.values().filter(|x| **x == p).count());
         let since = now.checked_sub(WARNING_WINDOW).unwrap_or(Timestamp::MIN);
         let (cpu_cores, memory_bytes) = self.usage.unwrap_or_default();
+        let (cpu_allocatable, memory_allocatable) = self
+            .nodes
+            .values()
+            .fold((0.0, 0.0), |(c, m), n| (c + n.0, m + n.1));
         PulseSample {
+            cpu_allocatable,
+            memory_allocatable,
             cpu_cores,
             memory_bytes,
             pods_running: pods(Phase::Running),
@@ -204,6 +237,8 @@ impl PulseData {
 pub struct SharedPulses {
     view: Arc<Mutex<PulseView>>,
     theme: Arc<Theme>,
+    /// The namespaces the lists open in; `None`: the active ones.
+    scope: Option<Arc<str>>,
 }
 
 impl SharedPulses {
@@ -214,7 +249,15 @@ impl SharedPulses {
         Self {
             view: Arc::new(Mutex::new(view)),
             theme: Arc::new(theme),
+            scope: None,
         }
+    }
+
+    /// Open lists in these namespaces (`ns` or `ns1,ns2`).
+    #[must_use]
+    pub fn with_scope(mut self, scope: Option<String>) -> Self {
+        self.scope = scope.map(Arc::from);
+        self
     }
 
     /// Lock the view.
@@ -228,19 +271,30 @@ impl Component for SharedPulses {
         let Action::Key(k) = action else {
             return Vec::new();
         };
-        let n = PulseView::TILES;
+        let n = STOPS.len();
         let mut view = self.lock();
-        let cur = view.focus().unwrap_or(0);
+        let cur = STOPS
+            .iter()
+            .position(|(tile, phase, _)| (Some(*tile), *phase) == (view.focus(), view.phase()))
+            .unwrap_or(0);
+        let mut go = |to: usize| {
+            let (tile, phase, _) = STOPS[to % n];
+            view.set_focus(Some(tile));
+            view.set_phase(phase);
+            vec![Action::Render]
+        };
         match k.code {
-            KeyCode::Right | KeyCode::Down | KeyCode::Tab | KeyCode::Char('l' | 'j') => {
-                view.set_focus(Some((cur + 1) % n));
-                vec![Action::Render]
+            KeyCode::Right | KeyCode::Down | KeyCode::Tab | KeyCode::Char('l' | 'j') => go(cur + 1),
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => go(cur + n - 1),
+            KeyCode::Enter => {
+                let (tile, _, command) = STOPS[cur];
+                let command = match &self.scope {
+                    // Nodes are cluster-scoped.
+                    Some(ns) if tile > 1 => format!("{command} {ns}"),
+                    _ => command.to_owned(),
+                };
+                vec![Action::Command(command)]
             }
-            KeyCode::Left | KeyCode::Up | KeyCode::Char('h' | 'k') => {
-                view.set_focus(Some((cur + n - 1) % n));
-                vec![Action::Render]
-            }
-            KeyCode::Enter => vec![Action::Command(TILE_COMMANDS[cur % n].to_owned())],
             _ => Vec::new(),
         }
     }
@@ -266,6 +320,8 @@ pub struct PulseArgs {
     pub deployments: Watch,
     /// Events watch.
     pub events: Watch,
+    /// Nodes watch, for what can be allocated.
+    pub nodes: Watch,
     /// Node metrics.
     pub metrics: MetricsSubscription,
     /// The tiles RBAC does not let be filled; their watches are empty.
@@ -301,6 +357,7 @@ pub async fn run(mut a: PulseArgs) {
             Some(e) = a.pods.recv() => data.pod(e),
             Some(e) = a.deployments.recv() => data.deployment(e),
             Some(e) = a.events.recv() => data.event(e),
+            Some(e) = a.nodes.recv() => data.node(e),
             changed = a.metrics.rx.changed(), if metrics_open => {
                 if changed.is_err() {
                     metrics_open = false;
@@ -393,8 +450,16 @@ mod tests {
         p.handle_action(&key(KeyCode::Right));
         assert_eq!(
             p.handle_action(&key(KeyCode::Enter)),
-            [Action::Command("pods".into())]
+            [Action::Command("pods --fields status.phase=Running".into())]
         );
+        p.handle_action(&key(KeyCode::Right));
+        p.handle_action(&key(KeyCode::Right));
+        assert_eq!(
+            p.handle_action(&key(KeyCode::Enter)),
+            [Action::Command("pods --fields status.phase=Failed".into())]
+        );
+        p.handle_action(&key(KeyCode::Left));
+        p.handle_action(&key(KeyCode::Left));
         p.handle_action(&key(KeyCode::Left));
         p.handle_action(&key(KeyCode::Left));
         p.handle_action(&key(KeyCode::Left));

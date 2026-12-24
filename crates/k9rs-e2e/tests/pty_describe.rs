@@ -18,8 +18,9 @@ fn describe(s: &mut Session, command: &str, title: &str, row: &str) {
     s.term.expect(&format!("┌ {title}"));
     s.term.expect(row);
     s.term.send(&format!("/{row}\r"));
-    // Let the filter settle before acting on the cursor row.
-    s.term.expect(&format!("{title} /{row}"));
+    // Let the filter settle before acting on the cursor row. The frame title
+    // counts the rows: `nodes[2] /k9rs-worker`.
+    s.term.expect(&format!("] /{row} "));
     s.term.send("d");
 }
 

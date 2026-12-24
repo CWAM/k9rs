@@ -10,6 +10,7 @@ use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscripti
 use k9rs_resources::{
     DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
 };
+use k9rs_tui::SortProbe;
 use kube::Client;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -21,6 +22,7 @@ use crate::drill::{RowFilter, row_matches};
 use crate::event_marks::{self, EventColumn, EventMarks};
 use crate::multi::Watch;
 use crate::pf;
+use crate::trend::Trend;
 
 /// `(namespace, name)` of a stored object.
 pub type StoreKey = (Option<String>, String);
@@ -83,6 +85,10 @@ pub struct LiveArgs {
     pub tx: UnboundedSender<Action>,
     /// API client (Table fallback).
     pub client: Client,
+    /// How the table is sorted, kept current by the view.
+    pub sort: SortProbe,
+    /// Add the CPU sparkline column (`k9rs.sparklines`, pod tables).
+    pub sparklines: bool,
 }
 
 fn store_key(obj: &Value) -> Option<StoreKey> {
@@ -219,6 +225,8 @@ struct Renderer {
     marks: Option<(pf::PfColumn, Arc<pf::Marks>)>,
     /// The `EV` column, if the table has it.
     events: Option<EventColumn>,
+    /// The CPU sparkline column, after `PF` and `EV` are in place.
+    trend: Option<Trend>,
     resource: String,
 }
 
@@ -230,6 +238,9 @@ impl Renderer {
         }
         if let Some(events) = &self.events {
             events.fill(&mut row);
+        }
+        if let Some(trend) = &self.trend {
+            trend.fill(&mut row);
         }
         row
     }
@@ -292,21 +303,31 @@ impl Renderer {
         };
         let column = |i| {
             let i = self.marks.as_ref().map_or(i, |(c, _)| c.shifted(i));
-            self.events.as_ref().map_or(i, |c| c.shifted(i))
+            let i = self.events.as_ref().map_or(i, |c| c.shifted(i));
+            self.trend.as_ref().map_or(i, |t| t.shifted(i))
         };
         let mut out = Vec::new();
         for o in objs {
             let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
                 continue;
             };
-            let mut cells = self.desc.render_metrics(o, &rc);
-            cells.retain(|(i, v)| row.cells.get(column(*i)) != Some(v));
+            let mut cells: Vec<_> = self
+                .desc
+                .render_metrics(o, &rc)
+                .into_iter()
+                .map(|(i, v)| (column(i), v))
+                .collect();
+            if let Some(trend) = &self.trend {
+                let key = (row.key.namespace.clone(), row.key.name.clone());
+                cells.push((trend.at(), trend.cell(&key)));
+            }
+            cells.retain(|(i, v)| row.cells.get(*i) != Some(v));
             if cells.is_empty() {
                 continue;
             }
             let mut new = Row::clone(row);
             for (i, v) in cells {
-                if let Some(cell) = new.cells.get_mut(column(i)) {
+                if let Some(cell) = new.cells.get_mut(i) {
                     *cell = v;
                 }
             }
@@ -329,19 +350,44 @@ fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
     }
 }
 
-/// The [`FIRST_PAINT`] objects that sort first by `(name, namespace)`, the
-/// default order of a table: what its first screens will show.
-fn first_screen(objs: &[Arc<Value>]) -> Vec<Arc<Value>> {
-    fn name_key(o: &Value) -> (Option<&str>, Option<&str>) {
-        let text = |p| o.pointer(p).and_then(Value::as_str);
-        (text("/metadata/name"), text("/metadata/namespace"))
+impl Renderer {
+    /// The [`FIRST_PAINT`] objects that sort first as the table is sorted now
+    /// (`sort`: column name and whether descending; `None` is by name): what
+    /// its first screen will show. Only the sort column is computed, and the
+    /// objects are partitioned rather than sorted.
+    fn first_screen(
+        &self,
+        objs: &[Arc<Value>],
+        sort: Option<&(String, bool)>,
+        metrics: Option<&MetricsSet>,
+    ) -> Vec<Arc<Value>> {
+        if objs.len() <= FIRST_PAINT {
+            return objs.to_vec();
+        }
+        let rc = RenderCtx {
+            all_namespaces: self.all_ns,
+            metrics,
+        };
+        let columns = self.desc.column_specs(self.all_ns);
+        let find = |name: &str| {
+            columns
+                .iter()
+                .position(|c| c.name.eq_ignore_ascii_case(name))
+        };
+        // A column the descriptor does not have (`PF`) falls back to the name.
+        let (column, descending) = sort
+            .and_then(|(name, desc)| Some((find(name)?, *desc)))
+            .unwrap_or_else(|| (find("NAME").unwrap_or(0), false));
+        let mut keyed: Vec<(Row, &Arc<Value>)> = objs
+            .iter()
+            .filter_map(|o| Some((self.desc.render_column(o, column, &rc)?, o)))
+            .collect();
+        if keyed.len() > FIRST_PAINT {
+            keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.sort_cmp(&b.0, 0, descending));
+            keyed.truncate(FIRST_PAINT);
+        }
+        keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
     }
-    let mut keyed: Vec<_> = objs.iter().map(|o| (name_key(o), o)).collect();
-    if keyed.len() > FIRST_PAINT {
-        keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.cmp(&b.0));
-        keyed.truncate(FIRST_PAINT);
-    }
-    keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
 }
 
 /// Run until the subscription closes (or the task is aborted).
@@ -388,6 +434,12 @@ pub async fn run(mut a: LiveArgs) {
         a.forwards = None;
     }
     let events = a.warnings.as_ref().map(|_| EventColumn::add(&mut cols));
+    let trend = (a.sparklines
+        && a.data_gvr == Gvr::pods()
+        && a.containers_of.is_none()
+        && !a.metrics.is_empty())
+    .then(|| Trend::add(&mut cols))
+    .flatten();
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let mut r = Renderer {
         desc: desc.clone(),
@@ -396,6 +448,7 @@ pub async fn run(mut a: LiveArgs) {
         containers: a.containers_of.is_some(),
         marks,
         events,
+        trend,
         resource: match &a.containers_of {
             Some((_, pod)) => pf::container_resource(pod),
             None => a.data_gvr.resource.clone(),
@@ -493,6 +546,10 @@ pub async fn run(mut a: LiveArgs) {
                     told_denied = true;
                     let _ = a.tx.send(Action::Error(why));
                 }
+                if let (Some(trend), Some(metrics)) = (&mut r.trend, &metrics_now) {
+                    let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    trend.record(st.keys(), metrics);
+                }
                 if a.pods.is_some() {
                     pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
                 }
@@ -568,7 +625,9 @@ pub async fn run(mut a: LiveArgs) {
                     let first_paint = reset && !painted && large;
                     let rows = if reset && large {
                         if first_paint {
-                            send(Delta::Reset(r.rows(&first_screen(&all), m)));
+                            let sort = a.sort.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                            let first = r.first_screen(&all, sort.as_ref(), m);
+                            send(Delta::Reset(r.rows(&first, m)));
                         }
                         // Off the runtime's workers: blocking one here can hold
                         // back the timer that draws the frame just sent.
@@ -708,6 +767,8 @@ mod tests {
             store: Arc::default(),
             tx,
             client: k9rs_testkit::fake_api::mock_client().0,
+            sort: SortProbe::default(),
+            sparklines: false,
         })));
         let list = || {
             let objs = (0..PARALLEL_MIN).map(|i| shared_pod(&format!("p{i:05}"), "ns"));
@@ -731,6 +792,55 @@ mod tests {
         }
         assert_eq!(sizes, [FIRST_PAINT, PARALLEL_MIN, PARALLEL_MIN]);
         drop(task);
+    }
+
+    #[test]
+    fn the_first_screen_follows_the_sort() {
+        let registry = Registry::builtin();
+        let desc = registry.get(&Gvr::pods()).expect("pods");
+        let r = Renderer {
+            desc: Arc::new(desc.clone()),
+            view_gvr: Gvr::pods(),
+            all_ns: true,
+            containers: false,
+            marks: None,
+            events: None,
+            trend: None,
+            resource: "pods".into(),
+        };
+        // Names ascend while ages descend: the newest pods are the last names.
+        let objs: Vec<Arc<Value>> = (0..FIRST_PAINT * 3)
+            .map(|i| {
+                Arc::new(json!({"metadata": {
+                    "name": format!("p{i:05}"), "namespace": "ns",
+                    "creationTimestamp": format!("2026-01-{:02}T{:02}:{:02}:00Z", 1 + i / 1440, i / 60 % 24, i % 60),
+                }}))
+            })
+            .collect();
+        let names = |sort: Option<(&str, bool)>| {
+            let sort = sort.map(|(c, d)| (c.to_owned(), d));
+            let mut names: Vec<String> = r
+                .first_screen(&objs, sort.as_ref(), None)
+                .iter()
+                .map(|o| store_key(o).expect("named").1)
+                .collect();
+            names.sort();
+            (
+                names.len(),
+                names.first().cloned().unwrap_or_default(),
+                names.last().cloned().unwrap_or_default(),
+            )
+        };
+        let n = FIRST_PAINT;
+        let first = (n, "p00000".to_owned(), format!("p{:05}", n - 1));
+        let last = (n, format!("p{:05}", 2 * n), format!("p{:05}", 3 * n - 1));
+        assert_eq!(r.first_screen(&objs[..3], None, None).len(), 3);
+        assert_eq!(names(None), first);
+        assert_eq!(names(Some(("NAME", true))), last);
+        // Youngest ages on top is timestamps descending.
+        assert_eq!(names(Some(("AGE", true))), last);
+        assert_eq!(names(Some(("AGE", false))), first);
+        assert_eq!(names(Some(("PF", false))), first);
     }
 
     #[test]
@@ -780,23 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn first_screen_is_the_start_of_the_default_order() {
-        let objs: Vec<_> = (0..FIRST_PAINT * 3)
-            .rev()
-            .map(|i| shared_pod(&format!("p{i:05}"), "ns"))
-            .collect();
-        let mut names: Vec<_> = first_screen(&objs)
-            .iter()
-            .filter_map(|o| store_key(o).map(|k| k.1))
-            .collect();
-        names.sort();
-        assert_eq!(names.len(), FIRST_PAINT);
-        assert_eq!(names[0], "p00000");
-        assert_eq!(names[FIRST_PAINT - 1], format!("p{:05}", FIRST_PAINT - 1));
-        assert_eq!(first_screen(&objs[..3]).len(), 3);
-    }
-
-    #[test]
     fn a_metrics_poll_patches_only_rows_whose_usage_changed() {
         let registry = Registry::builtin();
         let desc = registry.get(&Gvr::pods()).expect("pods descriptor");
@@ -810,6 +903,7 @@ mod tests {
             containers: false,
             marks: Some((column, Arc::default())),
             events: None,
+            trend: None,
             resource: "pods".into(),
         };
         let usage = |a: &str, b: &str| {

@@ -30,8 +30,8 @@ use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::normalize;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
-    Component, DetailView, Dialog, DialogEvent, KeyHint, Keymap, PromptMode, Selection, Shell,
-    TableView, Theme,
+    ColumnsDialog, Component, DetailView, Dialog, DialogEvent, DialogValue, KeyHint, Keymap,
+    PromptMode, Selection, Shell, TableView, Theme,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -72,6 +72,9 @@ impl Kind {
     }
 }
 
+/// Dialog token of the column picker, which the controller never sees.
+const COLUMNS_TOKEN: u64 = u64::MAX;
+
 /// Per-view bookkeeping parallel to the shell's view stack.
 struct ViewMeta {
     kind: Kind,
@@ -108,6 +111,8 @@ impl ViewMeta {
 /// How to build the next table view.
 #[derive(Default)]
 struct Prepared {
+    hide_completed: bool,
+    columns: Option<k9rs_config::state::ColumnLayout>,
     filter: String,
     is_default: bool,
     selected: Option<(Option<String>, String)>,
@@ -142,6 +147,7 @@ pub struct Root {
     prepared: Prepared,
     /// Initial sort of the next table (column, newest first).
     sort: Option<(String, bool)>,
+    sort_probe: Option<k9rs_tui::SortProbe>,
     /// A key the command palette asked for.
     replay: Option<Key>,
     /// Tells the app a table's background job has finished.
@@ -193,6 +199,7 @@ impl Root {
             read_only: false,
             prepared: Prepared::default(),
             sort: None,
+            sort_probe: None,
             replay: None,
             wake: None,
             hotkeys: Arc::default(),
@@ -266,6 +273,16 @@ impl Root {
         self.keys = keys;
         self.set_prefs(self.prefs.clone());
         self
+    }
+
+    /// Take over bindings read again while running. Views already open keep
+    /// their scrolling keys; tables get the new ones.
+    fn set_keys(&mut self, keys: Arc<Keys>) {
+        self.table_map = Arc::new(keys.table_keymap());
+        self.detail_map = Arc::new(keys.detail_keymap());
+        self.logs_map = Arc::new(keys.logs_keymap());
+        self.shell.set_keymap(&self.table_map);
+        self.keys = keys;
     }
 
     /// Where saved tables go (`screenDumpDir`, else the state directory).
@@ -403,12 +420,24 @@ impl Root {
                         .with_theme(self.theme.clone())
                         .with_mouse(self.mouse)
                         .with_levels(self.prefs.levels)
+                        .with_hide_completed(prepared.hide_completed)
+                        .on_hide_completed({
+                            let (ctl, resource) = (self.ctl.clone(), gvr.resource.clone());
+                            move |hide| {
+                                let resource = resource.clone();
+                                let _ = ctl.send(CtlMsg::HideCompleted { resource, hide });
+                            }
+                        })
+                        .with_column_layout(prepared.columns)
                         .with_filter(&prepared.filter, prepared.is_default);
                     if let Some(wake) = &self.wake {
                         v = v.with_wake(wake.clone());
                     }
                     if let Some((column, newest_first)) = self.sort.take() {
                         v = v.with_sort(column, newest_first);
+                    }
+                    if let Some(probe) = self.sort_probe.take() {
+                        v = v.with_sort_probe(probe);
                     }
                     if let Some((ns, name)) = prepared.selected {
                         v = v.with_selection(ns, name);
@@ -434,8 +463,14 @@ impl Root {
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
                 UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
-                UiCmd::PushPulses(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
-                UiCmd::PushCapacity(v) => self.push(ViewMeta::new(Kind::Panel), Box::new(v)),
+                UiCmd::PushPulses(v) => {
+                    v.lock().set_levels(self.prefs.levels);
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(v));
+                }
+                UiCmd::PushCapacity(v) => {
+                    v.lock().set_levels(self.prefs.levels);
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(v));
+                }
                 UiCmd::SetDetailText(text) => self.replace_detail(text, None, None),
                 UiCmd::SetDiff { text, gutter, feed } => {
                     self.replace_detail(text, Some(gutter), Some(feed));
@@ -479,8 +514,12 @@ impl Root {
                     is_default,
                     selected,
                     saved,
+                    hide_completed,
+                    columns,
                 } => {
                     self.prepared = Prepared {
+                        hide_completed,
+                        columns,
                         filter,
                         is_default,
                         selected,
@@ -499,6 +538,17 @@ impl Root {
                     self.sync_hints();
                 }
                 UiCmd::Prefs(prefs) => self.set_prefs(prefs),
+                UiCmd::Resort {
+                    view,
+                    column,
+                    newest_first,
+                } => self.shell.resort(&view, &column, newest_first),
+                UiCmd::Keys(keys) => self.set_keys(keys),
+                UiCmd::Mouse(on) => {
+                    self.mouse = on;
+                    self.shell.set_mouse(on);
+                }
+                UiCmd::SortProbe(probe) => self.sort_probe = Some(probe),
                 UiCmd::PrepareSort {
                     column,
                     newest_first,
@@ -737,6 +787,25 @@ impl Root {
         }
     }
 
+    /// `shift-c`: choose the columns of the top table.
+    fn pick_columns(&mut self) -> Vec<Action> {
+        let Some(columns) = self.shell.column_choices() else {
+            return vec![Action::Status("no columns to choose here".into())];
+        };
+        let mut dialog = ColumnsDialog::new(columns);
+        dialog.set_theme(&self.theme);
+        self.modals.push_back((COLUMNS_TOKEN, Box::new(dialog)));
+        vec![Action::Render]
+    }
+
+    fn choose_columns(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
+        self.shell.set_column_layout(layout.clone());
+        if let Some(gvr) = self.top_gvr() {
+            let resource = gvr.resource.clone();
+            let _ = self.ctl.send(CtlMsg::SaveColumns { resource, layout });
+        }
+    }
+
     fn dialog_key(&mut self, k: Key) -> Vec<Action> {
         let Some((token, dialog)) = self.modals.front_mut() else {
             return Vec::new();
@@ -748,6 +817,13 @@ impl Root {
             DialogEvent::Submit(v) => Some(v),
         };
         self.modals.pop_front();
+        // The column picker is the UI's own; only the choice is saved.
+        if token == COLUMNS_TOKEN {
+            if let Some(DialogValue::Columns(layout)) = value {
+                self.choose_columns(layout);
+            }
+            return vec![Action::Render];
+        }
         let _ = self.ctl.send(CtlMsg::Dialog { token, value });
         vec![Action::Render]
     }
@@ -833,6 +909,12 @@ impl Root {
         if is("ctrl-a", "aliases") {
             return self.toggle_view("aliases");
         }
+        let pinned = (1..=9u8).find(|n| is(&format!("alt-{n}"), &format!("context.pinned_{n}")));
+        if let Some(n) = pinned {
+            self.snapshot();
+            let _ = self.ctl.send(CtlMsg::PinnedContext(usize::from(n - 1)));
+            return Vec::new();
+        }
         if is("-", "history.last") {
             self.snapshot();
             let _ = self.ctl.send(CtlMsg::LastView);
@@ -845,6 +927,9 @@ impl Root {
         if is("ctrl-g", "crumbs.toggle") {
             self.shell.toggle_crumbs();
             return vec![Action::Render];
+        }
+        if top == Kind::Table && is("shift-c", "table.columns") {
+            return self.pick_columns();
         }
         if top == Kind::Table && is("ctrl-s", "table.save") {
             return self.save_table();

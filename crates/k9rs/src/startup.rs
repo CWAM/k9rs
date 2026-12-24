@@ -7,9 +7,8 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 use k9rs_config::import::{self, ImportPlan};
 use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
-use k9rs_config::{CliOverrides, Env, K9rsConfig, UserFiles, paths};
+use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
 use k9rs_kube::Kubeconfigs;
-use k9rs_tui::keymap::Preset;
 use k9rs_tui::{App, ColorMode, terminal};
 use std::io::Write as _;
 
@@ -21,7 +20,7 @@ use crate::config_errors::Problem;
 use crate::controller::{AppController, AppState, ConfigSource, ControllerConfig};
 use crate::drafts::Drafts;
 use crate::import_ui::{Decision, ImportPreview, Outcome};
-use crate::keys::Keys;
+use crate::keys;
 use crate::msg::CtlMsg;
 use crate::prefs::Prefs;
 use crate::root::Root;
@@ -166,31 +165,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     config.apply_cli(&overrides);
 
     let config_dir = paths::config_dir_in(&env);
-    let mut key_problems = Vec::new();
-    let preset = match config.k9rs.keymap.as_str() {
-        "vim" => Preset::Vim,
-        "emacs" => Preset::Emacs,
-        "" | "default" | "k9s" => Preset::K9s,
-        other => {
-            key_problems.push(Problem::new(
-                "config.yaml",
-                format!("unknown k9rs.keymap {other:?} (k9s, vim or emacs); using the k9s keys"),
-            ));
-            Preset::K9s
-        }
-    };
-    // Key bindings are fixed for the run. `user_config::load` reports what is
-    // wrong with the file itself.
-    let keymap = config_dir
-        .as_deref()
-        .map(|d| UserFiles::load(d).value.keymap)
-        .unwrap_or_default();
-    let (keys, unusable) = Keys::load(preset, &keymap);
-    for p in unusable {
-        tracing::warn!("keymap: {p}");
-        key_problems.push(Problem::new("keymap.yaml", p));
-    }
-    let keys = std::sync::Arc::new(keys);
+    let (keys, key_problems) = keys::load_configured(&config.k9rs.keymap, config_dir.as_deref());
 
     let kubeconfigs = if config.k9rs.kubeconfigs.is_empty() {
         Kubeconfigs::from_env()
@@ -230,6 +205,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         forced: cli.skin.is_some(),
         mode: ColorMode::detect(),
         invert: config.ui.invert,
+        rules: config.k9rs.skins.clone(),
     };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
         legacy_exec: cli.legacy_exec,
@@ -305,6 +281,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .with_fps(config.k9rs.fps)
         .with_no_exit_on_ctrl_c(config.no_exit_on_ctrl_c);
     let _ = wake_tx.set(app.action_sender());
+    ccfg.tuner = Some(app.tuner());
     if let Some(w) = theme.warning {
         let _ = app.action_sender().send(k9rs_core::Action::Error(w));
     }

@@ -548,3 +548,23 @@ fn secrets_are_listed_without_downloading_their_bodies() {
     assert_eq!(row.cells[1], CellValue::Text("kubernetes.io/tls".into()));
     assert_eq!(row.cells[2], CellValue::Int(2));
 }
+
+/// GPU and ephemeral-storage columns on pods and nodes.
+#[test]
+fn gpu_and_ephemeral_storage_columns() {
+    let pod = serde_json::json!({
+        "metadata": {"name": "train"},
+        "spec": {"containers": [{"name": "c", "resources": {
+            "requests": {"ephemeral-storage": "1Gi", "nvidia.com/gpu": "1"},
+            "limits": {"ephemeral-storage": "2Gi", "nvidia.com/gpu": "2"},
+        }}]},
+    });
+    let node = serde_json::json!({
+        "metadata": {"name": "n1"},
+        "status": {"allocatable": {"ephemeral-storage": "10Gi", "nvidia.com/gpu": "4"}},
+    });
+    let text = render_kind(&Gvr::new("", "v1", "pods"), &[pod], false);
+    assert!(text.contains("1:2") && text.contains("1024:2048"), "{text}");
+    let text = render_kind(&Gvr::new("", "v1", "nodes"), &[node], false);
+    assert!(text.contains("EPH/A") && text.contains("10240"), "{text}");
+}

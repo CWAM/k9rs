@@ -211,6 +211,11 @@ fn diff_across_contexts_uses_the_selected_rows_namespace() {
     s.term.send("j");
     command(&mut s, "diff cm/app-config default");
     s.term.expect("app-config kube-system → default");
+    // History reopens the same comparison, not one for the row now selected.
+    s.term.send("[");
+    s.term.expect_gone("app-config kube-system → default");
+    s.term.send("]");
+    s.term.expect("app-config kube-system → default");
     s.term.send("q");
     command(&mut s, "diff cm/app-config @k9rs-fake-system");
     s.term.expect("@k9rs-fake-system kube-system");
@@ -402,4 +407,29 @@ fn xray_follows_owner_references_to_custom_resources() {
     command(&mut s, "xray deploy default");
     s.term.expect("Widget/middle");
     s.term.expect("Pod/under-widget");
+}
+
+#[test]
+fn history_returns_to_helm_pages_and_matching_logs() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    command(&mut s, "helm");
+    s.term.expect("broken-chart-1.1.0");
+    s.term.send("jv");
+    s.term.expect("# user values");
+    s.term.send("[");
+    s.term.expect_gone("# user values");
+    s.term.expect("broken-chart");
+    s.term.send("]");
+    s.term.expect("# user values");
+    s.term.send("[");
+    s.term.expect_gone("# user values");
+
+    command(&mut s, "logs /fghij");
+    s.term.expect("web-7d9f8b6c5-fghij/sidecar");
+    s.term.send("[");
+    s.term.expect_gone("fghij/sidecar");
+    s.term.send("]");
+    s.term.expect("web-7d9f8b6c5-fghij/sidecar");
 }

@@ -84,6 +84,7 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
         log: None,
         extra: Extra::None,
         task,
+        opened: None,
         loc: None,
         mixed: Vec::new(),
         limits: None,
@@ -103,10 +104,13 @@ impl AppController {
 
     pub(super) async fn open_pulses_in(&mut self, scope: Namespaces) {
         let kinds = [Gvr::pods(), Gvr::deployments(), Gvr::core("v1", "events")];
+        let scope_label = scope.label();
         let limits = self.limits(&kinds, scope, Reopen::Pulses).await;
         let Some(live) = &self.live else { return };
+        let nodes_listable = crate::degraded::may_list(&live.access, &Gvr::nodes(), None).await;
         let mgr = live.session.reflectors();
-        let view = SharedPulses::new(self.cfg.theme.clone());
+        let label = Some(scope_label).filter(|l| l != "all");
+        let view = SharedPulses::new(self.cfg.theme.clone()).with_scope(label);
         // A kind that may not be listed is not watched at all.
         let watch = |gvr: &Gvr| match limits.listed(gvr) {
             Some(scope) => super::nav::watch(mgr, gvr, scope, false),
@@ -121,6 +125,12 @@ impl AppController {
             pods: watch(pods),
             deployments: watch(deployments),
             events: watch(events),
+            // Only for the share of what can be allocated: left out quietly.
+            nodes: if nodes_listable {
+                super::nav::watch(mgr, &Gvr::nodes(), &Scope::Cluster.into(), false)
+            } else {
+                Watch::new(Vec::new())
+            },
             metrics: live.metrics.subscribe(MetricsTarget::Nodes),
             denied,
             interval: self.cfg.metrics_interval,
@@ -155,9 +165,8 @@ impl AppController {
         let args = CapacityArgs {
             nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
             pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
-            node_metrics: label
-                .is_none()
-                .then(|| live.metrics.subscribe(MetricsTarget::Nodes)),
+            node_metrics: live.metrics.subscribe(MetricsTarget::Nodes),
+            scoped: label.is_some(),
             pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(pod_metrics)),
             view: view.clone(),
             tx: self.actions.clone(),

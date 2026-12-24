@@ -425,6 +425,28 @@ impl Component for DetailView {
         }
     }
 
+    /// `yaml ns/name /query (1/3)`: the object highlighted, the search and
+    /// its count in the skin's filter and counter styles.
+    fn frame_title(&self, theme: &Theme) -> Option<Line<'static>> {
+        let part = |text: String, style| Span::styled(text, theme.title.patch(style));
+        let mut spans = match self.title.split_once(' ') {
+            Some((kind, object)) => vec![
+                part(format!("{kind} "), theme.title),
+                part(object.to_owned(), theme.title_highlight),
+            ],
+            None => vec![part(self.title.clone(), theme.title)],
+        };
+        if !self.query.is_empty() {
+            let found = self.current.map_or_else(
+                || "(0)".to_owned(),
+                |c| format!("({}/{})", c + 1, self.matches.len()),
+            );
+            spans.push(part(format!(" /{}", self.query), theme.title_filter));
+            spans.push(part(format!(" {found}"), theme.title_counter));
+        }
+        Some(Line::from(spans))
+    }
+
     fn hints(&self) -> Vec<KeyHint> {
         let key = |id: &str| {
             self.keymap

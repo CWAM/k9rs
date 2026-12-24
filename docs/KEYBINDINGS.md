@@ -21,7 +21,8 @@ and the footer and `?` show the keys in effect.
 | `ctrl-a` | aliases; again closes them |
 | `-` | the previous view; again comes back (k9s, like `cd -`) |
 | `ctrl-e` / `ctrl-g` | hide or show the header / breadcrumbs |
-| `[` / `]` | back / forward in the view history, per context (as k9s) |
+| `[` / `]` | back / forward in the view history, per context (as k9s): tables, YAML, describe, logs, Helm pages, `:diff` and `:logs` |
+| `alt-1` … `alt-9` | switch to a pinned context (`:pin`); remappable as `context.pinned_N` |
 
 ## Tables
 
@@ -35,6 +36,7 @@ and the footer and `?` show the keys in effect.
 | `w` / `ctrl-w` | wide columns |
 | `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
 | `shift-o` | sort by the selected column (k9s); again flips the direction |
+| `shift-c` | choose the columns: `space` shows or hides, `shift-j`/`shift-k` move, `r` goes back to the default, `enter` applies; remembered per kind |
 | `shift-left`, `shift-right` | move the selected column, wrapping (k9s); wide columns only when shown |
 | `enter`, double click | drill down (mouse: `ui.enableMouse`) |
 | `ctrl-s` | save the table (the rows shown, all columns) as CSV to `<screen dump dir>/<cluster>/<context>/` (`screenDumpDir`, else `<state dir>/screen-dumps`) |
@@ -44,7 +46,7 @@ and the footer and `?` show the keys in effect.
 | `shift-x` | xray the selected object |
 | `ctrl-o` | explain: browse the schema of the table's kind ([below](#explain)) |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
-| `shift-h` | hide or show completed pods (pod tables) |
+| `shift-h` | hide or show completed pods (pod tables; remembered) |
 | `shift-w` | add or remove the `EV` column, which marks with `⚠` the objects with a `Warning` event in the last hour (on from the start with `ui.eventMarkers: true`; it costs an events watch per open table) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
 
@@ -144,7 +146,7 @@ per line, and a slow expression is switched off.
 | `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
 | `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#resource-tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:` |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
-| `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile, `enter` opens its list |
+| `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile (on the pods tile: its running, pending or failed row), `enter` opens its list (those pods) |
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
 | log source list (`shift-p` in logs) | `j`/`k` or `up`/`down` move, `space`/`enter` mute or unmute, `esc` or `shift-p` close |
 
@@ -265,9 +267,9 @@ prompts and dialogs are not remappable.
 
 | Section | Action ids |
 |---|---|
-| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle` |
+| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
-| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.enter` |
+| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
@@ -280,7 +282,10 @@ prompts and dialogs are not remappable.
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
 | `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 30) |
-| `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins |
+| `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins. `system` is built in and uses only the terminal's own colours |
+| `k9rs.skins: [{match: <regex>, skin: <name>}]` | a skin by context or cluster name, the first match; a context's own `skin` comes before it, `ui.skin` after |
+| `k9rs.node_shell.deadline_secs` | how long a node shell or node debug pod may live (default 14400, four hours) |
+| `k9rs.sparklines: true` | pod tables get a `CPU-TREND` column: a sparkline of the last 8 metrics polls, each pod on its own scale |
 | `--headless`, `--logoless`, `--crumbsless`, `ui.crumbsless` | hide the header, logo, breadcrumbs (`ctrl-e`, `ctrl-g` toggle header and breadcrumbs) |
 | `--keymap k9s\|vim\|emacs` | overrides `k9rs.keymap` |
 | `noExitOnCtrlC` | `Ctrl-C` does nothing; `:q` quits |
@@ -300,8 +305,9 @@ and k9rs says so.
 
 | Command | Does |
 |---|---|
-| `:<kind> [ns] [-n ns\|-A] [-l selector] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
+| `:<kind> [ns] [-n ns\|-A] [-l selector] [--fields sel] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
+| `:pin [context]`, `:unpin [context]` | pin a context (the current one by default) to the next free `alt-1`…`alt-9`; `:ctx` then shows a `PIN` column |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
 | `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml`. Each row takes the keys and plugins of its own kind; `ctrl-d`, `r`, `ctrl-k`, `c`/`u` apply to marked rows of several kinds with one confirmation |
 | `:history` | visited views (`enter` jumps) |
@@ -327,11 +333,13 @@ arguments is typed into the prompt for you.
 ### Command arguments
 
 `:pod kube-system /re -l app=x @ctx` works in any order. A `/filter` may
-contain spaces: it ends at the next `-l`, `-n`, `-A`, `@context` or `/`, so put
+contain spaces: it ends at the next `-l`, `--fields`, `-n`, `-A`, `@context` or `/`, so put
 a namespace before it or use `-n`. `-f` does not end it (it is fuzzy filter
 syntax), and quotes keep anything (`/'a @b'`). As in k9s, a bare `app=x` or
 `env!=dev` is a label selector; quote a selector with spaces
 (`-l 'env in (a, b)'`).
+`--fields status.phase=Failed` keeps the objects whose fields match (checked by
+k9rs on what it watches, comma-separated, `=` or `!=`).
 
 ### Aliases
 

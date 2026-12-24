@@ -74,10 +74,28 @@ pub struct K9rsSection {
     pub logs: LogsSection,
     /// Debug-container settings.
     pub debug: DebugSection,
+    /// Node shell and node debug pods.
+    pub node_shell: NodeShellSection,
+    /// Skins chosen by context or cluster name; the first match wins. A
+    /// context's own `skin` and `--skin` come first, `ui.skin` last.
+    pub skins: Vec<SkinRule>,
+    /// Draw a CPU sparkline of the last metrics polls in pod tables.
+    pub sparklines: bool,
     /// Let `:readonly off` lift a `readOnly: true` of the configuration (also
     /// `K9RS_ALLOW_READONLY_OVERRIDE=1`). It never lifts `--readonly`.
     #[serde(rename = "allowReadOnlyOverride")]
     pub allow_read_only_override: bool,
+}
+
+/// One entry of `k9rs.skins`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkinRule {
+    /// Regular expression searched for in the context and cluster names.
+    #[serde(rename = "match")]
+    pub pattern: String,
+    /// Skin to use: a file of `skins/`, or `system`.
+    pub skin: String,
 }
 
 /// `k9rs.debug:` section.
@@ -86,6 +104,24 @@ pub struct K9rsSection {
 pub struct DebugSection {
     /// Image offered for a new debug container; empty means `busybox`'s default.
     pub image: String,
+}
+
+/// `k9rs.node_shell:` section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct NodeShellSection {
+    /// How long a node shell or node debug pod may live, in seconds; the
+    /// cluster ends it after this even if k9rs is gone. `0` is the default
+    /// (four hours).
+    pub deadline_secs: u32,
+}
+
+impl Default for NodeShellSection {
+    fn default() -> Self {
+        Self {
+            deadline_secs: 4 * 60 * 60,
+        }
+    }
 }
 
 /// `k9rs.logs:` section.
@@ -115,6 +151,9 @@ impl Default for K9rsSection {
             restore_port_forwards: false,
             logs: LogsSection::default(),
             debug: DebugSection::default(),
+            node_shell: NodeShellSection::default(),
+            skins: Vec::new(),
+            sparklines: false,
             allow_read_only_override: false,
         }
     }

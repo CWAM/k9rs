@@ -145,9 +145,29 @@
           "minimum": 0,
           "type": "integer"
         },
+        "node_shell": {
+          "$ref": "#/$defs/NodeShellSection",
+          "default": {
+            "deadline_secs": 14400
+          },
+          "description": "Node shell and node debug pods."
+        },
         "restore_port_forwards": {
           "default": false,
           "description": "Start the port-forwards saved in `state.yaml` when connecting.",
+          "type": "boolean"
+        },
+        "skins": {
+          "default": [],
+          "description": "Skins chosen by context or cluster name; the first match wins. A\ncontext's own `skin` and `--skin` come first, `ui.skin` last.",
+          "items": {
+            "$ref": "#/$defs/SkinRule"
+          },
+          "type": "array"
+        },
+        "sparklines": {
+          "default": false,
+          "description": "Draw a CPU sparkline of the last metrics polls in pod tables.",
           "type": "boolean"
         },
         "sync_kubectl_context": {
@@ -381,6 +401,19 @@
       },
       "type": "object"
     },
+    "NodeShellSection": {
+      "description": "`k9rs.node_shell:` section.",
+      "properties": {
+        "deadline_secs": {
+          "default": 14400,
+          "description": "How long a node shell or node debug pod may live, in seconds; the\ncluster ends it after this even if k9rs is gone. `0` is the default\n(four hours).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "ScanExclusions": {
       "description": "Image-scan exclusions.",
       "properties": {
@@ -488,6 +521,23 @@
           "default": false,
           "description": "Allocate a TTY.",
           "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SkinRule": {
+      "additionalProperties": false,
+      "description": "One entry of `k9rs.skins`.",
+      "properties": {
+        "match": {
+          "default": "",
+          "description": "Regular expression searched for in the context and cluster names.",
+          "type": "string"
+        },
+        "skin": {
+          "default": "",
+          "description": "Skin to use: a file of `skins/`, or `system`.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -604,7 +654,12 @@
           "json_pretty": true
         },
         "metrics_interval_secs": 10,
+        "node_shell": {
+          "deadline_secs": 14400
+        },
         "restore_port_forwards": false,
+        "skins": [],
+        "sparklines": false,
         "sync_kubectl_context": false,
         "views": {}
       },

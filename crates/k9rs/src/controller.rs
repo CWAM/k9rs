@@ -29,13 +29,12 @@ use crate::cluster;
 use crate::command::{self, Command, NsArg, ResourceCmd};
 use crate::config_errors::Problem;
 use crate::drill::{self, Drill, RowFilter};
-use crate::event_marks;
 use crate::favorites::Favorites;
-use crate::history::{History, Location, Target};
+use crate::history::{History, Location, ObjectView, Target};
 use crate::hotkeys::Hotkeys;
 use crate::keys::Press;
 use crate::kubeconfig_watch::KubeconfigWatcher;
-use crate::live::{self, LiveArgs, Store, StoreKey, TaskGuard};
+use crate::live::{Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
 use crate::msg::{CtlMsg, Intent, UiCmd};
 use crate::multi::Namespaces;
@@ -53,6 +52,9 @@ mod explain;
 mod extras;
 mod gaps;
 mod panels;
+mod pins;
+mod reapply;
+mod recall;
 use extras::Extra;
 mod settings;
 pub use settings::ConfigSource;
@@ -100,6 +102,12 @@ pub struct ControllerConfig {
     pub logger: Logger,
     /// `k9rs.logs.json_pretty`: log views start with JSON pretty-printed.
     pub json_pretty: bool,
+    /// `k9rs.sparklines`: pod tables draw a CPU sparkline.
+    pub sparklines: bool,
+    /// Frame rate, mouse and Ctrl-C of the configuration.
+    pub options: k9rs_tui::LiveOptions,
+    /// Hands changed `options` to the running application.
+    pub tuner: Option<k9rs_tui::Tuner>,
     /// Theme handed to views the controller builds itself (logs).
     pub theme: Theme,
     /// Shell and port-forward settings.
@@ -155,6 +163,9 @@ impl ControllerConfig {
             connect: ConnectOptions::default(),
             logger: Logger::default(),
             json_pretty: true,
+            sparklines: false,
+            options: k9rs_tui::LiveOptions::default(),
+            tuner: None,
             theme: Theme::default(),
             exec: Arc::default(),
             config_dir: None,
@@ -240,6 +251,8 @@ struct ViewState {
     /// Keeps the view's table up to date; aborted with the view.
     #[allow(dead_code)]
     task: Option<TaskGuard>,
+    /// How to start `task` again (plain tables).
+    opened: Option<reapply::Opened>,
     /// The history entry this view is, if it can be returned to.
     loc: Option<Location>,
     /// Mixed views: the kinds and their objects.
@@ -518,6 +531,8 @@ impl AppController {
             CtlMsg::Forward => self.history_forward().await,
             CtlMsg::Palette { hints } => self.open_palette(&hints).await,
             CtlMsg::SaveFilter(text) => self.save_filter(&text),
+            CtlMsg::HideCompleted { resource, hide } => self.save_hide_completed(resource, hide),
+            CtlMsg::SaveColumns { resource, layout } => self.save_columns(resource, layout),
             CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
@@ -525,6 +540,7 @@ impl AppController {
             CtlMsg::ToggleValues => self.toggle_values(),
             CtlMsg::Key { press, selection } => self.key(press, selection).await,
             CtlMsg::LastView => self.history_last().await,
+            CtlMsg::PinnedContext(slot) => self.switch_pinned(slot).await,
             CtlMsg::Dialog { token, value } => {
                 if let Some(p) = self.palette.take_if(|p| p.token == token) {
                     self.palette_answer(p, value).await;
@@ -893,6 +909,7 @@ impl AppController {
                 | Command::PortForwards
                 | Command::Pulses(_)
                 | Command::Capacity(_)
+                | Command::Logs(_)
         ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
             || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
         let depth = self.views.len();
@@ -914,6 +931,8 @@ impl AppController {
             }
             Command::Ctx(None) => self.push_contexts(),
             Command::Ctx(Some(name)) => Box::pin(self.switch_context(&name, None)).await,
+            Command::Pin(name) => self.pin_context(name),
+            Command::Unpin(name) => self.unpin_context(name),
             Command::Ns(None) => {
                 self.open_alias("namespaces", None, None, None, None).await;
             }
@@ -977,10 +996,16 @@ impl AppController {
         {
             return;
         }
-        let filter = r
-            .selector
-            .clone()
-            .map_or(RowFilter::None, RowFilter::Labels);
+        let filter = match r.fields.clone() {
+            Some(fields) => RowFilter::Selectors {
+                labels: r.selector.clone().unwrap_or_default(),
+                fields,
+            },
+            None => r
+                .selector
+                .clone()
+                .map_or(RowFilter::None, RowFilter::Labels),
+        };
         self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone())
             .await;
     }
@@ -1068,7 +1093,9 @@ impl AppController {
             rows: filter.clone(),
             containers_of: containers_of.clone(),
         };
-        let Some(live) = &self.live else { return };
+        if self.live.is_none() {
+            return;
+        }
         let (desc, data_gvr) = if containers_of.is_some() {
             (self.descriptor(&Registry::containers_gvr()), Gvr::pods())
         } else {
@@ -1079,14 +1106,7 @@ impl AppController {
         let vg = view_gvr(id, &gvr);
         let namespaced = self.namespaced(&data_gvr);
         let store = Arc::new(Mutex::new(Store::new()));
-        let mgr = live.session.reflectors();
-        // What the rows need decides what is downloaded (#4248): secrets are
-        // watched by their metadata only, and fetched whole when opened.
-        let source = desc
-            .as_ref()
-            .map_or(DataSource::ServerTable, |d| d.source());
-        let sub = nav::watch(mgr, &data_gvr, &listed, source != DataSource::Full);
-        let metrics = nav::metrics(live, desc.as_deref(), &data_gvr, &listed);
+        let partial = desc.as_ref().is_none_or(|d| d.source() != DataSource::Full);
         let title = match (&containers_of, &scope) {
             (Some((_, pod)), _) => format!("containers({pod})"),
             _ if matches!(listed, Namespaces::Many(_)) => {
@@ -1099,6 +1119,12 @@ impl AppController {
             Some(rest) if self.cfg.settings.ui.use_full_gvr_title => format!("{gvr}{rest}"),
             _ => title,
         };
+        let title = match &filter {
+            RowFilter::Selectors { fields, .. } if !fields.is_empty() => {
+                format!("{title} {fields}")
+            }
+            _ => title,
+        };
         let restriction = self.restriction.take();
         let limited = restriction.as_ref().is_some_and(|r| r.limited);
         if let Some(r) = restriction {
@@ -1109,43 +1135,28 @@ impl AppController {
         } else {
             title
         };
-        let partial = source != DataSource::Full;
-        // The nodes view fills its PODS column from a full pods watch (spec.nodeName
-        // is not in metadata); the subscription is dropped with the view.
-        let count_pods = !self.cfg.settings.disable_pod_counting;
-        let pods = (count_pods && data_gvr.resource == "nodes" && desc.is_some())
-            .then(|| mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces));
         self.filters.insert(vg.clone(), filter.clone());
         let marked =
             self.marks_events() && containers_of.is_none() && data_gvr.resource != "events";
-        let warnings = live
-            .discovery
-            .get(&data_gvr)
-            .filter(|_| marked)
-            .map(|info| {
-                let client = live.session.client();
-                event_marks::watch(client, &info.kind, &listed.scopes(), self.actions.clone())
-            });
-        let args = LiveArgs {
-            warnings,
-            view_gvr: vg.clone(),
-            data_gvr: data_gvr.clone(),
-            scope: scope.clone(),
-            list: listed.scopes(),
-            namespaced,
-            desc,
+        // The configured sort, until the view reports the user's.
+        let configured = containers_of
+            .is_none()
+            .then(|| self.configured_sort(&data_gvr))
+            .flatten();
+        let sort = Self::new_sort_probe(configured.clone());
+        let opened = reapply::Opened {
+            listed: listed.clone(),
             filter,
-            containers_of: containers_of.clone(),
-            sub,
-            metrics,
-            pods,
-            forwards: Some(self.marks.subscribe()),
-            store: store.clone(),
-            tx: self.actions.clone(),
-            client: live.session.client().clone(),
+            sort: sort.clone(),
+            marked,
         };
-        let containers_of_kind = containers_of.as_ref().map(|_| ());
-        let task = tokio::spawn(live::run(args));
+        let task = self.spawn_table(
+            vg.clone(),
+            data_gvr.clone(),
+            &opened,
+            containers_of.clone(),
+            Arc::clone(&store),
+        );
         self.views.push(ViewState {
             kind: ViewKind::Table,
             view_gvr: vg.clone(),
@@ -1162,19 +1173,19 @@ impl AppController {
             decoded: false,
             log: None,
             extra: Extra::None,
-            task: Some(TaskGuard(task)),
+            task,
+            opened: Some(opened),
             loc: None,
             mixed: Vec::new(),
             limits: None,
         });
-        if containers_of_kind.is_none()
-            && let Some(sort) = self.cfg.sorts.get(&data_gvr)
-        {
+        if let Some((column, newest_first)) = configured {
             self.ui(UiCmd::PrepareSort {
-                column: sort.column.clone(),
-                newest_first: sort.descending(&self.cfg.registry, &data_gvr),
+                column,
+                newest_first,
             });
         }
+        self.ui(UiCmd::SortProbe(sort));
         self.ui(UiCmd::PushTable {
             gvr: vg.clone(),
             title,
@@ -1322,6 +1333,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
             limits: None,
@@ -1336,7 +1348,8 @@ impl AppController {
 
     fn push_contexts(&mut self) {
         let cur = self.live.as_ref().map(|l| l.context.clone());
-        let rows = self
+        let pinned = self.pinned_contexts();
+        let mut rows: Vec<(String, Vec<String>)> = self
             .cfg
             .kubeconfigs
             .contexts()
@@ -1359,9 +1372,17 @@ impl AppController {
                 )
             })
             .collect();
-        let cols = ["NAME", "CLUSTER", "USER", "NAMESPACE", "SERVER"]
+        let mut cols = ["NAME", "CLUSTER", "USER", "NAMESPACE", "SERVER"]
             .map(ColumnSpec::text)
             .to_vec();
+        // The keys, only once something is pinned.
+        if !pinned.is_empty() {
+            cols.push(ColumnSpec::text("PIN"));
+            for (name, cells) in &mut rows {
+                let slot = pinned.iter().position(|p| p == name);
+                cells.push(slot.map_or_else(String::new, |i| format!("alt-{}", i + 1)));
+            }
+        }
         self.push_static("contexts", Special::Contexts, cols, rows);
     }
 
@@ -1418,6 +1439,7 @@ impl AppController {
             ("{port_forward}", "port-forward"),
             ("{delete} (:pf)", "stop a port-forward"),
             ("{table.xray}", "relationship tree of the selected object"),
+            ("{table.columns}", "choose the columns of this kind"),
             ("{table.warnings}", "mark rows with recent warning events"),
             (
                 "{table.explain} / :explain <kind>[.field]",
@@ -1795,18 +1817,32 @@ impl AppController {
                 } else {
                     "describe"
                 };
-                self.push_detail(format!("{label} {key}"), gvr, &obj, intent, false, related);
+                let view = if intent == Intent::Yaml {
+                    ObjectView::Yaml { decoded: false }
+                } else {
+                    ObjectView::Describe
+                };
+                self.push_detail(
+                    format!("{label} {key}"),
+                    gvr.clone(),
+                    &obj,
+                    intent,
+                    false,
+                    related,
+                );
+                self.record_object(&gvr, &obj, view);
             }
             Intent::Decode => {
                 if secret::is_secret(&gvr) {
                     self.push_detail(
                         format!("decoded {key}"),
-                        gvr,
+                        gvr.clone(),
                         &obj,
                         Intent::Yaml,
                         true,
                         Related::default(),
                     );
+                    self.record_object(&gvr, &obj, ObjectView::Yaml { decoded: true });
                 } else {
                     self.act(Action::Status("x decodes secrets only".into()));
                 }
@@ -1862,6 +1898,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
             limits: None,
@@ -1886,6 +1923,7 @@ impl AppController {
             log: None,
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
             limits: None,
@@ -1990,6 +2028,10 @@ impl AppController {
             self.err("cannot work out which pod to read");
             return;
         };
+        let view = ObjectView::Logs {
+            container: container.clone(),
+            previous,
+        };
         let window = logs::Window::from_config(&self.cfg.logger);
         let (session, shared) = LogSession::start(
             &client,
@@ -2021,11 +2063,13 @@ impl AppController {
             log: Some(session),
             extra: Extra::None,
             task: None,
+            opened: None,
             loc: None,
             mixed: Vec::new(),
             limits: None,
         });
         self.ui(UiCmd::PushLog(shared));
+        self.record_object(gvr, obj, view);
     }
 
     /// A time-window key in the log view: read again with the new window.
