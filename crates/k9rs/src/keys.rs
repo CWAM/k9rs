@@ -584,7 +584,24 @@ impl Keys {
             keys.entries[i].keys.clone_from(&before[i]);
             touched.retain(|t| *t != i);
         }
+        keys.give_way(&touched);
         (keys, problems)
+    }
+
+    /// Take the keys the user's entries `touched` claim off the tab and pane
+    /// actions that were left alone.
+    fn give_way(&mut self, touched: &[usize]) {
+        let claimed: Vec<Key> = touched
+            .iter()
+            .flat_map(|&i| &self.entries[i].keys)
+            .filter_map(|s| s.keys().first().copied())
+            .collect();
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if !touched.contains(&i) && yields(e) {
+                e.keys
+                    .retain(|s| !s.keys().iter().any(|k| claimed.contains(k)));
+            }
+        }
     }
 
     /// The first new key of entry `i` that another entry holds.
@@ -599,6 +616,7 @@ impl Keys {
                     .enumerate()
                     .find(|(j, o)| {
                         *j != i
+                            && !yields(o)
                             && self.overlap(e, o)
                             && o.keys.iter().any(|t| {
                                 let n = t.keys().len().min(spec.keys().len());
@@ -874,6 +892,12 @@ impl Keys {
     }
 }
 
+/// The tab and pane keys came after many a `keymap.yaml`: unless the user
+/// moved one, it gives way to whatever else they put on its key.
+fn yields(e: &Entry) -> bool {
+    (e.id.starts_with("tab.") || e.id.starts_with("pane.")) && !e.changed()
+}
+
 /// Keys that do nothing until there is something for them to do (tab `n`), so
 /// hot keys and plugins may still be put on them.
 fn soft(e: &Entry) -> bool {
@@ -1100,6 +1124,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn keymap_yaml_takes_a_tab_key_without_unbinding_it_first() {
+        let mut file = KeymapFile::default();
+        file.global
+            .insert("help".into(), Some(KeyList::One("f5".into())));
+        let (keys, problems) = Keys::load(Preset::K9s, &file);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(keys.first(Scope::Global, "help").as_deref(), Some("f5"));
+        assert_eq!(keys.first(Scope::Global, "tab.go_5"), None);
+        assert_eq!(keys.first(Scope::Global, "tab.go_4").as_deref(), Some("f4"));
     }
 
     #[test]

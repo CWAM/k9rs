@@ -81,8 +81,9 @@ fn helm_lists_releases_stored_in_configmaps() {
     // Both storage drivers in one table.
     s.term.expect("cm-chart-0.2.0");
     s.term.expect("shop-chart-1.2.0");
-    // Sorted by name: broken, cmrel, shop.
-    s.term.send("j");
+    // Where the cursor is depends on which driver answered first.
+    s.term.send("/cmrel\r");
+    s.term.expect_gone("shop-chart");
     s.term.send("v");
     s.term.expect("replicaCount: 2");
     // All values: chart defaults (subchart and global tables) under the user's.
@@ -99,7 +100,9 @@ fn helm_diff_follows_upgrades_while_open() {
     };
     command(&mut s, "helm");
     s.term.expect("cm-chart-0.2.0");
-    s.term.send("j");
+    // Where the cursor is depends on which driver answered first.
+    s.term.send("/cmrel\r");
+    s.term.expect_gone("shop-chart");
     s.term.send("D");
     s.term.expect("replicas: 2");
     // `helm upgrade` elsewhere.

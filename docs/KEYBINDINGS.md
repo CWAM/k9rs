@@ -44,7 +44,9 @@ bar appears with the second tab; `ui.crumbsless` hides it like the breadcrumbs.
 | `alt-q` | `:close` | close the pane (and its tab, if it was the only one) | `pane.close` |
 
 `q` at the bottom of a pane's views closes the pane (or tab) while there is more
-than one, and otherwise quits; `:q` always quits. `f1`…`f9` do nothing until
+than one, and otherwise quits; `:q` always quits. A `keymap.yaml` entry that
+takes one of these keys for another action wins, with no need to unbind it
+first. `f1`…`f9` do nothing until
 there is a second tab, so hot keys and plugins may use them without
 `override: true` (with the tab present, a plugin without it does not get the
 key). On macOS the `alt` keys need the terminal to send Option as Meta.
