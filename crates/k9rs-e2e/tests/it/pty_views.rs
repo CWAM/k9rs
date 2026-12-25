@@ -2,18 +2,12 @@
 //! plugins, the terminal title and per-context skins.
 #![cfg(unix)]
 
+use crate::util::write_config;
 use std::path::Path;
 use std::time::Duration;
 
 use k9rs_e2e::pty::Session;
 use k9rs_fakeapi::Options;
-
-/// Write `text` to `<config dir>/<path>`.
-fn config(home: &Path, path: &str, text: &str) {
-    let p = home.join("config/k9rs").join(path);
-    std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
-    std::fs::write(p, text).expect("write config");
-}
 
 fn start_with(setup: impl FnOnce(&Path) -> Vec<(String, String)>) -> Option<Session> {
     let s = Session::start_with(Options::default(), &[], setup)?;
@@ -72,7 +66,7 @@ fn number_keys_switch_between_all_and_favourite_namespaces() {
 #[test]
 fn favourites_come_from_the_context_config() {
     let Some(mut s) = start_with(|home| {
-        config(
+        write_config(
             home,
             "clusters/k9rs-fake/k9rs-fake/config.yaml",
             "k9s:\n  namespace:\n    lockFavorites: true\n    favorites: [demo, kube-system]\n",
@@ -153,7 +147,7 @@ fn d_on_a_custom_resource_uses_the_generic_describer() {
 #[test]
 fn override_plugins_take_built_in_keys_and_others_are_reported() {
     let Some(mut s) = start_with(|home| {
-        config(
+        write_config(
             home,
             "plugins.yaml",
             "plugins:\n  mine:\n    shortCut: y\n    override: true\n    scopes: [pods]\n    background: true\n    command: echo\n    args: [override-ran, $NAME]\n  shy:\n    shortCut: d\n    scopes: [pods]\n    command: echo\n",
@@ -177,7 +171,7 @@ fn override_plugins_take_built_in_keys_and_others_are_reported() {
 #[test]
 fn container_views_offer_their_plugins() {
     let Some(mut s) = start_with(|home| {
-        config(
+        write_config(
             home,
             "plugins.yaml",
             "plugins:\n  peek:\n    shortCut: Ctrl-T\n    description: peek-inside\n    scopes: [containers]\n    background: true\n    command: echo\n    args: [ran-for, $NAMESPACE, $POD, $NAME]\n",
@@ -219,12 +213,12 @@ fn the_terminal_title_is_set_again_after_the_editor() {
 #[test]
 fn switching_context_applies_that_contexts_skin() {
     let Some(mut s) = start_with(|home| {
-        config(
+        write_config(
             home,
             "skins/blue.yaml",
             "k9s:\n  body:\n    bgColor: '#0000ff'\n  views:\n    table:\n      bgColor: '#0000ff'\n",
         );
-        config(
+        write_config(
             home,
             "clusters/k9rs-fake/k9rs-fake-system/config.yaml",
             "k9s:\n  skin: blue\n",
@@ -266,7 +260,7 @@ fn shift_w_marks_the_rows_with_recent_warnings() {
 #[test]
 fn event_markers_can_be_on_from_the_start() {
     let Some(s) = start_with(|home| {
-        config(home, "config.yaml", "k9s:\n  ui:\n    eventMarkers: true\n");
+        write_config(home, "config.yaml", "k9s:\n  ui:\n    eventMarkers: true\n");
         Vec::new()
     }) else {
         return;

@@ -1,21 +1,13 @@
 //! Debug containers, file copy and create/apply through the real binary.
 #![cfg(unix)]
 
-use std::time::{Duration, Instant};
+use crate::util::wait_until;
 
 use k9rs_e2e::pty::{Session, WAIT};
 use k9rs_fakeapi::{Options, SHELL_PROMPT};
 
 const POD: &str = "web-7d9f8b6c5-abcde";
 const FS: &str = "default/web-7d9f8b6c5-abcde/nginx";
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !done() {
-        assert!(Instant::now() < end, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 fn only_web(s: &mut Session) {
     s.term.send("/abcde\r");

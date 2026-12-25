@@ -1,19 +1,12 @@
 //! PTY tests of the k9s settings read from the config files.
 #![cfg(unix)]
 
+use crate::util::write_config;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
 
 use k9rs_e2e::pty::{Session, Term, k9rs_binary};
 use k9rs_fakeapi::{FakeApi, Options, kubeconfig_for};
-
-/// Write `text` to `rel` under the k9rs config dir of the temporary home.
-fn write_config(home: &Path, rel: &str, text: &str) {
-    let path = home.join("config/k9rs").join(rel);
-    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
-    std::fs::write(path, text).expect("write config");
-}
 
 /// An HTTP `CONNECT` proxy that sends every tunnel to `target`.
 fn connect_proxy(target: SocketAddr) -> SocketAddr {

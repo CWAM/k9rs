@@ -1,7 +1,7 @@
 //! `cargo xtask bench`: scale benchmark against a KWOK cluster (fake nodes and pods).
 //!
 //! Creates `kwokctl` cluster `k9rs-bench` (kubeconfig in `target/bench/kubeconfig`), applies
-//! N nodes and M pods in batches, runs `crates/k9rs-e2e/tests/bench.rs` in release mode and
+//! N nodes and M pods in batches, runs `crates/k9rs-e2e/tests/it/bench.rs` in release mode and
 //! appends one JSON line to `target/bench/results.jsonl`.
 //!
 //! Less polished than `e2e`: `kwokctl delete cluster` is invoked without `--kubeconfig`, so it
@@ -263,9 +263,9 @@ fn execute(o: &Opts, t: &mut Timings) -> Result<(), String> {
             run_step(
                 Command::new(cargo)
                     .current_dir(&root)
-                    .args(["test", "--release", "-p", "k9rs-e2e", "--test", "bench"])
+                    .args(["test", "--release", "-p", "k9rs-e2e", "--test", "it"])
                     .args(&o.extra)
-                    .args(["--", "--nocapture"])
+                    .args(["--", "--nocapture", "bench::"])
                     .env("K9RS_BENCH_KUBECONFIG", &kc)
                     .env("K9RS_BENCH_OUT", dir.join("results.jsonl"))
                     .env("K9RS_BENCH_PODS", o.pods.to_string())
@@ -332,8 +332,9 @@ fn execute_fake(test: &str, pods: &str) -> Result<(), String> {
     run_step(
         Command::new(cargo)
             .current_dir(&root)
-            .args(["test", "--release", "-p", "k9rs-e2e", "--test", "scale"])
-            .args(["--", "--ignored", "--nocapture", test])
+            .args(["test", "--release", "-p", "k9rs-e2e", "--test", "it"])
+            .args(["--", "--ignored", "--nocapture"])
+            .arg(format!("scale::{test}"))
             .env("K9RS_SCALE_PODS", pods)
             .env("K9RS_BENCH_OUT", root.join("target").join("bench")),
         "scale benchmark",

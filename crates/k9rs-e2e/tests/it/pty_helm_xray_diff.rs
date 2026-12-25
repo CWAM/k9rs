@@ -64,7 +64,7 @@ fn create(s: &Session, plural: &str, json: &str) {
 /// Fixtures plus a release stored in config maps.
 fn configmap_release() -> Option<Session> {
     let opts = Options {
-        extra_fixtures: vec![include_str!("fixtures/helm-configmap.yaml").to_owned()],
+        extra_fixtures: vec![include_str!("../fixtures/helm-configmap.yaml").to_owned()],
         ..Options::default()
     };
     let s = Session::start(opts, &[])?;
@@ -109,7 +109,7 @@ fn helm_diff_follows_upgrades_while_open() {
     create(
         &s,
         "configmaps",
-        include_str!("fixtures/helm-configmap-v3.json"),
+        include_str!("../fixtures/helm-configmap-v3.json"),
     );
     s.term.expect("default/cmrel:3 vs :2");
     s.term.expect("replicas: 7");

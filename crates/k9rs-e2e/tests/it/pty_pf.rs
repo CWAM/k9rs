@@ -1,6 +1,7 @@
 //! Port-forward flows through the real binary against the fake API.
 #![cfg(unix)]
 
+use crate::util::local_port;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
@@ -52,13 +53,6 @@ fn pods_and_containers_with_a_forward_are_marked_until_it_stops() {
     s.term.expect("stopped 1 port-forward(s)");
     s.term.send(":pods\r");
     expect_marked(&s, "web-7d9f8b6c", false);
-}
-
-/// The local port on the `:pf` row of the forward to port 80.
-fn local_port(screen: &str) -> Option<u16> {
-    screen
-        .split_whitespace()
-        .find_map(|w| w.strip_suffix(":80")?.parse().ok())
 }
 
 fn echo(screen: &str) {

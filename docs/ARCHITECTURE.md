@@ -217,7 +217,7 @@ conversion is written in both `bin::live` and `k9rs-mcp`.
 * Kube without a cluster: `k9rs_testkit::fake_api::mock_client()` for scripted
   request/response pairs; `k9rs-fakeapi` for a stateful server with watch, logs,
   exec, attach and port-forward.
-* The real binary: PTY tests in `crates/k9rs-e2e/tests/pty_*.rs`.
+* The real binary: PTY tests in `crates/k9rs-e2e/tests/it/pty_*.rs`.
 * Real clusters: `cargo xtask e2e` (kind) and `cargo xtask bench` (KWOK).
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md#testing-locally).

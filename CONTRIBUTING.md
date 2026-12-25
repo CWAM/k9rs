@@ -45,6 +45,10 @@ exactly `cargo xtask e2e --with-metrics`, and the `scale` job runs
 leaves the guard out because it needs a release build; run it yourself after changing
 watches, tables, filtering or sorting.
 
+Each crate links its integration tests into one binary, `tests/it/main.rs` (a crate with a
+single test file keeps it directly in `tests/`). Add a new file as a module there, not as a
+new file in `tests/`; select tests by path, e.g. `cargo test -p k9rs-kube --test it ops::`.
+
 ### Tier 1: `cargo xtask ci`
 
 `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --workspace`. Fully offline: the
@@ -54,14 +58,15 @@ e2e tests in `crates/k9rs-e2e` print `SKIP` and return unless `K9RS_E2E_KUBECONF
 
 `crates/k9rs-fakeapi` is an in-memory Kubernetes API server (discovery, list/watch, create,
 patch, delete, scale, logs, metrics, access reviews, exec, attach and port-forward) seeded from
-`crates/k9rs-fakeapi/fixtures/*.yaml`. The `crates/k9rs-e2e/tests/pty_*.rs` tests run the
+`crates/k9rs-fakeapi/fixtures/*.yaml`. The `crates/k9rs-e2e/tests/it/pty_*.rs` tests run the
 real `k9rs` binary against it in a pseudo-terminal, send keys and check the screen text.
 They are part of `cargo test --workspace` (and so of tier 1), run on Unix only, and dump the
 screen on failure.
 
 ```sh
 cargo test -p k9rs-fakeapi                                   # the server itself
-cargo test -p k9rs-e2e --test pty_basic --test pty_live      # the UI
+cargo test -p k9rs-e2e pty_                                 # the UI
+cargo test -p k9rs-e2e pty_basic::                           # one module of it
 ```
 
 The tests run `cargo build -p k9rs` themselves. Set `K9RS_BIN=/path/to/k9rs` to test a

@@ -2,6 +2,7 @@
 //! pseudo-terminal against the fake API's WebSocket endpoints.
 #![cfg(unix)]
 
+use crate::util::{local_port, wait_until};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -76,13 +77,6 @@ fn a_attaches_from_the_container_view_and_the_chord_detaches() {
     s.term.expect("detached");
     assert!(s.term.in_alt_screen());
     assert!(last_stream(&s).contains("/attach?"), "{}", last_stream(&s));
-}
-
-/// The local port on the `:pf` row of the forward to port 80.
-fn local_port(screen: &str) -> Option<u16> {
-    screen
-        .split_whitespace()
-        .find_map(|w| w.strip_suffix(":80")?.parse().ok())
 }
 
 fn echo(port: u16, what: &[u8]) -> std::io::Result<Vec<u8>> {
@@ -247,14 +241,6 @@ fn node_pods(s: &Session, prefix: &str) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !done() {
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 #[test]
 fn shift_d_on_a_node_debugs_it_and_removes_the_pod() {
     let Some(mut s) = on_worker() else {
@@ -276,7 +262,7 @@ fn shift_d_on_a_node_debugs_it_and_removes_the_pod() {
     assert_eq!(pods[0]["spec"]["nodeName"], "k9rs-worker");
     assert!(pods[0]["spec"]["activeDeadlineSeconds"].is_u64());
     s.term.send("exit\r");
-    until("the debug pod to go", || {
+    wait_until("the debug pod to go", || {
         node_pods(&s, "k9rs-debug-").is_empty()
     });
 }
@@ -298,7 +284,7 @@ fn sigterm_during_a_node_shell_deletes_its_pod() {
         .expect("kill");
     assert!(killed.success());
     assert_eq!(s.term.wait_exit(WAIT), Some(128 + 15));
-    until("the shell pod to go", || {
+    wait_until("the shell pod to go", || {
         node_pods(&s, "k9rs-shell-").is_empty()
     });
 }

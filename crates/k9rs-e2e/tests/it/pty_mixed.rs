@@ -2,18 +2,10 @@
 //! metrics and live updates.
 #![cfg(unix)]
 
-use std::time::{Duration, Instant};
+use crate::util::wait_until;
 
 use k9rs_e2e::pty::{Session, WAIT};
 use k9rs_fakeapi::{Options, SHELL_PROMPT};
-
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !done() {
-        assert!(Instant::now() < end, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 /// Whether `resource` in `default` still holds an object called `name`.
 fn holds(s: &Session, group: &str, resource: &str, name: &str) -> bool {
