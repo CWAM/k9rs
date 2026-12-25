@@ -139,7 +139,7 @@ impl Shell {
         self.panes.get_mut(&self.layout.focused())
     }
 
-    fn to_focused(&mut self, action: &Action) -> Vec<Action> {
+    fn send_focused(&mut self, action: &Action) -> Vec<Action> {
         self.pane_mut()
             .map_or_else(Vec::new, |p| p.stack.handle_action(action))
     }
@@ -316,7 +316,7 @@ impl Shell {
                 _ => {}
             }
         }
-        self.to_focused(&Action::Key(key))
+        self.send_focused(&Action::Key(key))
     }
 
     /// Prompt output: `SetFilter` goes to the top view; the rest bubbles up.
@@ -368,7 +368,7 @@ impl Component for Shell {
             }
             a if ViewStack::is_broadcast(a) => self.broadcast(action),
             // Prompt output is routed already; a stray one from elsewhere goes to the top view.
-            _ => self.to_focused(action),
+            _ => self.send_focused(action),
         }
     }
 
@@ -594,6 +594,7 @@ fn first_key(map: &Keymap, id: &str) -> String {
 mod tests {
     use super::*;
     use crate::detail::DetailView;
+    use crate::layout::{LayoutOp, Split};
     use crate::table_view::TableView;
     use k9rs_core::{CellValue, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row};
     use k9rs_testkit::render_to_string;
@@ -789,5 +790,63 @@ mod tests {
         // Frame starts below the header (2) and crumbs (1): row 3.
         assert_eq!(buf[(0, 3)].fg, ratatui::style::Color::Red);
         assert_eq!(buf[(3, 3)].fg, ratatui::style::Color::Green);
+    }
+
+    fn screen(s: &mut Shell) -> String {
+        render_to_string(100, 12, |f| s.draw(f, f.area()))
+    }
+
+    /// Apply `op` and give new panes a text view called `title`.
+    fn layout(s: &mut Shell, op: LayoutOp, title: &str) {
+        let mut l = s.layout().clone();
+        assert!(l.apply(op), "{op:?}");
+        for id in s.set_layout(l) {
+            let view = DetailView::new(title, "text", Arc::new(Keymap::detail()));
+            s.push_in(id, Box::new(view));
+        }
+    }
+
+    #[test]
+    fn the_tab_bar_appears_with_a_second_tab_and_goes_with_crumbsless() {
+        let mut s = shell();
+        assert!(!screen(&mut s).contains(" 1 pods"));
+        layout(&mut s, LayoutOp::NewTab, "second");
+        let out = screen(&mut s);
+        assert!(
+            out.contains(" 1 pods  ") && out.contains(" 2 second "),
+            "{out}"
+        );
+        assert!(!out.contains("web"), "the other tab is not drawn: {out}");
+        s.toggle_crumbs();
+        assert!(!screen(&mut s).contains(" 2 second "));
+    }
+
+    #[test]
+    fn split_panes_are_both_drawn_and_keys_follow_the_focus() {
+        let mut s = shell();
+        layout(&mut s, LayoutOp::Split(Split::SideBySide), "second");
+        let out = screen(&mut s);
+        assert!(out.contains("web") && out.contains("second"), "{out}");
+        assert_eq!(s.title(), "second");
+        // The filter goes to the focused pane only.
+        s.handle_action(&key('/'));
+        s.handle_action(&key('x'));
+        s.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        assert!(screen(&mut s).contains("web"));
+        // A click in the left pane focuses it.
+        s.handle_mouse(&MouseInput::Click { col: 5, row: 6 });
+        assert_eq!(s.title(), "pods");
+        s.handle_mouse(&MouseInput::Click { col: 80, row: 6 });
+        assert_eq!(s.title(), "second");
+    }
+
+    #[test]
+    fn data_reaches_background_tabs_without_asking_for_a_redraw() {
+        let mut s = shell();
+        layout(&mut s, LayoutOp::NewTab, "second");
+        let delta = Action::TableDelta(gvr(), Delta::reset(Vec::new()));
+        assert!(s.handle_action(&delta).is_empty());
+        layout(&mut s, LayoutOp::PrevTab, "");
+        assert!(!screen(&mut s).contains("web"), "the delta was applied");
     }
 }

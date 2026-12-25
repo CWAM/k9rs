@@ -137,6 +137,26 @@ struct Prepared {
     saved: Vec<String>,
 }
 
+/// Default key, action id and effect of the tab and pane keys.
+const LAYOUT_KEYS: [(&str, &str, LayoutOp); 8] = [
+    ("alt-t", "tab.new", LayoutOp::NewTab),
+    ("alt-w", "tab.close", LayoutOp::CloseTab),
+    ("}", "tab.next", LayoutOp::NextTab),
+    ("{", "tab.prev", LayoutOp::PrevTab),
+    (
+        "alt-v",
+        "pane.split_vertical",
+        LayoutOp::Split(Split::SideBySide),
+    ),
+    (
+        "alt-h",
+        "pane.split_horizontal",
+        LayoutOp::Split(Split::Stacked),
+    ),
+    ("alt-o", "pane.focus_next", LayoutOp::FocusNext),
+    ("alt-q", "pane.close", LayoutOp::ClosePane),
+];
+
 /// See the module docs.
 pub struct Root {
     shell: Shell,
@@ -441,25 +461,7 @@ impl Root {
     fn layout_key(&mut self, press: &Press) -> Option<Vec<Action>> {
         let k = normalize(press.key);
         let is = |spec: &str, id: &str| press.allows(id) && actions::single_key(spec) == Some(k);
-        const OPS: [(&str, &str, LayoutOp); 8] = [
-            ("ctrl-t", "tab.new", LayoutOp::NewTab),
-            ("ctrl-q", "tab.close", LayoutOp::CloseTab),
-            ("}", "tab.next", LayoutOp::NextTab),
-            ("{", "tab.prev", LayoutOp::PrevTab),
-            (
-                "alt-v",
-                "pane.split_vertical",
-                LayoutOp::Split(Split::SideBySide),
-            ),
-            (
-                "alt-h",
-                "pane.split_horizontal",
-                LayoutOp::Split(Split::Stacked),
-            ),
-            ("alt-o", "pane.focus_next", LayoutOp::FocusNext),
-            ("alt-q", "pane.close", LayoutOp::ClosePane),
-        ];
-        if let Some((_, _, op)) = OPS.iter().find(|(spec, id, _)| is(spec, id)) {
+        if let Some((_, _, op)) = LAYOUT_KEYS.iter().find(|(spec, id, _)| is(spec, id)) {
             return Some(self.layout_op(*op, None));
         }
         // With no tab `n` the key is left to the view (and to plugins).
@@ -1288,15 +1290,7 @@ impl Component for Root {
                     MouseAction::ScrollUp => MouseInput::ScrollUp,
                     MouseAction::ScrollDown => MouseInput::ScrollDown,
                 };
-                // A double click selects, like Enter.
-                let focused = self.focused();
-                self.snapshot();
-                let out = self.handle_mouse(&ev);
-                if focused != self.focused() {
-                    // Before anything the click selected.
-                    self.layout_changed(None);
-                }
-                self.process(out)
+                self.handle_mouse(&ev)
             }
             other => {
                 let out = self.shell.handle_action(other);
@@ -1337,7 +1331,18 @@ impl Component for Root {
         if self.has_dialog() || self.busy {
             return Vec::new();
         }
-        self.shell.handle_mouse(event)
+        let (focused, tab) = (self.focused(), self.shell.layout().active());
+        // Before the click can move the focus away from the view.
+        if matches!(event, MouseInput::Click { .. }) {
+            self.snapshot();
+        }
+        let out = self.shell.handle_mouse(event);
+        if (focused, tab) != (self.focused(), self.shell.layout().active()) {
+            // Before anything the click selected.
+            self.layout_changed(None);
+        }
+        // A double click selects, like Enter.
+        self.process(out)
     }
 
     fn title(&self) -> String {
@@ -1699,5 +1704,43 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn tab_keys_change_the_layout_and_tell_the_controller() {
+        let (mut root, mut rx) = root_with_table();
+        let alt = |c| {
+            Action::Key(Key {
+                alt: true,
+                ..Key::new(KeyCode::Char(c))
+            })
+        };
+        // One tab: `f1` is left to the view.
+        root.handle_action(&Action::Key(Key::new(KeyCode::F(1))));
+        assert!(matches!(ctl_msgs(&mut rx).as_slice(), [CtlMsg::Key { .. }]));
+        root.handle_action(&alt('t'));
+        let got = ctl_msgs(&mut rx);
+        let [CtlMsg::Layout { layout, open }] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(open, &Some((layout.focused(), None)));
+        let old_table =
+            Action::TableDelta(Gvr::new("k9rs.view", "1", "pods"), Delta::reset(Vec::new()));
+        assert!(!root.redraws(&old_table), "in the background");
+        assert!(root.redraws(&Action::Render));
+        // `q` at the bottom of a pane closes it, and only then quits.
+        assert_ne!(root.handle_action(&key('q')), vec![Action::Quit]);
+        assert!(root.redraws(&old_table));
+        assert_eq!(root.handle_action(&key('q')), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn closing_the_last_tab_quits() {
+        let (mut root, _rx) = root_with_table();
+        let close = Action::Key(Key {
+            alt: true,
+            ..Key::new(KeyCode::Char('w'))
+        });
+        assert_eq!(root.handle_action(&close), vec![Action::Quit]);
     }
 }

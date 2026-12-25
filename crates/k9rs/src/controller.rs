@@ -1447,6 +1447,22 @@ impl AppController {
                 "back / forward / visited views",
             ),
             ("{history.last}", "the previous view (again to come back)"),
+            (
+                "{tab.new} / {tab.close} (:tab, :tabclose)",
+                "new tab of this view / close the tab",
+            ),
+            (
+                "{tab.next} / {tab.prev}, {tab.go_1}-{tab.go_9}",
+                "next / previous tab, tab by number",
+            ),
+            (
+                "{pane.split_vertical} / {pane.split_horizontal} (:vsplit, :split)",
+                "split side by side / one above the other",
+            ),
+            (
+                "{pane.focus_next} / {pane.close} (:focus, :close)",
+                "focus the next pane / close the pane",
+            ),
             ("{palette}", "command palette"),
             ("{help} / {aliases}", "this help / aliases (again to close)"),
             (
@@ -1507,7 +1523,10 @@ impl AppController {
             ),
             ("{delete} / {edit} / …", "actions: see the footer"),
             ("{prompt.filter}", "filter (regex, !inverse, -l selector)"),
-            ("{view.back} / {view.quit}", "back / quit at the top"),
+            (
+                "{view.back} / {view.quit}",
+                "back / at the bottom: close the pane or tab, else quit",
+            ),
         ]
         .into_iter()
         .map(|(k, v)| {

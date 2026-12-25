@@ -79,8 +79,8 @@ const GLOBAL: Fixed = &[
     ("context.pinned_7", &["alt-7"]),
     ("context.pinned_8", &["alt-8"]),
     ("context.pinned_9", &["alt-9"]),
-    ("tab.new", &["ctrl-t"]),
-    ("tab.close", &["ctrl-q"]),
+    ("tab.new", &["alt-t"]),
+    ("tab.close", &["alt-w"]),
     ("tab.next", &["}"]),
     ("tab.prev", &["{"]),
     ("tab.go_1", &["f1"]),
@@ -1090,7 +1090,13 @@ mod tests {
                         .keys
                         .iter()
                         .any(|s| b.keys.iter().any(|t| t.keys().first() == s.keys().first()));
-                    assert!(!clash, "{preset:?}: {} and {} ({})", a.id, b.id, b.scope.name());
+                    assert!(
+                        !clash,
+                        "{preset:?}: {} and {} ({})",
+                        a.id,
+                        b.id,
+                        b.scope.name()
+                    );
                 }
             }
         }
@@ -1100,8 +1106,14 @@ mod tests {
     fn unused_tab_numbers_stay_free_for_hot_keys() {
         let keys = Keys::default();
         for list in [keys.all_view_keys(), keys.builtin_keys()] {
-            assert!(!list.iter().any(|k| k.eq_ignore_ascii_case("f1")), "{list:?}");
-            assert!(list.iter().any(|k| k.eq_ignore_ascii_case("ctrl-t")), "{list:?}");
+            assert!(
+                !list.iter().any(|k| k.eq_ignore_ascii_case("f1")),
+                "{list:?}"
+            );
+            assert!(
+                list.iter().any(|k| k.eq_ignore_ascii_case("alt-t")),
+                "{list:?}"
+            );
         }
     }
 

@@ -401,6 +401,10 @@ impl AppController {
         }
         self.switch_pane(home);
         self.refresh_permissions().await;
+        // The others may have set the header's badge.
+        if !self.other_panes().is_empty() {
+            self.focus_header();
+        }
     }
 
     async fn refresh_permissions(&mut self) {

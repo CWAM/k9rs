@@ -261,8 +261,8 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
   - `|` / `:pipe` runs a command on the visible buffer (no shell unless chosen), captured or interactive, with saved history; search works.
 
 **Navigation and workspace**
-- [ ] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
-  - *Partial:* `[`/`]` history and `:history` cover tables, YAML, describe, logs, Helm pages, `:diff` and `:logs`; no tabs or split panes.
+- [x] Back/forward history (#1786, #869), tabs and split panes (#351, #1430).
+  - *Note:* `[`/`]` history and `:history` cover tables, YAML, describe, logs, Helm pages, `:diff` and `:logs`. Each tab and pane (at most four panes a tab, all in one direction) has its own views, history, namespace and filter; all share one cluster session.
 - [x] Command palette (⌘K-style) over kinds, contexts, actions and recent resources, using nucleo (Aptakube, Lens). On `ctrl-p` (`ctrl-k` is kill).
 - [x] Pinned contexts on number keys (Lens Hotbar); saved and default filters (#789); a hide-completed toggle (#678).
   - *Status:* done, on `alt-1`…`alt-9` (`:pin`, `:unpin`), since number keys switch favourite namespaces (k9s).
