@@ -104,7 +104,7 @@ fn shift_f_forwards_pf_lists_it_and_ctrl_d_stops_it() {
     s.term.send("F");
     s.term.expect("Local port");
     // Port, address, then the local port: replace "80" by 0 (pick a free one).
-    s.term.send("\r\r\x7f\x7f0\r");
+    s.term.send("\r\r\x7f\x7f0\r\r");
     s.term.expect("forwarding localhost:");
     s.term.expect("●");
 

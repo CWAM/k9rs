@@ -16,7 +16,6 @@ may have been fixed in passing; check before working on it.
 
 ## Not yet built
 
-- **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** jaq cannot be interrupted inside one evaluation: the thread of a switched-off expression runs on until that line is done, holding a core and its memory.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.

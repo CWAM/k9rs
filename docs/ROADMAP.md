@@ -226,7 +226,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - native kube-rs `Portforwarder` with IPv6 (#4398)
   - forward from a Service to its pods (#4299)
   - a list of active forwards with auto-reconnect
-  - Pods, containers, services and workloads, the `PF` marker, k9s's port annotations, `:pf`, auto-reconnect and opt-in restore. Tested against the fake API, not a real cluster.
+  - Pods, containers, services and workloads, the `PF` marker, k9s's port annotations (a service takes those of the pod behind it), several ports from one dialog, `:pf`, auto-reconnect and opt-in restore. Tested against the fake API, not a real cluster.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
   - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are greyed out in the footer and command palette and refused with a reason when pressed. Not run against a real cluster.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
@@ -275,7 +275,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] Sparklines and braille charts for pods, containers and nodes (#624). A capacity view of requests and limits vs usage (kube-capacity). Ephemeral-storage and GPU columns (#2095).
   - *Partial:* `:pulses`, `:capacity`, CPU sparklines in pod tables (`k9rs.sparklines`), and ephemeral-storage and GPU columns (wide mode) work. No sparklines for containers or nodes, and no memory sparkline.
 - [ ] An owner-reference tree (XRay v2, kubectl-tree) that works for **any** kind, not just six.
-  - *Partial:* `:xray` and `X` show a tree whose nodes take the table actions; custom resources are found in the root's API group and through `ownerReferences` (at most 12 kinds). A custom resource that owns nothing and hangs under a built-in root is not found, and it is not proven for arbitrary kinds.
+  - *Partial:* `:xray` and `X` show a tree whose nodes take the table actions and can be marked; custom resources are found in the root's API group, through `ownerReferences`, and (for ones that own nothing) among the preferred custom kinds, at most 12 kinds in all. It is not proven for arbitrary kinds.
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
   - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as do `:diff` (both objects) and the Helm revision diff.
 - [x] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512): `:explain` or `ctrl-o`.

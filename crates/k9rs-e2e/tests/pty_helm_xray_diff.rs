@@ -503,7 +503,7 @@ fn xray_forwards_a_port_of_a_node_and_debugs_it() {
     s.term.send("F"); // shift-f
     s.term.expect("Local port");
     // Port, address, then the local port: replace "80" by 0 (pick a free one).
-    s.term.send("\r\r\x7f\x7f0\r");
+    s.term.send("\r\r\x7f\x7f0\r\r");
     s.term.expect("forwarding localhost:");
     command(&mut s, "pf");
     s.term.expect("pod/web-7d9f8b6c5-abcde");

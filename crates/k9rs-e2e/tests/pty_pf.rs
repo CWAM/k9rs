@@ -27,7 +27,7 @@ fn expect_marked(s: &Session, what: &str, want: bool) {
 fn forward(s: &mut Session) {
     s.term.send("F");
     s.term.expect("Local port");
-    s.term.send("\r\r\x7f\x7f0\r");
+    s.term.send("\r\r\x7f\x7f0\r\r");
     s.term.expect("forwarding localhost:");
 }
 
@@ -137,7 +137,8 @@ fn annotated(s: &Session, name: &str, annotations: &serde_json::Value) {
         .seed(json!({
             "apiVersion": "v1",
             "kind": "Pod",
-            "metadata": {"name": name, "namespace": "default", "annotations": annotations},
+            "metadata": {"name": name, "namespace": "default", "annotations": annotations,
+                "labels": {"app": name}},
             "spec": {"containers": [{"name": "app", "image": "a", "ports": [
                 {"containerPort": 80, "name": "http"},
                 {"containerPort": 9090},
@@ -180,7 +181,7 @@ fn annotated_ports_are_preselected_in_the_dialog() {
     s.term.send("F");
     let screen = s.term.expect("Local port");
     assert!(screen.contains("app:9090"), "{screen}");
-    s.term.send("\r\r\r");
+    s.term.send("\r\r\r\r");
     s.term.expect("zz-annotated:9090");
 }
 
@@ -220,4 +221,88 @@ fn saved_forwards_are_restored_on_start_with_their_container() {
         "{screen}"
     );
     expect_row(&s, "svc/web");
+}
+
+#[test]
+fn a_service_takes_the_port_annotations_of_the_pod_behind_it() {
+    let Some(mut s) = Session::start(Options::default(), &[]) else {
+        return;
+    };
+    let store = s.api.store();
+    annotated(
+        &s,
+        "zz-behind",
+        &json!({"k9scli.io/auto-port-forwards": "app::0:http,app::0:9090"}),
+    );
+    // Only port 80 (named http) of the pod is a port of the second service.
+    for (name, ports) in [
+        (
+            "zz-all",
+            json!([{"port": 8000, "targetPort": "http"}, {"port": 9090}]),
+        ),
+        ("zz-some", json!([{"port": 8000, "targetPort": 80}])),
+    ] {
+        store
+            .seed(json!({
+                "apiVersion": "v1",
+                "kind": "Service",
+                "metadata": {"name": name, "namespace": "default"},
+                "spec": {"selector": {"app": "zz-behind"}, "ports": ports},
+            }))
+            .expect("service");
+    }
+    s.term.expect("crashloop");
+    s.term.send(":svc\r");
+    s.term.expect("10.96.12.34");
+    s.term.send("/zz-all\r");
+    s.term.expect_gone("10.96.12.34");
+    s.term.send("F");
+    s.term.expect("-> 8000, ");
+    s.term.send(":pf\r");
+    let screen = expect_row(&s, "svc/zz-all");
+    assert!(screen.contains(":9090"), "{screen}");
+    // A port the service does not serve sends both forwards to the pod.
+    s.term.send(":svc\r");
+    s.term.expect("zz-some");
+    s.term.send("/zz-some\r");
+    s.term.expect("services(default)[1] /zz-some");
+    s.term.send("F");
+    s.term.expect("to pod/default/zz-behind");
+}
+
+#[test]
+fn the_dialog_forwards_several_ports_at_once() {
+    let Some(mut s) = with_annotated_pod("note", "x") else {
+        return;
+    };
+    s.term.send("F");
+    s.term.expect("Also forward");
+    // Port "app/http:80" on a free port, and the other one too.
+    s.term.send("\t\t\x7f\x7f0\t0:9090\r");
+    s.term.expect("to pod/default/zz-annotated");
+    s.term.send(":pf\r");
+    let screen = expect_row(&s, "pod/zz-annotated");
+    assert!(
+        screen.contains(":80") && screen.contains(":9090"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn a_resize_keeps_an_active_forward_and_redraws() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send("/abcde\r");
+    s.term.expect_gone("crashloop");
+    forward(&mut s);
+    s.term.send(":pf\r");
+    expect_row(&s, "pod/web-7d9f8b6c5-abcde");
+    for (rows, cols) in [(15, 70), (50, 200)] {
+        s.term.resize(rows, cols);
+        // A narrow table shortens the name.
+        let screen = expect_row(&s, "pod/web-7d9");
+        assert!(screen.lines().count() <= usize::from(rows), "{screen}");
+        echo(&screen);
+    }
 }

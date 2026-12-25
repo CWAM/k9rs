@@ -6,16 +6,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use k8s_openapi::api::core::v1::{Pod, Service};
 use k9rs_config::state::{SavedForwardConfig, StateFile};
 use k9rs_core::{
     Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Key, ObjectKey, Row,
 };
+use k9rs_filter::equality_selector;
 use k9rs_kube::{
     ForwardEvent, ForwardId, ForwardInfo, ForwardState, ForwardTarget, PortAnnotation,
-    PortForwardManager, PortForwardSpec, PortRef, SavedForward, parse_port_annotation,
+    PortForwardManager, PortForwardSpec, PortRef, SavedForward, parse_port_annotation, pick_pod,
+    target_port,
 };
 use k9rs_tui::{ConfirmDialog, FieldKind, FieldSpec, InputDialog, Selection};
-use kube::api::{Api, DynamicObject};
+use kube::api::{Api, DynamicObject, ListParams};
 use kube::discovery::ApiResource;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
@@ -600,7 +603,8 @@ const AUTO_ANNOTATION: &str = "k9scli.io/auto-port-forwards";
 const PREFERRED_ANNOTATION: &str = "k9scli.io/port-forwards";
 
 /// An annotation of a pod, or of a workload's pod template (else of the
-/// workload itself). k9s does not read the annotations of services.
+/// workload itself). A service's own annotations are not read: as in k9s, those
+/// of the pod behind it count (see [`backing`]).
 fn annotation<'a>(resource: &str, obj: &'a Value, key: &str) -> Option<&'a str> {
     let at = |base: &str| {
         obj.pointer(base)
@@ -667,6 +671,47 @@ fn wanted(
         });
     }
     Ok(out)
+}
+
+/// The pod a forward of a service goes to.
+struct Backing {
+    service: Service,
+    pod: Pod,
+}
+
+/// The pod behind the service `obj`, if there is a ready one that can be read.
+async fn backing(client: &kube::Client, ns: &str, obj: &Value) -> Option<Backing> {
+    let service: Service = serde_json::from_value(obj.clone()).ok()?;
+    let selector = service.spec.as_ref()?.selector.as_ref()?;
+    let selector = equality_selector(selector.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if selector.is_empty() {
+        return None;
+    }
+    let pods: Api<Pod> = Api::namespaced(client.clone(), ns);
+    let list = pods
+        .list(&ListParams::default().labels(&selector))
+        .await
+        .map_err(|e| tracing::debug!(error = %e, "cannot read the pods behind a service"))
+        .ok()?;
+    let pod = pick_pod(list.items)?;
+    Some(Backing { service, pod })
+}
+
+impl Backing {
+    /// The pod port `w` as the service port that leads to it, if there is one.
+    fn service_port(&self, w: &Wanted) -> Option<Wanted> {
+        let ports = self.service.spec.as_ref()?.ports.as_ref()?;
+        let remote = ports
+            .iter()
+            .filter(|p| p.protocol.as_deref() != Some("UDP"))
+            .filter_map(|p| u16::try_from(p.port).ok())
+            .find(|p| target_port(&self.service, &self.pod, *p) == w.remote)?;
+        Some(Wanted {
+            container: String::new(),
+            remote,
+            local: w.local,
+        })
+    }
 }
 
 /// The dropdown entry that stands for all of several annotated ports.
@@ -781,19 +826,48 @@ pub async fn forward_object(
         .map(|c| c.port_forward_address)
         .filter(|a| !a.is_empty())
         .unwrap_or_else(|| settings.port_forward_address.clone());
-    if let Some(auto) = annotation(&gvr.resource, &obj, AUTO_ANNOTATION) {
-        match wanted(auto, &choices, container, true) {
+    // A service's annotations are those of the pod behind it (k9s).
+    let backing = match gvr.resource.as_str() {
+        "services" => backing(&ctx.client, &ns, &obj).await,
+        _ => None,
+    };
+    let pod = backing
+        .as_ref()
+        .and_then(|b| serde_json::to_value(&b.pod).ok());
+    let (kind, annotated) = match &pod {
+        Some(pod) => ("pods", pod),
+        None => (gvr.resource.as_str(), &obj),
+    };
+    let declared = port_choices(kind, annotated, container);
+    if let Some(auto) = annotation(kind, annotated, AUTO_ANNOTATION) {
+        match wanted(auto, &declared, container, true) {
             Ok(ports) if !ports.is_empty() => {
-                return start_all(&forwards, io, &target, &address, ports).await;
+                let Some(b) = &backing else {
+                    return start_all(&forwards, io, &target, &address, ports).await;
+                };
+                // Through the service when it serves them all, else (as k9s
+                // does) to the pod itself.
+                let served: Option<Vec<Wanted>> = ports.iter().map(|w| b.service_port(w)).collect();
+                if let Some(served) = served {
+                    return start_all(&forwards, io, &target, &address, served).await;
+                }
+                let pod = ForwardTarget::Pod {
+                    ns,
+                    name: b.pod.metadata.name.clone().unwrap_or_default(),
+                };
+                return start_all(&forwards, io, &pod, &address, ports).await;
             }
             // Nothing for this container: ask.
             Ok(_) => {}
             Err(e) => return io.error(format!("{AUTO_ANNOTATION}: {e}")),
         }
     }
-    let preferred = annotation(&gvr.resource, &obj, PREFERRED_ANNOTATION)
-        .and_then(|v| wanted(v, &choices, container, false).ok())
+    let mut preferred = annotation(kind, annotated, PREFERRED_ANNOTATION)
+        .and_then(|v| wanted(v, &declared, container, false).ok())
         .unwrap_or_default();
+    if let Some(b) = &backing {
+        preferred = preferred.iter().filter_map(|w| b.service_port(w)).collect();
+    }
     let mut labels: Vec<String> = choices.iter().map(PortChoice::label).collect();
     let mut preselected = None;
     match preferred.as_slice() {
@@ -838,43 +912,70 @@ pub async fn forward_object(
             port_field,
             FieldSpec::new("address", "Address", FieldKind::Text).default_value(address),
             local,
+            FieldSpec::new("more", "Also forward (e.g. 9090,8443:443)", FieldKind::Text),
         ],
     );
     let Some(v) = io.ask(form).await else { return };
     let picked = v.field("port");
-    if preferred.len() > 1 && picked == Some(all_label(&preferred).as_str()) {
-        let address = v.field("address").map(str::trim).filter(|a| !a.is_empty());
-        let address = address.unwrap_or("localhost").to_owned();
-        return start_all(&forwards, io, &target, &address, preferred).await;
-    }
-    let (remote, owner) = match choices.iter().find(|c| Some(c.label().as_str()) == picked) {
-        Some(c) => (c.port, c.container.clone()),
-        None => match port_number(picked).filter(|p| *p > 0) {
-            Some(p) => (p, container.unwrap_or_default().to_owned()),
-            None => return io.error("the container port must be 1-65535"),
-        },
+    let address = v.field("address").map(str::trim).filter(|a| !a.is_empty());
+    let address = address.unwrap_or("localhost").to_owned();
+    let mut ports = if preferred.len() > 1 && picked == Some(all_label(&preferred).as_str()) {
+        preferred
+    } else {
+        let (remote, owner) = match choices.iter().find(|c| Some(c.label().as_str()) == picked) {
+            Some(c) => (c.port, c.container.clone()),
+            None => match port_number(picked).filter(|p| *p > 0) {
+                Some(p) => (p, container.unwrap_or_default().to_owned()),
+                None => return io.error("the container port must be 1-65535"),
+            },
+        };
+        let local = match v.field("local").map(str::trim) {
+            None | Some("") => remote,
+            s => match port_number(s) {
+                Some(p) => p,
+                None => return io.error("the local port must be 0-65535"),
+            },
+        };
+        vec![Wanted {
+            container: owner,
+            remote,
+            local,
+        }]
     };
-    let local_port = match v.field("local").map(str::trim) {
-        None | Some("") => remote,
-        s => match port_number(s) {
-            Some(p) => p,
-            None => return io.error("the local port must be 0-65535"),
-        },
-    };
-    let mut spec = PortForwardSpec::new(target, remote);
-    spec.local_port = local_port;
-    if let Some(a) = v.field("address").map(str::trim).filter(|a| !a.is_empty()) {
-        spec.local_address = a.to_owned();
+    match wanted(
+        v.field("more").unwrap_or_default(),
+        &choices,
+        container,
+        true,
+    ) {
+        Ok(more) => {
+            for w in more {
+                if !ports
+                    .iter()
+                    .any(|p| (p.remote, p.local) == (w.remote, w.local))
+                {
+                    ports.push(w);
+                }
+            }
+        }
+        Err(e) => return io.error(format!("also forward: {e}")),
     }
+    if ports.len() > 1 {
+        return start_all(&forwards, io, &target, &address, ports).await;
+    }
+    let Some(one) = ports.pop() else { return };
+    let mut spec = PortForwardSpec::new(target, one.remote);
+    spec.local_port = one.local;
+    spec.local_address.clone_from(&address);
     let shown = spec.target.to_string();
-    let address = spec.local_address.clone();
-    match forwards.start(spec, owner).await {
+    match forwards.start(spec, one.container).await {
         Ok(info) if io.stale() => {
             forwards.stop(info.id);
         }
         Ok(info) => io.status(format!(
-            "forwarding {address}:{} -> {shown}:{remote}",
-            info.local_port()
+            "forwarding {address}:{} -> {shown}:{}",
+            info.local_port(),
+            one.remote
         )),
         Err(e) => io.error(format!("port-forward {shown}: {e}")),
     }

@@ -144,9 +144,14 @@ forward. A deployment, statefulset, daemonset or replicaset forwards to one of
 its ready pods and moves to another when that pod goes away. With
 `k9rs.restore_port_forwards: true`, saved forwards start again on connect.
 
-`shift-f` reads two k9s annotations from a pod or a workload's pod template
-(not from services). Their value is a comma-separated list of
-`[container::][local:]port`, where `port` is a number or a port name.
+The dialog's `Also forward` field takes more ports, comma-separated, to start
+several forwards at once.
+
+`shift-f` reads two k9s annotations from a pod or a workload's pod template;
+on a service it reads those of the ready pod behind it, as k9s does (ports the
+service does not serve are forwarded on that pod). Their value is a
+comma-separated list of `[container::][local:]port`, where `port` is a number
+or a port name.
 
 | Annotation | On `shift-f` |
 |---|---|
