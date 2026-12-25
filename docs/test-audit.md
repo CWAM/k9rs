@@ -20,17 +20,40 @@ K9RS_PTY_NO_BUILD=1 cargo test --workspace \
   -- -Z unstable-options --report-time
 ```
 
-Coverage (`cargo install cargo-tarpaulin --locked`, version 0.39.0, ptrace engine, its own
-target dir, debug info left on):
+Line coverage, including the PTY tests (`cargo install cargo-llvm-cov --locked`, 0.9.4).
+The `llvm-tools-preview` rustup component is not downloadable here, so this uses the
+distribution's LLVM 20 (`apt-get install llvm-20`), which reads rustc 1.97's profiles.
+Save as `cov.sh` and run `bash cov.sh <workspace> <private dir>/llcov <out.json>`:
+
+```sh
+set -euo pipefail
+cd "$1"
+export CARGO_TARGET_DIR="$2" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+export LLVM_COV=/usr/lib/llvm-20/bin/llvm-cov LLVM_PROFDATA=/usr/lib/llvm-20/bin/llvm-profdata
+rm -rf "$CARGO_TARGET_DIR"; mkdir -p "$CARGO_TARGET_DIR"
+source <(cargo llvm-cov show-env --sh --no-cfg-coverage)
+# Counters are memory-mapped (%c), so processes the tests kill still count.
+export RUSTFLAGS="-Cllvm-args=-runtime-counter-relocation"
+export LLVM_PROFILE_FILE="$CARGO_TARGET_DIR/cov-%p-%m%c.profraw"
+cargo build -p k9rs
+# The PTY harness clears the environment of k9rs; this restores the profile path.
+printf '#!/bin/sh\nLLVM_PROFILE_FILE="%s" exec "%s" "$@"\n' \
+  "$LLVM_PROFILE_FILE" "$CARGO_TARGET_DIR/debug/k9rs" >"$CARGO_TARGET_DIR/k9rs-cov"
+chmod +x "$CARGO_TARGET_DIR/k9rs-cov"
+K9RS_BIN="$CARGO_TARGET_DIR/k9rs-cov" cargo test --workspace
+cargo llvm-cov report --json --summary-only --output-path "$3"
+```
+
+Lines under `tests/` are not counted, so moving test files does not change the denominator.
+
+A second, independent figure without `k9rs-e2e` (cargo-tarpaulin 0.39.0, ptrace engine).
+Adding e2e with `--follow-exec` failed ("Attempting to handle tarpaulin being signaled").
 
 ```sh
 env -u CARGO_TARGET_DIR -u CARGO_PROFILE_DEV_DEBUG -u CARGO_PROFILE_TEST_DEBUG \
   cargo tarpaulin --workspace --exclude k9rs-e2e --skip-clean --engine ptrace --timeout 300 \
   --target-dir <private dir>/tarp --out Json --output-dir <dir>
 ```
-
-`cargo llvm-cov` could not be used: the `llvm-tools-preview` component is not downloadable
-here and the system LLVM (18) is older than rustc's (22).
 
 ## Baseline (62622f4)
 
@@ -44,6 +67,8 @@ here and the system LLVM (18) is older than rustc's (22).
 | `cargo xtask ci`, clean | 345 s |
 | `cargo test --workspace`, warm | 159 s / 163 s (test execution itself: 111 s) |
 | Target dir after CI | 4.1 GiB (4 343 417 353 bytes) |
+| Line coverage (llvm-cov, all tests) | 90.77 % |
+| Line coverage (tarpaulin, without e2e) | 76.47 % |
 
 The warm test step spends about 50 s compiling: the PTY harness runs `cargo build -p k9rs`,
 which resolves different features from `--workspace` and rebuilds `ring`, `rustls` and
@@ -68,6 +93,26 @@ The source has 1091 `#[test]`/`#[tokio::test]` attributes (including those insid
 | k9rs-testkit | 3 | 0 | 0 | 3 | 0 | 0 |
 | k9rs-tui | 210 | 0 | 1 | 211 | 0 | 30 |
 | xtask | 19 | 0 | 0 | 19 | 0 | 0 |
+
+### Line coverage by crate (%)
+
+| Crate | llvm-cov, all tests | tarpaulin, without e2e |
+|---|---:|---:|
+| k9rs | 90.88 | 54.32 |
+| k9rs-config | 89.60 | 90.21 |
+| k9rs-core | 98.05 | 96.55 |
+| k9rs-e2e | 36.75 | - |
+| k9rs-fakeapi | 84.71 | 79.43 |
+| k9rs-filter | 99.06 | 97.61 |
+| k9rs-helm | 95.53 | 95.28 |
+| k9rs-kube | 92.94 | 90.54 |
+| k9rs-mcp | 93.45 | 90.58 |
+| k9rs-plugin | 97.09 | 91.16 |
+| k9rs-resources | 95.11 | 93.20 |
+| k9rs-testkit | 94.47 | 92.38 |
+| k9rs-tui | 93.97 | 84.76 |
+| xtask | 47.39 | 36.67 |
+| TOTAL | 90.77 | 76.47 |
 
 ### Slowest test binaries (seconds)
 
