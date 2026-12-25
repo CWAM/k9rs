@@ -10,6 +10,7 @@ use kube::Client;
 use kube::config::{ExecInteractiveMode, KubeConfigOptions, Kubeconfig};
 use kube::runtime::{WatchStreamExt, watcher};
 use tokio::sync::mpsc;
+use tokio::sync::oneshot::error::TryRecvError;
 use tokio::task::JoinHandle;
 
 use crate::error::{Error, Result};
@@ -32,7 +33,8 @@ pub struct ServerVersion {
 }
 
 /// Runs a blocking job while the job owns the real terminal (the UI is
-/// suspended), and completes when it has run.
+/// suspended), and completes when it has run, or when the user has given up on
+/// it (the job may then still be running).
 pub type TerminalGate =
     Arc<dyn Fn(Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> + Send + Sync>;
 
@@ -312,9 +314,14 @@ async fn build_client(
         let _ = done.send(Client::try_from(config));
     }))
     .await;
+    // The gate is done: a job that has not answered by now is not waited for.
+    let mut wait = wait;
     let interactive = wait
-        .await
-        .map_err(|_| Error::Discovery("the credential plugin did not run".into()))?
+        .try_recv()
+        .map_err(|e| match e {
+            TryRecvError::Empty => Error::Discovery("the credential plugin was interrupted".into()),
+            TryRecvError::Closed => Error::Discovery("the credential plugin did not run".into()),
+        })?
         .map_err(Error::CredentialPlugin)?;
     match quiet_client(kubeconfigs.non_interactive(), context, opts).await {
         Ok(quiet) => Ok(quiet),

@@ -95,8 +95,11 @@ pub struct TuiSuspend(pub k9rs_tui::app::Suspender);
 impl Suspend for TuiSuspend {
     fn run(&self, job: Box<dyn FnOnce() + Send>) -> BoxFuture<'static, ()> {
         let s = self.0.clone();
+        // Ctrl-C now reaches k9rs as a signal too; it is meant for the child.
+        let guard = crate::signals::hold_interrupt();
         Box::pin(async move {
             let _ = s.run(job).await;
+            drop(guard);
         })
     }
 }

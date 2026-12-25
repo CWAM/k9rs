@@ -447,14 +447,9 @@ impl AppController {
     pub(super) fn connect_options(&self, context: Option<&str>) -> Result<ConnectOptions, String> {
         let suspend = self.svc.suspender();
         let gate: TerminalGate = Arc::new(move |job| {
-            // Ctrl-C at the prompt is for the plugin: its failure then comes
-            // back as the connection error.
-            let guard = signals::hold_interrupt();
-            let run = suspend.run(Box::new(job));
-            Box::pin(async move {
-                run.await;
-                drop(guard);
-            })
+            // Ctrl-C at the prompt must bring the user back, whatever the
+            // plugin makes of it.
+            suspend.run(Box::new(move || signals::run_interruptible(job)))
         });
         let kubeconfigs = &self.cfg.kubeconfigs;
         let name = context.or_else(|| kubeconfigs.current_context());
