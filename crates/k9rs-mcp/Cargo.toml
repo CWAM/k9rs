@@ -16,6 +16,7 @@ k9rs-core.workspace = true
 k9rs-kube.workspace = true
 k9rs-resources.workspace = true
 kube.workspace = true
+percent-encoding.workspace = true
 rmcp.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util"] }
 serde.workspace = true

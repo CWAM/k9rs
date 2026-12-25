@@ -54,6 +54,7 @@ flate2 = "1"
 globset = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
+percent-encoding = "2"
 serde_json = "1"
 glob = "0.3"
 serde-saphyr = "3.1"

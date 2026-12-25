@@ -1985,6 +1985,7 @@ dependencies = [
  "k9rs-kube",
  "k9rs-resources",
  "kube",
+ "percent-encoding",
  "rmcp",
  "serde",
  "serde-saphyr 3.1.0",

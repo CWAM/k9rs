@@ -22,6 +22,7 @@
 mod cluster;
 mod error;
 mod read;
+mod resources;
 mod sanitize;
 mod server;
 mod tools;

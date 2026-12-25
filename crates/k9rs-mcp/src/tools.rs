@@ -29,6 +29,7 @@ pub(crate) async fn call(s: &McpServer, name: &str, a: Value) -> Result<String, 
         "list_resources" => read::list_resources(s, args(a)?).await,
         "get_resource" => read::get_resource(s, args(a)?).await,
         "describe" => read::describe(s, args(a)?).await,
+        "explain" => read::explain(s, args(a)?).await,
         "get_events" => read::get_events(s, args(a)?).await,
         "get_logs" => read::get_logs(s, args(a)?).await,
         "top_pods" => read::top_pods(s, args(a)?).await,
@@ -189,6 +190,15 @@ pub(crate) fn definitions(opts: &ServerOptions) -> Vec<Tool> {
             "A kubectl-describe style summary of one object with its events",
             &[kind(), name(), ns()],
             &["kind", "name"],
+        ),
+        tool(
+            "explain",
+            "Schema documentation of a resource type or one of its fields (kubectl explain)",
+            &[
+                kind(),
+                ("field", string("Dot path, e.g. spec.template.spec")),
+            ],
+            &["kind"],
         ),
         tool(
             "get_events",
