@@ -10,8 +10,7 @@
 //! script watch responses (newline-delimited JSON events) and requests that
 //! never complete ([`Reply::Hang`]).
 //!
-//! Planned (Phase 1): a `wiremock`-based variant for exec/WebSocket tests, which
-//! need a real listener.
+//! Exec and WebSocket tests need a real listener: use `k9rs-fakeapi`.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
