@@ -144,7 +144,7 @@ The KWOK harness currently records only time to the first snapshot and RSS of
 ## `jaq` log filters in a child process (wave 11)
 
 A filter now runs in a child of the k9rs binary, so that switching it off
-kills the evaluation. `crates/k9rs/tests/jaq_worker.rs` (`--release`,
+kills the evaluation. `crates/k9rs/tests/it/jaq_worker.rs` (`--release`,
 `--ignored`), 100,000 JSON lines through `select(.level == "error") | .msg`,
 three runs each, 2 cores:
 

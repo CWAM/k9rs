@@ -45,7 +45,7 @@ fn dropping_a_worker_stops_an_evaluation_that_would_run_for_hours() {
     assert!(!process.exists(), "the worker is still there");
 }
 
-/// `cargo test --release -p k9rs --test jaq_worker -- --ignored --nocapture`
+/// `cargo test --release -p k9rs --test it jaq_worker:: -- --ignored --nocapture`
 #[test]
 #[ignore = "a measurement, for docs/performance.md"]
 fn throughput_of_a_child_against_a_thread() {
