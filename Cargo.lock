@@ -1961,9 +1961,12 @@ dependencies = [
 name = "k9rs-kube"
 version = "0.0.1"
 dependencies = [
+ "bytes",
  "futures",
  "glob",
  "http",
+ "http-body",
+ "http-body-util",
  "insta",
  "jiff 1.1.1",
  "k8s-openapi",

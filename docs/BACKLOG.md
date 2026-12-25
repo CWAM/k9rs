@@ -7,7 +7,6 @@ may have been fixed in passing; check before working on it.
 ## Bugs and unreachable features
 
 - **`ui.reactive`:** a changed kubeconfig list (`k9rs.kubeconfigs`) or metrics interval needs a restart; mixed-kind views and open detail and log views keep what they were opened with.
-- **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
 
 ## Performance (see `docs/performance.md`)
 

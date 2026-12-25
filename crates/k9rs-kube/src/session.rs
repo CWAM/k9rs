@@ -53,8 +53,8 @@ pub struct ConnectOptions {
     /// HTTP or SOCKS5 proxy for the API server (`http://…`, `socks5://…`),
     /// replacing the kubeconfig's `proxy-url` and the environment's.
     pub proxy_url: Option<http::Uri>,
-    /// Deadline for the response headers of every later request (`None`: no
-    /// limit). Watches and followed logs answer at once and then run on.
+    /// Deadline for every later request (`None`: no limit): its headers and,
+    /// for anything but a watch, a followed log or an upgraded stream, its body.
     pub request_timeout: Option<Duration>,
 }
 

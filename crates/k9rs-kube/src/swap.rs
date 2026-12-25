@@ -4,15 +4,68 @@
 //! client. When the credentials in the kubeconfig change, replacing the client
 //! underneath those clones keeps all of them working without reopening a view.
 
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures::future::BoxFuture;
 use http::{Request, Response};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use kube::Client;
 use kube::client::Body;
 use tokio::sync::watch;
+use tokio::time::{Instant, Sleep};
+
+/// Does the answer to `request` go on for as long as the caller likes: a watch,
+/// a followed log, or a connection upgraded to a stream?
+fn is_streaming<B>(request: &Request<B>) -> bool {
+    request.headers().contains_key(http::header::UPGRADE)
+        || request.uri().query().is_some_and(|q| {
+            q.split('&')
+                .any(|p| matches!(p, "watch=true" | "watch=1" | "follow=true"))
+        })
+}
+
+/// A response body that fails once the request's deadline has passed, so that
+/// a server that sends headers and then stalls (or trickles a huge list) is
+/// given up on too.
+struct Deadline {
+    body: Body,
+    /// `None`: no limit.
+    expires: Option<(Pin<Box<Sleep>>, Duration)>,
+}
+
+impl HttpBody for Deadline {
+    type Data = Bytes;
+    type Error = kube::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, kube::Error>>> {
+        let this = self.get_mut();
+        if let Some((sleep, after)) = &mut this.expires
+            && std::future::Future::poll(sleep.as_mut(), cx).is_ready()
+        {
+            return Poll::Ready(Some(Err(no_answer("the whole answer", *after))));
+        }
+        Pin::new(&mut this.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+fn no_answer(what: &str, after: Duration) -> kube::Error {
+    kube::Error::Service(format!("{what} did not come from the API server within {after:?}").into())
+}
 
 #[derive(Clone)]
 struct Forward {
@@ -22,9 +75,9 @@ struct Forward {
 }
 
 impl tower::Service<Request<Body>> for Forward {
-    type Response = Response<Body>;
+    type Response = Response<Deadline>;
     type Error = kube::Error;
-    type Future = BoxFuture<'static, Result<Response<Body>, kube::Error>>;
+    type Future = BoxFuture<'static, Result<Response<Deadline>, kube::Error>>;
 
     fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
@@ -38,14 +91,15 @@ impl tower::Service<Request<Body>> for Forward {
             .clone();
         let failures = self.auth_failures.clone();
         let timeout = self.timeout;
+        let streaming = is_streaming(&request);
         Box::pin(async move {
+            // One deadline for the headers and, unless it streams, the body.
+            let until = timeout.map(|after| (Instant::now() + after, after));
             let send = client.send(request);
-            let result = match timeout {
-                Some(after) => tokio::time::timeout(after, send).await.unwrap_or_else(|_| {
-                    Err(kube::Error::Service(
-                        format!("no answer from the API server within {after:?}").into(),
-                    ))
-                }),
+            let result = match until {
+                Some((at, after)) => tokio::time::timeout_at(at, send)
+                    .await
+                    .unwrap_or_else(|_| Err(no_answer("an answer", after))),
                 None => send.await,
             };
             if let Err(e) = &result
@@ -53,7 +107,10 @@ impl tower::Service<Request<Body>> for Forward {
             {
                 failures.send_modify(|n| *n += 1);
             }
-            result
+            let expires = until
+                .filter(|_| !streaming)
+                .map(|(at, after)| (Box::pin(tokio::time::sleep_until(at)), after));
+            result.map(|r| r.map(|body| Deadline { body, expires }))
         })
     }
 }
@@ -124,6 +181,28 @@ mod tests {
         let after = Duration::from_secs(3);
         let (client, _) = ClientSwapper::wrap(Client::new(silent, "default"), Some(after));
         let err = client.apiserver_version().await.unwrap_err();
-        assert!(err.to_string().contains("no answer"), "{err}");
+        assert!(err.to_string().contains("did not come"), "{err}");
+    }
+
+    /// Headers at once, then a body that never ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_body_times_out_unless_it_streams() {
+        let stalls = tower::service_fn(|_: Request<Body>| async {
+            let body = http_body_util::StreamBody::new(futures::stream::pending::<
+                Result<Frame<Bytes>, std::convert::Infallible>,
+            >());
+            Ok::<_, std::convert::Infallible>(Response::new(body))
+        });
+        let after = Duration::from_secs(3);
+        let (client, _) = ClientSwapper::wrap(Client::new(stalls, "default"), Some(after));
+        let err = client.apiserver_version().await.unwrap_err();
+        assert!(err.to_string().contains("did not come"), "{err}");
+
+        let watch = Request::get("/api/v1/pods?watch=true")
+            .body(Body::empty())
+            .expect("request");
+        let body = client.send(watch).await.expect("headers").into_body();
+        let read = tokio::time::timeout(after * 10, body.collect_bytes()).await;
+        assert!(read.is_err(), "a watch is not cut off");
     }
 }
