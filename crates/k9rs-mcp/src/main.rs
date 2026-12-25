@@ -1,15 +1,16 @@
-//! `k9rs-mcp`: an MCP server for one Kubernetes cluster, over stdio.
+//! `k9rs-mcp`: an MCP server for one Kubernetes cluster, over stdio or HTTP.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Parser;
 use k9rs_kube::Kubeconfigs;
-use k9rs_mcp::{McpServer, ServerOptions};
+use k9rs_mcp::{McpServer, ServerOptions, http};
 use rmcp::ServiceExt;
 
-/// Model Context Protocol server for Kubernetes (stdio), read-only by default.
+/// Model Context Protocol server for Kubernetes (stdio or HTTP), read-only by default.
 #[derive(Parser)]
 #[command(name = "k9rs-mcp", version)]
 struct Cli {
@@ -34,6 +35,15 @@ struct Cli {
     /// Largest response in bytes; more is truncated.
     #[arg(long, default_value_t = 100_000, value_parser = clap::value_parser!(u64).range(2048..))]
     max_response_bytes: u64,
+    /// Serve Streamable HTTP on this address (e.g. 127.0.0.1:8080) instead of stdio.
+    #[arg(long, value_name = "ADDR")]
+    http: Option<SocketAddr>,
+    /// Let --http listen on a non-loopback address (no TLS).
+    #[arg(long, requires = "http")]
+    http_allow_remote: bool,
+    /// File holding the HTTP bearer token. Default: generate one and print it.
+    #[arg(long, value_name = "PATH", requires = "http")]
+    http_token_file: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -69,10 +79,38 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         ..ServerOptions::default()
     };
     let server = McpServer::new(kubeconfigs, opts)?;
-    server
-        .serve(rmcp::transport::stdio())
-        .await?
-        .waiting()
-        .await?;
+    match cli.http {
+        Some(addr) => serve_http(server, addr, cli.http_allow_remote, cli.http_token_file).await?,
+        None => {
+            server
+                .serve(rmcp::transport::stdio())
+                .await?
+                .waiting()
+                .await?;
+        }
+    }
     Ok(())
+}
+
+async fn serve_http(
+    server: McpServer,
+    addr: SocketAddr,
+    allow_remote: bool,
+    token_file: Option<PathBuf>,
+) -> Result<(), http::HttpError> {
+    let generated = token_file.is_none();
+    let token = match token_file {
+        Some(path) => http::Token::from_file(&path)?,
+        None => http::Token::generate()?,
+    };
+    let listener = http::bind(addr, allow_remote).await?;
+    let addr = listener.local_addr()?;
+    eprintln!("k9rs-mcp: listening on http://{addr}{}", http::PATH);
+    if !addr.ip().to_canonical().is_loopback() {
+        eprintln!("k9rs-mcp: warning: reachable from the network, without TLS");
+    }
+    if generated {
+        eprintln!("k9rs-mcp: bearer token: {}", token.reveal());
+    }
+    http::serve(server, listener, token).await
 }

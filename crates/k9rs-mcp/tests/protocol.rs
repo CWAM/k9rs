@@ -154,6 +154,7 @@ async fn start(deny: &[&str], opts: ServerOptions) -> Fixture {
     assert_eq!(init["result"]["serverInfo"]["name"], "k9rs-mcp", "{init}");
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
     assert!(init["result"]["capabilities"]["tools"].is_object());
+    assert!(init["result"]["capabilities"]["resources"].is_object());
     client
         .send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .await;
@@ -198,6 +199,7 @@ async fn read_only_server_offers_no_write_tools() {
         "list_resources",
         "get_resource",
         "describe",
+        "explain",
         "get_events",
         "get_logs",
         "top_pods",
@@ -686,4 +688,173 @@ async fn unreachable_cluster_is_a_tool_error_not_a_crash() {
         .await
         .unwrap_err();
     assert!(e.starts_with("Unavailable:"), "{e}");
+}
+
+impl Client {
+    /// The text and MIME type of a resource, or the JSON-RPC error.
+    async fn resource(&mut self, uri: &str) -> Result<(String, String), Value> {
+        let msg = self.request("resources/read", json!({"uri": uri})).await;
+        if msg["error"].is_object() {
+            return Err(msg["error"].clone());
+        }
+        let c = &msg["result"]["contents"][0];
+        assert_eq!(c["uri"], uri);
+        Ok((
+            c["text"].as_str().unwrap().to_owned(),
+            c["mimeType"].as_str().unwrap().to_owned(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn resources_are_listed_with_templates() {
+    let mut f = start(&[], ServerOptions::default()).await;
+    let list = f.client.request("resources/list", json!({})).await;
+    let uris: Vec<&str> = list["result"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "k8s://k9rs-fake/api-resources",
+            "k8s://k9rs-fake/_/namespaces"
+        ]
+    );
+    let templates = f
+        .client
+        .request("resources/templates/list", json!({}))
+        .await;
+    let templates: Vec<&str> = templates["result"]["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["uriTemplate"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        templates,
+        [
+            "k8s://k9rs-fake/{namespace}/{resource}/{name}",
+            "k8s://k9rs-fake/{namespace}/{resource}"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn resources_read_indexes_and_objects() {
+    let mut f = start(&[], ServerOptions::default()).await;
+    let c = &mut f.client;
+    let (kinds, mime) = c.resource(KINDS).await.unwrap();
+    assert_eq!(mime, "application/json");
+    assert!(kinds.contains("\"deployments.apps\""), "{kinds}");
+
+    let (namespaces, _) = c.resource("k8s://k9rs-fake/_/namespaces").await.unwrap();
+    let namespaces: Value = serde_json::from_str(&namespaces).unwrap();
+    assert!(column(&namespaces, "NAME").contains(&"kube-system".to_owned()));
+
+    let (all, _) = c.resource("k8s://k9rs-fake/_/pods").await.unwrap();
+    let all: Value = serde_json::from_str(&all).unwrap();
+    assert!(column(&all, "NAMESPACE").contains(&"kube-system".to_owned()));
+
+    let (deploy, mime) = c
+        .resource("k8s://k9rs-fake/kube-system/deployments.apps/coredns")
+        .await
+        .unwrap();
+    assert_eq!(mime, "application/yaml");
+    assert!(deploy.contains("kind: Deployment"), "{deploy}");
+    assert!(!deploy.contains("managedFields"));
+
+    let (node, _) = c
+        .resource("k8s://k9rs-fake/_/nodes/k9rs-worker")
+        .await
+        .unwrap();
+    assert!(node.contains("kind: Node"), "{node}");
+
+    for (uri, code, part) in [
+        ("k8s://k9rs-fake/default/pods/nope", -32602, "NotFound"),
+        ("k8s://other/default/pods", -32602, "own context"),
+        ("k8s://k9rs-fake/_/pods/db-0", -32602, "namespaced"),
+        (
+            "k8s://k9rs-fake/default/nodes/k9rs-worker",
+            -32602,
+            "cluster-scoped",
+        ),
+        (
+            "k8s://k9rs-fake/default/pods/..%2Fsecrets",
+            -32602,
+            "invalid name",
+        ),
+        ("file:///etc/passwd", -32602, "not a resource URI"),
+    ] {
+        let e = c.resource(uri).await.unwrap_err();
+        // -32002 is what rmcp sends older clients for a missing resource.
+        assert!(e["code"] == code || e["code"] == -32002, "{uri}: {e}");
+        assert!(e["message"].as_str().unwrap().contains(part), "{uri}: {e}");
+    }
+}
+
+const KINDS: &str = "k8s://k9rs-fake/api-resources";
+
+#[tokio::test]
+async fn resources_never_reveal_secrets() {
+    let opts = ServerOptions {
+        allow_secrets: true,
+        ..ServerOptions::default()
+    };
+    let mut f = start(&[], opts).await;
+    for uri in [
+        "k8s://k9rs-fake/default/secrets/db-credentials",
+        "k8s://k9rs-fake/default/secrets/applied-secret",
+        "k8s://k9rs-fake/default/secrets",
+    ] {
+        let (text, _) = f.client.resource(uri).await.unwrap();
+        assert_no_secret_values(&text);
+    }
+}
+
+#[tokio::test]
+async fn resources_respect_the_size_limit() {
+    let mut f = start(
+        &[],
+        ServerOptions {
+            max_response_bytes: 2048,
+            ..ServerOptions::default()
+        },
+    )
+    .await;
+    let (kinds, _) = f.client.resource(KINDS).await.unwrap();
+    let kinds: Value = serde_json::from_str(&kinds).unwrap();
+    assert_eq!(kinds["truncated"], true);
+    assert!(kinds.to_string().len() <= 2048);
+    let (yaml, _) = f
+        .client
+        .resource("k8s://k9rs-fake/kube-system/deployments.apps/coredns")
+        .await
+        .unwrap();
+    assert!(yaml.len() <= 2048 + 64, "{}", yaml.len());
+}
+
+#[tokio::test]
+async fn explain_reads_the_schema() {
+    let mut f = start(&[], ServerOptions::default()).await;
+    let c = &mut f.client;
+    let top = c.ok("explain", json!({"kind": "deploy"})).await;
+    assert!(
+        top.contains("KIND: Deployment") && top.contains("  spec <"),
+        "{top}"
+    );
+    let field = c
+        .ok(
+            "explain",
+            json!({"kind": "deploy", "field": "spec.replicas"}),
+        )
+        .await;
+    assert!(field.contains("FIELD: spec.replicas <integer>"), "{field}");
+    let e = c
+        .call("explain", json!({"kind": "deploy", "field": "spec.nope"}))
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("NotFound:"), "{e}");
 }

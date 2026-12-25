@@ -75,6 +75,11 @@ impl Cluster {
         self.session.client()
     }
 
+    /// What the cluster served when last asked.
+    pub async fn discovery(&self) -> Arc<Discovery> {
+        self.discovery.read().await.clone()
+    }
+
     /// Resolve user input (alias, kind, `group/version/plural`), re-running
     /// discovery once on a miss so that new CRDs are found.
     pub async fn resolve(&self, input: &str) -> Result<Kind, ToolError> {

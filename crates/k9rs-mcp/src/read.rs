@@ -4,13 +4,15 @@
 #![allow(clippy::many_single_char_names)]
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use k9rs_core::{CellValue, Gvr, ObjectKey, Quantity, Timestamp};
 use k9rs_kube::rbac::review_access;
 use k9rs_kube::{
     LogEnd, LogEvent, LogOptions, LogStreamer, LogTarget, MetricsClient, MetricsConfig,
-    NodeMetrics, PodMetrics, fetch,
+    NodeMetrics, PodMetrics, fetch, fetch_openapi,
 };
+use k9rs_resources::explain::Schema;
 use k9rs_resources::{
     Descriptor, MetricsSample, MetricsSet, OwnerGraph, RenderCtx, ServerTable, TreeNode, diff,
 };
@@ -39,17 +41,17 @@ pub(crate) enum ListFormat {
     Json,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListArgs {
-    kind: String,
-    namespace: Option<String>,
-    label_selector: Option<String>,
-    field_selector: Option<String>,
-    limit: Option<usize>,
-    format: Option<ListFormat>,
+    pub(crate) kind: String,
+    pub(crate) namespace: Option<String>,
+    pub(crate) label_selector: Option<String>,
+    pub(crate) field_selector: Option<String>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) format: Option<ListFormat>,
     #[serde(default)]
-    wide: bool,
+    pub(crate) wide: bool,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -62,12 +64,12 @@ pub(crate) enum ObjectFormat {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetArgs {
-    kind: String,
-    name: String,
-    namespace: Option<String>,
-    format: Option<ObjectFormat>,
+    pub(crate) kind: String,
+    pub(crate) name: String,
+    pub(crate) namespace: Option<String>,
+    pub(crate) format: Option<ObjectFormat>,
     #[serde(default)]
-    reveal_secrets: bool,
+    pub(crate) reveal_secrets: bool,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +78,13 @@ pub(crate) struct ObjectArgs {
     kind: String,
     name: String,
     namespace: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExplainArgs {
+    kind: String,
+    field: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -166,7 +175,13 @@ fn has_more(list: &Value) -> bool {
 
 /// Serialise `head` plus as many `rows` (under `key`) as fit the size limit, so
 /// that a cut response is still valid JSON.
-fn json_rows(s: &McpServer, mut head: Value, key: &str, rows: Vec<Value>, more: bool) -> String {
+pub(crate) fn json_rows(
+    s: &McpServer,
+    mut head: Value,
+    key: &str,
+    rows: Vec<Value>,
+    more: bool,
+) -> String {
     // Room for the envelope itself.
     let budget = s.opts.max_response_bytes.saturating_sub(1024);
     let total = rows.len();
@@ -234,11 +249,7 @@ fn rows_of(
 }
 
 pub(crate) fn list_contexts(s: &McpServer) -> String {
-    let active = s
-        .opts
-        .context
-        .as_deref()
-        .or_else(|| s.kubeconfigs.current_context());
+    let active = s.context_name();
     let rows = s
         .kubeconfigs
         .contexts()
@@ -741,6 +752,51 @@ pub(crate) async fn diff_last_applied(s: &McpServer, a: ObjectArgs) -> Result<St
     }
     if kind.gvr.group.is_empty() && kind.gvr.resource == "secrets" {
         out.push_str("\n(Secret values are redacted, so changed values are not shown.)");
+    }
+    Ok(out)
+}
+
+/// `kubectl explain`: the documentation and fields of a kind, or of one of
+/// its fields, from the cluster's `OpenAPI` schema.
+pub(crate) async fn explain(s: &McpServer, a: ExplainArgs) -> Result<String, ToolError> {
+    let c = s.cluster().await?;
+    let kind = c.resolve(&a.kind).await?;
+    let gvr = &kind.gvr;
+    let doc = fetch_openapi(c.client(), gvr, None).await?;
+    let schema = Schema::for_kind(Arc::new(doc), &gvr.group, &gvr.version, &kind.info.kind)
+        .ok_or_else(|| {
+            ToolError::NotFound(format!("no schema published for {}", kind.info.kind))
+        })?;
+    let path: Vec<String> = a
+        .field
+        .iter()
+        .flat_map(|f| f.split('.'))
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let (type_name, about) = schema.describe(&path).ok_or_else(|| {
+        ToolError::NotFound(format!("{} has no field {:?}", kind.info.kind, a.field))
+    })?;
+    let mut out = format!("KIND: {}\nVERSION: {}\n", kind.info.kind, gvr.api_version());
+    if !path.is_empty() {
+        let _ = writeln!(out, "FIELD: {} <{type_name}>", path.join("."));
+    }
+    let _ = writeln!(out, "DESCRIPTION: {about}");
+    let fields = schema.fields(&path);
+    if !fields.is_empty() {
+        out.push_str("FIELDS:\n");
+    }
+    for f in fields {
+        let required = if f.required { " -required-" } else { "" };
+        let _ = write!(out, "  {} <{}>{required}", f.name, f.type_name);
+        if !f.enum_values.is_empty() {
+            let _ = write!(out, " one of: {}", f.enum_values.join(", "));
+        }
+        // The first line is enough here; ask for the field to read the rest.
+        if let Some(line) = f.description.lines().next() {
+            let _ = write!(out, ": {line}");
+        }
+        out.push('\n');
     }
     Ok(out)
 }

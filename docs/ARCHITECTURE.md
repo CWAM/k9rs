@@ -32,7 +32,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | `k9rs-plugin` | k9s shell plugins and `$VAR` expansion | |
 | `k9rs-tui` | Widgets and the TEA loop | **No kube.** Speaks `Action`. The `tui → resources` edge is for the view data models (tree, diff and the like). |
 | `k9rs` (bin) | Wiring and user flows | The only crate that joins data plane and UI for the TUI. |
-| `k9rs-mcp` | MCP server over stdio | Headless; a second consumer of `kube` and `resources`. |
+| `k9rs-mcp` | MCP server over stdio or Streamable HTTP | Headless; a second consumer of `kube` and `resources`. |
 | `k9rs-testkit` | Snapshot and mock-client helpers | Dev-dependency only. |
 | `k9rs-fakeapi` | In-memory API server | Tests and `cargo xtask demo`. |
 | `k9rs-e2e` | End-to-end and PTY tests | Not published. |

@@ -8,6 +8,9 @@
 //! server talks to exactly one kubeconfig context, chosen at start-up: a
 //! client cannot switch clusters.
 //!
+//! Besides tools it offers read-only resources (`k8s://…` URIs). It speaks
+//! stdio, or Streamable HTTP through [`http`].
+//!
 //! ```no_run
 //! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
 //! use k9rs_kube::Kubeconfigs;
@@ -21,7 +24,9 @@
 
 mod cluster;
 mod error;
+pub mod http;
 mod read;
+mod resources;
 mod sanitize;
 mod server;
 mod tools;
