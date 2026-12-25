@@ -97,6 +97,18 @@ jobs:
       - name: release workflow is up to date
         run: dist generate --mode ci --check
 
+  scale:
+    # Regression guard at 20k pods against the fake API (docs/performance.md).
+    # Release build, so it is not part of `cargo xtask ci`.
+    name: scale guard (fake API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask bench --fake --guard
+
   e2e:
     # Same entrypoint as local runs: `cargo xtask e2e` (kind cluster, fixtures, k9rs-e2e tests).
     name: e2e (kind)

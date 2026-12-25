@@ -27,8 +27,6 @@ may have been fixed in passing; check before working on it.
 - **`jaq` in logs:** jaq cannot be interrupted inside one evaluation: the thread of a switched-off expression runs on until that line is done, holding a core and its memory.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
-- **Roadmap gaps not listed elsewhere:**
-  - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant.
 - **Phase 1 leftovers:**
   - limited-RBAC fallback for `:capacity`; refused pod metrics are reported but not retried namespace by namespace.
 - **Phase 4 (ROADMAP):**
@@ -67,6 +65,5 @@ may have been fixed in passing; check before working on it.
 
 - **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
-- **`scale.rs` regression guard** (`k9rs-e2e/tests/scale.rs:60`) is not run by CI or xtask.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

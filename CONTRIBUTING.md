@@ -40,7 +40,10 @@ You never need GitHub Actions to know whether a change works. There are four tie
 
 CI additionally runs on Linux, macOS and Windows: `cargo doc`, an MSRV (1.95) build,
 `cargo deny check`, `cargo machete` and the duplication gate below. The CI `e2e` job runs
-exactly `cargo xtask e2e --with-metrics`.
+exactly `cargo xtask e2e --with-metrics`, and the `scale` job runs
+`cargo xtask bench --fake --guard` (20k pods against generous budgets). `cargo xtask ci`
+leaves the guard out because it needs a release build; run it yourself after changing
+watches, tables, filtering or sorting.
 
 ### Tier 1: `cargo xtask ci`
 
