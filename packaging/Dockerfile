@@ -16,9 +16,9 @@ ARG RUST_VERSION=1.95
 
 FROM rust:${RUST_VERSION}-alpine AS build
 # The alpine toolchain targets x86_64/aarch64-unknown-linux-musl natively, so the
-# binary is static. The C toolchain and perl/cmake cover the crates that compile
-# C sources (ring, aws-lc-sys).
-RUN apk add --no-cache build-base cmake perl
+# binary is static. The C toolchain is for the crates that compile C or assembly
+# (ring, and the psm/stacker pair).
+RUN apk add --no-cache build-base
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --package k9rs --bin k9rs \

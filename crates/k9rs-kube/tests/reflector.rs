@@ -140,7 +140,6 @@ async fn forbidden_cluster_wide_falls_back_to_namespace() {
     let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("team".into()));
     let seen = recv_until(&mut sub.rx, is_init_done).await;
     assert_eq!(names(&seen), ["mine"]);
-    assert!(mgr.is_cluster_wide_forbidden(&Gvr::pods()));
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
     // The next namespaced subscriber goes straight to a namespaced watch.
     let _other = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("team".into()));

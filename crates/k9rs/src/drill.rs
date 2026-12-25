@@ -1,6 +1,7 @@
 //! What Enter does on a row: the drill-down mapping.
 
 use k9rs_core::Gvr;
+use k9rs_core::json::str_at;
 use k9rs_filter::selector_string;
 use serde_json::Value;
 
@@ -48,10 +49,6 @@ pub enum Drill {
     Namespace(String),
     /// Show the custom resources of a CRD.
     CustomResources(Gvr),
-}
-
-fn str_at<'a>(obj: &'a Value, ptr: &str) -> Option<&'a str> {
-    obj.pointer(ptr).and_then(Value::as_str)
 }
 
 /// Decide what Enter does on `obj` of kind `gvr`.

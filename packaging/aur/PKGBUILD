@@ -15,6 +15,7 @@ depends=()
 options=('!debug')
 
 _release="$url/releases/download/v$pkgver"
+_raw="https://raw.githubusercontent.com/k9rs/k9rs/v$pkgver"
 
 # Completions and man pages are separate release assets (cargo-dist extra-artifacts).
 source=(
@@ -24,11 +25,15 @@ source=(
   "k9rs.1::$_release/k9rs.1"
   "k9rs-config.1::$_release/k9rs-config.1"
   "k9rs-config-import.1::$_release/k9rs-config-import.1"
+  # Licence texts, from the tagged source tree.
+  "LICENSE-MIT::$_raw/LICENSE-MIT"
+  "UNLICENSE::$_raw/UNLICENSE"
+  "COPYING::$_raw/COPYING"
 )
 source_x86_64=("k9rs-x86_64.tar.xz::$_release/k9rs-x86_64-unknown-linux-musl.tar.xz")
 source_aarch64=("k9rs-aarch64.tar.xz::$_release/k9rs-aarch64-unknown-linux-musl.tar.xz")
 
-sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
+sha256sums=('SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP' 'SKIP')
 sha256sums_x86_64=('SKIP')
 sha256sums_aarch64=('SKIP')
 
@@ -48,4 +53,8 @@ package() {
   install -Dm644 "$srcdir/k9rs.1" "$pkgdir/usr/share/man/man1/k9rs.1"
   install -Dm644 "$srcdir/k9rs-config.1" "$pkgdir/usr/share/man/man1/k9rs-config.1"
   install -Dm644 "$srcdir/k9rs-config-import.1" "$pkgdir/usr/share/man/man1/k9rs-config-import.1"
+  local licence
+  for licence in LICENSE-MIT UNLICENSE COPYING; do
+    install -Dm644 "$srcdir/$licence" "$pkgdir/usr/share/licenses/$pkgname/$licence"
+  done
 }

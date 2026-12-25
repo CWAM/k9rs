@@ -27,7 +27,8 @@ config and run `dist generate --mode ci`.
    `packaging/` also carries the version (`aur/PKGBUILD` `pkgver`, `nix/flake.nix`
    `version`, `winget/*.yaml`, `Dockerfile` has none).
 3. **Write the changelog.** `git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`
-   (git-cliff's built-in default config; a repository `cliff.toml` is not written yet).
+   (configured by [`cliff.toml`](../cliff.toml), which follows the conventional-commit
+   prefixes; merge commits are left out).
    Review the entries and edit them by hand if needed.
 4. **Commit and tag.** `git commit -am "chore(release): vX.Y.Z"`, then
    `git tag -s vX.Y.Z -m "vX.Y.Z"` and `git push origin main vX.Y.Z`.
@@ -44,13 +45,15 @@ config and run `dist generate --mode ci`.
    - `announce` finishes the run.
 6. **Check the release page.** Each archive has a `.sha256` file. The
    `k9rs-installer.sh`/`.ps1` installers and `k9rs.rb` formula are present. Try
-   `cargo binstall k9rs`, `curl … k9rs-installer.sh | sh` and `brew install` on one machine each.
-7. **Update the packaging recipes** (they follow the release, they do not publish it):
+   `curl … k9rs-installer.sh | sh` and `brew install` on one machine each.
+7. **Publish to crates.io**: `cargo publish --workspace` (below). Then try
+   `cargo binstall k9rs`: it looks the crate up on crates.io, so it cannot work
+   before this step.
+8. **Update the packaging recipes** (they follow the release, they do not publish it):
    - AUR: bump `pkgver`, reset `pkgrel`, run `updpkgsums`, regenerate `.SRCINFO`, push (`packaging/aur/README.md`).
    - Nix: put the tag's source hash in `packaging/nix/flake.nix`.
    - winget: new `manifests/…/<version>/` folder with the zip's SHA-256 (`packaging/winget/README.md`).
    - Docker: `docker build -f packaging/Dockerfile -t k9rs:vX.Y.Z .` and push to whichever registry is used. No image is published by CI yet.
-8. **Publish to crates.io**: `cargo publish --workspace` (below).
 
 ## Crates and publishing
 

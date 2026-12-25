@@ -927,34 +927,3 @@ pub fn diff_since_lock(lock: &ImportLock, d: &Discovery) -> Vec<SourceChange> {
     }
     out
 }
-
-/// Expand `k9rs.kubeconfigs` entries (`~`, and `*`/`?` in the file name) into existing paths.
-pub fn resolve_kubeconfigs(env: &Env, patterns: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for pat in patterns {
-        let expanded = match (pat.strip_prefix("~/"), &env.home) {
-            (Some(rest), Some(h)) => h.join(rest),
-            _ => PathBuf::from(pat),
-        };
-        let name = file_name(&expanded);
-        if name.contains(['*', '?', '[']) {
-            let Some(parent) = expanded.parent() else {
-                continue;
-            };
-            let Ok(glob) = globset::Glob::new(&name) else {
-                continue;
-            };
-            let m = glob.compile_matcher();
-            out.extend(
-                sorted_entries(parent)
-                    .into_iter()
-                    .filter(|p| p.is_file() && m.is_match(file_name(p))),
-            );
-        } else if expanded.is_file() {
-            out.push(expanded);
-        }
-    }
-    let mut seen = BTreeSet::new();
-    out.retain(|p| seen.insert(p.clone()));
-    out
-}

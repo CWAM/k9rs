@@ -135,12 +135,6 @@ impl LabelPool {
     }
 }
 
-/// Build a [`MetricsSet`] from a poll result.
-pub fn metrics_set(state: &MetricsState) -> Option<MetricsSet> {
-    let mut set = MetricsSet::new();
-    fill_metrics(&mut set, state).then_some(set)
-}
-
 /// Add a poll result to `set`; `false` when it holds no data.
 pub fn fill_metrics(set: &mut MetricsSet, state: &MetricsState) -> bool {
     match state {

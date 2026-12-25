@@ -28,11 +28,6 @@ pub use k9rs::{
 pub use parse::{ConfigError, Loaded, Warning, load_file, parse_keymap, parse_str};
 pub use paths::{Env, Os};
 
-/// Parse a k9rs `config.yaml` document.
-pub fn parse_config(yaml: &str) -> Result<K9rsConfig, ConfigError> {
-    parse_str::<K9rsConfig>("config.yaml", yaml).map(|l| l.value)
-}
-
 /// JSON Schema of [`K9rsConfig`] (what `config.yaml` accepts).
 pub fn config_schema() -> schemars::Schema {
     schemars::schema_for!(K9rsConfig)
@@ -62,14 +57,18 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
 mod tests {
     use super::*;
 
+    fn parse(yaml: &str) -> K9rsConfig {
+        parse_str::<K9rsConfig>("config.yaml", yaml).unwrap().value
+    }
+
     #[test]
     fn empty_yaml_is_default() {
-        assert_eq!(parse_config("{}").unwrap(), K9rsConfig::default());
+        assert_eq!(parse("{}"), K9rsConfig::default());
     }
 
     #[test]
     fn parses_fields_and_derefs() {
-        let c = parse_config("k9s:\n  readOnly: true\nk9rs:\n  fps: 60\n").unwrap();
+        let c = parse("k9s:\n  readOnly: true\nk9rs:\n  fps: 60\n");
         assert!(c.read_only);
         assert_eq!(c.k9rs.fps, 60);
     }

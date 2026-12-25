@@ -168,21 +168,6 @@ fn fg_only(base: Style, fg: &str) -> Style {
 }
 
 impl Theme {
-    /// A light-background theme.
-    pub fn light() -> Self {
-        Self {
-            variant: Variant::Light,
-            header: Style::new().fg(Color::Blue).add_modifier(Modifier::BOLD),
-            row_warn: Style::new().fg(Color::Rgb(0x9a, 0x67, 0x00)),
-            row_completed: Style::new().fg(Color::Gray),
-            match_: Style::new().fg(Color::Black).bg(Color::LightYellow),
-            prompt: Style::new().fg(Color::Black).add_modifier(Modifier::BOLD),
-            label: Style::new().fg(Color::Gray),
-            crumb: Style::new().fg(Color::White).bg(Color::DarkGray),
-            ..Self::default()
-        }
-    }
-
     /// The terminal's own colours: its default foreground and background and
     /// its 16-colour palette, nothing assumed about which is light or dark
     /// (k9s #1234). Text on a highlight is reverse video.

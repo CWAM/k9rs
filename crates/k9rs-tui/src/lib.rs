@@ -33,7 +33,6 @@ pub mod palette;
 pub mod prompt;
 mod row_index;
 pub mod schema_view;
-pub mod search;
 pub mod shell;
 pub mod syntax;
 pub mod table_view;

@@ -245,7 +245,6 @@ pub struct LogView {
     top_id: usize,
     hscroll: usize,
     status: LogStatus,
-    picker_hint: Option<String>,
     window: Option<String>,
     query: String,
     spec: FilterSpec,
@@ -294,7 +293,6 @@ impl LogView {
             top_id: 0,
             hscroll: 0,
             status: LogStatus::default(),
-            picker_hint: None,
             window: None,
             query: String::new(),
             spec: FilterSpec::default(),
@@ -334,21 +332,8 @@ impl LogView {
     }
 
     /// Replace the keymap used for navigation keys.
-    pub fn with_keymap(mut self, keymap: Arc<Keymap>) -> Self {
-        self.keymap = keymap;
-        self
-    }
-
-    /// [`Self::with_keymap`] for a view that is already shared.
     pub fn set_keymap(&mut self, keymap: Arc<Keymap>) {
         self.keymap = keymap;
-    }
-
-    /// Text shown in the status line about switching containers
-    /// (e.g. `"containers: app, side"`). The binary owns the picker itself.
-    pub fn set_picker_hint(&mut self, hint: impl Into<String>) {
-        self.picker_hint = Some(hint.into());
-        self.dirty = true;
     }
 
     /// Where `s` saves the buffer.
@@ -582,11 +567,6 @@ impl LogView {
     /// Number of buffered lines that pass the level, source and field filters.
     pub fn shown_count(&self) -> usize {
         (0..self.ring.len()).filter(|&i| self.shown_idx(i)).count()
-    }
-
-    /// Whether JSON records render in pretty form (`J`).
-    pub fn is_json_pretty(&self) -> bool {
-        self.cfg.json_pretty
     }
 
     /// The current level filter (`L`).
@@ -1242,9 +1222,6 @@ impl LogView {
                 self.query, self.match_count
             )));
         }
-        if let Some(h) = &self.picker_hint {
-            spans.push(Span::raw(format!(" {h}")));
-        }
         Line::from(spans)
     }
 }
@@ -1312,7 +1289,7 @@ impl Component for LogView {
     }
 
     fn hints(&self) -> Vec<KeyHint> {
-        let mut h = vec![
+        let h = vec![
             KeyHint::new("f", "follow"),
             KeyHint::new("t", "timestamps"),
             KeyHint::new("T", "utc/local"),
@@ -1326,9 +1303,6 @@ impl Component for LogView {
             KeyHint::new("c", "clear"),
             KeyHint::new("s", "save"),
         ];
-        if let Some(p) = &self.picker_hint {
-            h.push(KeyHint::new("enter", p.clone()));
-        }
         h
     }
 }

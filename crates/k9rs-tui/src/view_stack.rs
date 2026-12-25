@@ -41,11 +41,6 @@ impl ViewStack {
         self.views.last_mut().is_some_and(|v| v.replace_text(text))
     }
 
-    /// Drop everything above the first view.
-    pub fn pop_to_root(&mut self) {
-        self.views.truncate(1);
-    }
-
     /// Number of views.
     pub fn len(&self) -> usize {
         self.views.len()

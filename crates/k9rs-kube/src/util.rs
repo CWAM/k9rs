@@ -1,5 +1,6 @@
 //! Small helpers shared by the watch code.
 
+pub(crate) use k9rs_core::json::{identity, namespace_of};
 use k9rs_core::{Gvr, Scope, WatchEvent};
 use kube::api::{Api, ApiResource, DynamicObject};
 use kube::runtime::watcher;
@@ -38,13 +39,9 @@ pub(crate) fn convert_event<K: Serialize>(ev: watcher::Event<K>) -> WatchEvent {
     }
 }
 
-/// `metadata.namespace` of a raw object.
-pub(crate) fn namespace_of(obj: &serde_json::Value) -> Option<&str> {
-    obj.pointer("/metadata/namespace").and_then(|v| v.as_str())
-}
-
-/// `(namespace, name)` identity of a raw object.
-pub(crate) fn identity(obj: &serde_json::Value) -> Option<(Option<String>, String)> {
-    let name = obj.pointer("/metadata/name")?.as_str()?.to_owned();
-    Some((namespace_of(obj).map(str::to_owned), name))
+/// Replace a cache file, off the async threads.
+pub(crate) async fn save_cache(path: std::path::PathBuf, bytes: Vec<u8>) -> std::io::Result<()> {
+    tokio::task::spawn_blocking(move || k9rs_core::fs::write_atomic(&path, &bytes, None))
+        .await
+        .map_err(std::io::Error::other)?
 }

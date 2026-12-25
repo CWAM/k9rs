@@ -6,8 +6,9 @@
 //! before it replaces the file, which happens with an atomic rename under the
 //! `<file>.lock` that `kubectl` uses.
 
+use k9rs_core::fs::write_atomic;
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -172,22 +173,9 @@ fn rewrite(path: &Path, context: &str) -> Result<(), SyncError> {
         return Err(unsupported());
     }
 
-    let tmp = real.with_extension(format!("k9rs.{}.tmp", std::process::id()));
-    let written = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file: File = options.open(&tmp)?;
-        std::io::Write::write_all(&mut file, new.as_bytes())?;
-        file.set_permissions(std::fs::metadata(&real)?.permissions())?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, &real)
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written.map_err(io)
+    std::fs::metadata(&real)
+        .and_then(|m| write_atomic(&real, new.as_bytes(), Some(m.permissions())))
+        .map_err(io)
 }
 
 #[cfg(test)]
