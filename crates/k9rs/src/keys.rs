@@ -79,6 +79,23 @@ const GLOBAL: Fixed = &[
     ("context.pinned_7", &["alt-7"]),
     ("context.pinned_8", &["alt-8"]),
     ("context.pinned_9", &["alt-9"]),
+    ("tab.new", &["alt-t"]),
+    ("tab.close", &["alt-w"]),
+    ("tab.next", &["}"]),
+    ("tab.prev", &["{"]),
+    ("tab.go_1", &["f1"]),
+    ("tab.go_2", &["f2"]),
+    ("tab.go_3", &["f3"]),
+    ("tab.go_4", &["f4"]),
+    ("tab.go_5", &["f5"]),
+    ("tab.go_6", &["f6"]),
+    ("tab.go_7", &["f7"]),
+    ("tab.go_8", &["f8"]),
+    ("tab.go_9", &["f9"]),
+    ("pane.split_vertical", &["alt-v"]),
+    ("pane.split_horizontal", &["alt-h"]),
+    ("pane.focus_next", &["alt-o"]),
+    ("pane.close", &["alt-q"]),
 ];
 
 const TABLE: Fixed = &[
@@ -567,7 +584,24 @@ impl Keys {
             keys.entries[i].keys.clone_from(&before[i]);
             touched.retain(|t| *t != i);
         }
+        keys.give_way(&touched);
         (keys, problems)
+    }
+
+    /// Take the keys the user's entries `touched` claim off the tab and pane
+    /// actions that were left alone.
+    fn give_way(&mut self, touched: &[usize]) {
+        let claimed: Vec<Key> = touched
+            .iter()
+            .flat_map(|&i| &self.entries[i].keys)
+            .filter_map(|s| s.keys().first().copied())
+            .collect();
+        for (i, e) in self.entries.iter_mut().enumerate() {
+            if !touched.contains(&i) && yields(e) {
+                e.keys
+                    .retain(|s| !s.keys().iter().any(|k| claimed.contains(k)));
+            }
+        }
     }
 
     /// The first new key of entry `i` that another entry holds.
@@ -582,6 +616,7 @@ impl Keys {
                     .enumerate()
                     .find(|(j, o)| {
                         *j != i
+                            && !yields(o)
                             && self.overlap(e, o)
                             && o.keys.iter().any(|t| {
                                 let n = t.keys().len().min(spec.keys().len());
@@ -821,6 +856,7 @@ impl Keys {
         let mut keys: Vec<String> = self
             .entries
             .iter()
+            .filter(|e| !soft(e))
             .filter(|e| match e.scope {
                 Scope::Global | Scope::Table => true,
                 // Text view trie keys were never free either.
@@ -841,7 +877,7 @@ impl Keys {
         let mut keys: Vec<String> = self
             .entries
             .iter()
-            .filter(|e| e.scope != Scope::Panels)
+            .filter(|e| e.scope != Scope::Panels && !soft(e))
             .flat_map(|e| &e.keys)
             .map(ToString::to_string)
             .collect();
@@ -854,6 +890,18 @@ impl Keys {
     pub fn actions(&self) -> impl Iterator<Item = (Scope, &'static str)> + '_ {
         self.entries.iter().map(|e| (e.scope, e.id))
     }
+}
+
+/// The tab and pane keys came after many a `keymap.yaml`: unless the user
+/// moved one, it gives way to whatever else they put on its key.
+fn yields(e: &Entry) -> bool {
+    (e.id.starts_with("tab.") || e.id.starts_with("pane.")) && !e.changed()
+}
+
+/// Keys that do nothing until there is something for them to do (tab `n`), so
+/// hot keys and plugins may still be put on them.
+fn soft(e: &Entry) -> bool {
+    e.id.starts_with("tab.go_") && !e.changed()
 }
 
 /// A key as the documentation writes it: `shift-f`, not `F`.
@@ -1048,6 +1096,60 @@ mod tests {
                 let p = keys.press(Scope::Table, "pods", k(key));
                 assert_eq!(p, Press::plain(k(key)), "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn tab_and_pane_keys_are_free_in_every_view_and_preset() {
+        for preset in [Preset::K9s, Preset::Vim, Preset::Emacs] {
+            let keys = Keys::new(preset);
+            let ours = keys
+                .entries
+                .iter()
+                .filter(|e| e.id.starts_with("tab.") || e.id.starts_with("pane."));
+            for a in ours {
+                assert!(!a.keys.is_empty(), "{}", a.id);
+                for b in keys.entries.iter().filter(|b| b.id != a.id) {
+                    let clash = a
+                        .keys
+                        .iter()
+                        .any(|s| b.keys.iter().any(|t| t.keys().first() == s.keys().first()));
+                    assert!(
+                        !clash,
+                        "{preset:?}: {} and {} ({})",
+                        a.id,
+                        b.id,
+                        b.scope.name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn keymap_yaml_takes_a_tab_key_without_unbinding_it_first() {
+        let mut file = KeymapFile::default();
+        file.global
+            .insert("help".into(), Some(KeyList::One("f5".into())));
+        let (keys, problems) = Keys::load(Preset::K9s, &file);
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(keys.first(Scope::Global, "help").as_deref(), Some("f5"));
+        assert_eq!(keys.first(Scope::Global, "tab.go_5"), None);
+        assert_eq!(keys.first(Scope::Global, "tab.go_4").as_deref(), Some("f4"));
+    }
+
+    #[test]
+    fn unused_tab_numbers_stay_free_for_hot_keys() {
+        let keys = Keys::default();
+        for list in [keys.all_view_keys(), keys.builtin_keys()] {
+            assert!(
+                !list.iter().any(|k| k.eq_ignore_ascii_case("f1")),
+                "{list:?}"
+            );
+            assert!(
+                list.iter().any(|k| k.eq_ignore_ascii_case("alt-t")),
+                "{list:?}"
+            );
         }
     }
 

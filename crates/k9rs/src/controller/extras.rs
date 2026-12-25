@@ -77,7 +77,7 @@ impl AppController {
         self.open_helm_table(Page::Releases, scope, SharedHelm::default())
             .await;
         if let Some(f) = r.filter {
-            self.act(k9rs_core::Action::SetFilter(f));
+            self.ui(UiCmd::SetFilter(f));
         }
     }
 
@@ -87,6 +87,7 @@ impl AppController {
         listed: impl Into<Namespaces>,
         data: SharedHelm,
     ) {
+        let task_actions = self.task_actions();
         let listed: Namespaces = listed.into();
         let scope = listed.covering();
         let stores = [Driver::Secret, Driver::ConfigMap].map(helm_view::storage_gvr);
@@ -122,7 +123,7 @@ impl AppController {
             storage,
             data: data.clone(),
             client: live.session.client().clone(),
-            tx: self.actions.clone(),
+            tx: task_actions,
         }));
         let hints = helm_view::hints(&page, !self.state.read_only && helm_available());
         let revisions = match &page {
@@ -231,15 +232,12 @@ impl AppController {
         content: Content,
         follow: Option<helm_view::DiffSource>,
     ) {
+        let task_actions = self.task_actions();
         let (title, text, gutter) = helm_view::render(&release, &content);
         // A diff stays current while it is open.
         let feed = follow.map(|source| {
             let feed = DetailFeed::default();
-            let task = tokio::spawn(helm_view::follow_diff(
-                source,
-                feed.clone(),
-                self.actions.clone(),
-            ));
+            let task = tokio::spawn(helm_view::follow_diff(source, feed.clone(), task_actions));
             (feed, TaskGuard(task))
         });
         let (feed, task) = feed.unzip();
@@ -443,6 +441,7 @@ impl AppController {
         scope: Namespaces,
         only: Option<(Option<String>, String)>,
     ) {
+        let task_actions = self.task_actions();
         let Some(live) = &self.live else { return };
         let kinds: Vec<Gvr> = Xray::kinds(&live.discovery, &gvr)
             .into_iter()
@@ -466,7 +465,7 @@ impl AppController {
             .with_theme(self.cfg.theme.clone())
             .with_note(limits.note.clone());
         let tree = SharedTree::new(view);
-        let task = tokio::spawn(xray.run(tree.clone(), self.actions.clone()));
+        let task = tokio::spawn(xray.run(tree.clone(), task_actions));
         self.views.push(ViewState {
             task: Some(TaskGuard(task)),
             limits: Some(limits),
@@ -554,6 +553,7 @@ impl AppController {
 
     /// `shift-d` in a YAML view: diff against last-applied, and back.
     pub(super) fn toggle_diff(&mut self) {
+        let task_actions = self.task_actions();
         let Some(top) = self.views.last() else { return };
         let Some(obj) = top.detail.as_ref().map(|d| d.obj.clone()) else {
             return;
@@ -570,8 +570,7 @@ impl AppController {
             .map(|i| i.kind.clone())
             .unwrap_or_default();
         let client = live.session.client().clone();
-        let Some((diff, text, gutter)) =
-            LiveDiff::open(client, &top.gvr, kind, obj, self.actions.clone())
+        let Some((diff, text, gutter)) = LiveDiff::open(client, &top.gvr, kind, obj, task_actions)
         else {
             self.act(k9rs_core::Action::Status(
                 "no last-applied-configuration annotation".into(),
@@ -714,6 +713,7 @@ impl AppController {
 
     /// A background comparison has finished.
     pub(super) fn compared(&mut self, done: Compared) {
+        let task_actions = self.task_actions();
         self.compare.peers.extend(done.peers);
         let Some((_, _, cmd)) = self.compare.running.take_if(|(t, ..)| *t == done.token) else {
             return;
@@ -721,8 +721,7 @@ impl AppController {
         self.ui(UiCmd::CloseDialog(done.token));
         match done.result {
             Ok(d) => {
-                let (text, gutter, feed, follow) =
-                    live_pair(d.sides, &d.kind, self.actions.clone());
+                let (text, gutter, feed, follow) = live_pair(d.sides, &d.kind, task_actions);
                 // The sessions of other contexts live as long as the watches.
                 let sessions: Vec<Peer> = self.compare.peers.values().cloned().collect();
                 let task = tokio::spawn(async move {

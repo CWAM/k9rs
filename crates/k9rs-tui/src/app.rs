@@ -223,7 +223,7 @@ impl App {
         match action {
             Action::Quit => self.should_quit = true,
             Action::Tick => {}
-            _ => self.dirty = true,
+            _ => self.dirty |= self.root.redraws(action),
         }
         let follow_ups = self.root.handle_action(action);
         self.queue(follow_ups);

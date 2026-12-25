@@ -25,6 +25,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   which remains an optional fallback.
 - **Helm** releases (`:helm`), an **xray** tree (`:xray`), and **diffs** against
   last-applied or across namespaces and contexts (`:diff`).
+- **Tabs and split panes**, each with its own views, namespace and filter
+  (`alt-t`, `alt-v`, `alt-h`); `restore_tabs` reopens them.
 - **k9s plugins, skins and aliases**, imported on first run.
 - An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
   default.
@@ -135,7 +137,8 @@ The keys of `config.yaml` (`k9s:`) and of the per-context file:
 | `imageScans` | Not supported (`:warnings` says so when enabled) |
 
 k9rs-only settings go under `k9rs:` in `config.yaml`, for example
-`restore_port_forwards: true` to restart saved forwards on connect, `fps`,
+`restore_port_forwards: true` to restart saved forwards on connect,
+`restore_tabs: true` to remember tabs and panes per context, `fps`,
 `keymap: vim`, `debug: {image: …}` for debug containers,
 `allowReadOnlyOverride: true` to let `:readonly off` lift a configured
 `readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**).

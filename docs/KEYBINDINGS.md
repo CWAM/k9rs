@@ -14,7 +14,7 @@ and the footer and `?` show the keys in effect.
 | `:` | command prompt (`tab` completes, `up`/`down` history) |
 | `/` | filter (tables), search (text views) |
 | `esc` | clear the filter, else go back |
-| `q` | go back; quit at the top view |
+| `q` | go back; at the top view close the [pane or tab](#tabs-and-split-panes), else quit |
 | `ctrl-c` | quit |
 | `ctrl-p` | command palette (`ctrl-k` is taken by kill) |
 | `?` | help; again closes it |
@@ -27,6 +27,39 @@ and the footer and `?` show the keys in effect.
 While another program has the terminal (a shell, an editor, a foreground plugin,
 a credential prompt), `ctrl-c` is for that program and k9rs stays. A credential
 plugin still running a second later is interrupted again, then killed.
+
+## Tabs and split panes
+
+Each tab, and each pane of a split tab, has its own views, breadcrumbs, history,
+namespace and filter. Keys, the footer and commands act on the focused pane
+(thick frame); a mouse click focuses the pane or tab it lands on. A tab holds up
+to four panes, all side by side or all stacked (the last split decides). The tab
+bar appears with the second tab; `ui.crumbsless` hides it like the breadcrumbs.
+
+| Key | Command | Action | Id in `keymap.yaml` (`global`) |
+|---|---|---|---|
+| `alt-t` | `:tab [command]` | new tab with the current view, or with the command (`:tab pods kube-system`) | `tab.new` |
+| `alt-w` | `:tabclose` | close the tab; closing the last one quits | `tab.close` |
+| `}` / `{` | `:tabnext`, `:tabprev` | next / previous tab | `tab.next`, `tab.prev` |
+| `f1` … `f9` | `:tab <n>` | go to tab n | `tab.go_1` … `tab.go_9` |
+| `alt-v` | `:vsplit [command]` | split side by side | `pane.split_vertical` |
+| `alt-h` | `:split [command]` | split one above the other | `pane.split_horizontal` |
+| `alt-o` | `:focus` | focus the next pane | `pane.focus_next` |
+| `alt-q` | `:close` | close the pane (and its tab, if it was the only one) | `pane.close` |
+
+`q` at the bottom of a pane's views closes the pane (or tab) while there is more
+than one, and otherwise quits; `:q` always quits. A `keymap.yaml` entry that
+takes one of these keys for another action wins, with no need to unbind it
+first. `f1`…`f9` do nothing until
+there is a second tab, so hot keys and plugins may use them without
+`override: true` (with the tab present, a plugin without it does not get the
+key). On macOS the `alt` keys need the terminal to send Option as Meta.
+
+A context switch (`:ctx`, `alt-1`…`alt-9`, `@context`) applies to the whole app,
+as there is one cluster session: every tab and pane stays and shows the same kind
+in the new context, in its namespace. With `k9rs.restore_tabs: true` the tabs of
+each context are remembered in `state.yaml` (kind, namespace, filter and layout;
+drill-downs and object views are not) and opened again, instead.
 
 ## Tables
 
@@ -271,7 +304,7 @@ prompts and dialogs are not remappable.
 
 | Section | Action ids |
 |---|---|
-| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9` |
+| `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
@@ -311,6 +344,8 @@ and k9rs says so.
 |---|---|
 | `:<kind> [ns] [-n ns\|-A] [-l selector] [--fields sel] [@context] [/filter]` | list a kind (alias, plural, kind or GVR); arguments come in [any order](#command-arguments) |
 | `:ns [name[,name…]]`, `:ctx [name]` | namespaces, contexts (mark namespaces with `space`, then `enter`) |
+| `:tab [command\|n]`, `:tabclose`, `:tabnext`, `:tabprev` | [tabs](#tabs-and-split-panes) |
+| `:split [command]`, `:vsplit [command]`, `:focus`, `:close` | [split panes](#tabs-and-split-panes) |
 | `:pin [context]`, `:unpin [context]` | pin a context (the current one by default) to the next free `alt-1`…`alt-9`; `:ctx` then shows a `PIN` column |
 | `:pods ns1,ns2`, `-n ns1,ns2` | several namespaces in one table |
 | `:pods,svc,deploy [ns]`, `:workloads` | several kinds in one table; named groups are `k9rs.views` in `config.yaml`. Each row takes the keys and plugins of its own kind; `ctrl-d`, `r`, `ctrl-k`, `c`/`u` apply to marked rows of several kinds with one confirmation |

@@ -394,6 +394,20 @@ impl AppController {
     /// RBAC objects changed (or may have): bring the key hints, the badge and a
     /// degraded table up to date.
     pub(super) async fn on_permissions_changed(&mut self) {
+        let home = self.current_pane();
+        for id in self.other_panes() {
+            self.switch_pane(id);
+            self.refresh_permissions().await;
+        }
+        self.switch_pane(home);
+        self.refresh_permissions().await;
+        // The others may have set the header's badge.
+        if !self.other_panes().is_empty() {
+            self.focus_header();
+        }
+    }
+
+    async fn refresh_permissions(&mut self) {
         self.recheck_limits().await;
         let Some(ctx) = self.view_ctx() else { return };
         let Some(top) = self.views.last() else { return };
@@ -418,7 +432,7 @@ impl AppController {
     }
 
     /// The namespaces the top table lists.
-    fn top_listed(&self) -> Option<Namespaces> {
+    pub(super) fn top_listed(&self) -> Option<Namespaces> {
         let top = self.views.last()?;
         self.restrictions
             .get(&top.view_gvr)

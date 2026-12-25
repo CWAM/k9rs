@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use k9rs_config::state::{StateError, StateFile};
+use k9rs_config::state::{SavedTab, StateError, StateFile};
 
 /// The namespace (`all`, `ns` or `ns1,ns2`) last active on `context`.
 pub fn load(path: &Path, cluster: &str, context: &str) -> Option<String> {
@@ -49,6 +49,36 @@ pub fn save_view(path: &Path, cluster: &str, context: &str, view: &str) -> Resul
                 .or_insert(old)
                 .view,
         );
+    })
+}
+
+/// The tabs of `context` and the active one.
+pub fn load_tabs(path: &Path, cluster: &str, context: &str) -> (Vec<SavedTab>, usize) {
+    StateFile::load(path)
+        .ok()
+        .and_then(|s| s.context(cluster, context).cloned())
+        .map_or_else(Default::default, |c| (c.tabs, c.active_tab))
+}
+
+/// Remember the tabs of `context`.
+///
+/// # Errors
+/// [`StateError`] when the file cannot be read or written.
+pub fn save_tabs(
+    path: &Path,
+    cluster: &str,
+    context: &str,
+    tabs: &[SavedTab],
+    active: usize,
+) -> Result<(), StateError> {
+    StateFile::update(path, |st| {
+        let old = st.context(cluster, context).cloned().unwrap_or_default();
+        let entry = st
+            .contexts
+            .entry(format!("{cluster}/{context}"))
+            .or_insert(old);
+        entry.tabs = tabs.to_vec();
+        entry.active_tab = active;
     })
 }
 

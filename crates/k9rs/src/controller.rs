@@ -52,6 +52,7 @@ mod explain;
 mod extras;
 mod gaps;
 mod panels;
+mod panes;
 mod pins;
 mod reapply;
 mod recall;
@@ -104,6 +105,8 @@ pub struct ControllerConfig {
     pub json_pretty: bool,
     /// `k9rs.sparklines`: pod tables draw a CPU sparkline.
     pub sparklines: bool,
+    /// `k9rs.restore_tabs`: remember tabs and panes per context.
+    pub restore_tabs: bool,
     /// Frame rate, mouse and Ctrl-C of the configuration.
     pub options: k9rs_tui::LiveOptions,
     /// Hands changed `options` to the running application.
@@ -164,6 +167,7 @@ impl ControllerConfig {
             logger: Logger::default(),
             json_pretty: true,
             sparklines: false,
+            restore_tabs: false,
             options: k9rs_tui::LiveOptions::default(),
             tuner: None,
             theme: Theme::default(),
@@ -300,6 +304,9 @@ pub struct AppController {
     actions: UnboundedSender<Action>,
     live: Option<Live>,
     views: Vec<ViewState>,
+    /// Tabs and panes; `views`, `namespace`, `multi` and `histories` are
+    /// those of one of them.
+    panes: panes::Panes,
     /// The active namespace; all namespaces while [`Self::multi`] is set.
     namespace: Scope,
     /// Two or more selected namespaces, else empty.
@@ -389,6 +396,7 @@ impl AppController {
             actions,
             live: None,
             views: Vec::new(),
+            panes: panes::Panes::default(),
             namespace,
             multi,
             histories: HashMap::new(),
@@ -503,7 +511,13 @@ impl AppController {
 
     /// Handle one message.
     pub async fn handle(&mut self, msg: CtlMsg) {
+        self.dispatch(msg).await;
+        self.save_tabs();
+    }
+
+    async fn dispatch(&mut self, msg: CtlMsg) {
         match msg {
+            CtlMsg::Layout { layout, open } => self.apply_layout(layout, open).await,
             CtlMsg::Start => {
                 // First, so that connection errors are not overwritten.
                 self.flash_problems();
@@ -628,15 +642,21 @@ impl AppController {
     async fn start(&mut self) {
         let ctx = self.cfg.context.clone();
         match self.connect(ctx.as_deref()).await {
-            Ok(()) => self.open_initial().await,
+            Ok(()) => {
+                self.open_initial().await;
+            }
             Err(e) => self.connect_failed(ctx.as_deref(), &e),
         }
     }
 
-    async fn open_initial(&mut self) {
+    /// Open what a context starts with; `true` when that was its saved tabs.
+    async fn open_initial(&mut self) -> bool {
         // As k9s: `-c` wins the first time, then each context returns to the
         // view it was left in.
         let asked = !std::mem::replace(&mut self.started, true) && self.cfg.initial_explicit;
+        if !asked && self.restore_tabs().await {
+            return true;
+        }
         let first = (!asked)
             .then(|| self.last_view())
             .flatten()
@@ -645,6 +665,7 @@ impl AppController {
         if self.views.is_empty() {
             self.command("pods").await;
         }
+        false
     }
 
     async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
@@ -784,6 +805,7 @@ impl AppController {
         self.live = None;
         self.views.clear();
         self.ui(UiCmd::ResetAll);
+        self.collapse_panes();
         // The header keeps saying where we tried to go, not "-".
         let ctx = attempted
             .map(str::to_owned)
@@ -915,6 +937,7 @@ impl AppController {
         let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),
+            Command::Layout { op, then } => self.ui(UiCmd::Layout { op, then }),
             Command::Warnings => self.push_warnings(),
             Command::ReadOnly(arg) => self.read_only_command(arg),
             Command::Help => self.push_help(),
@@ -1424,6 +1447,22 @@ impl AppController {
                 "back / forward / visited views",
             ),
             ("{history.last}", "the previous view (again to come back)"),
+            (
+                "{tab.new} / {tab.close} (:tab, :tabclose)",
+                "new tab of this view / close the tab",
+            ),
+            (
+                "{tab.next} / {tab.prev}, {tab.go_1}-{tab.go_9}",
+                "next / previous tab, tab by number",
+            ),
+            (
+                "{pane.split_vertical} / {pane.split_horizontal} (:vsplit, :split)",
+                "split side by side / one above the other",
+            ),
+            (
+                "{pane.focus_next} / {pane.close} (:focus, :close)",
+                "focus the next pane / close the pane",
+            ),
             ("{palette}", "command palette"),
             ("{help} / {aliases}", "this help / aliases (again to close)"),
             (
@@ -1484,7 +1523,10 @@ impl AppController {
             ),
             ("{delete} / {edit} / …", "actions: see the footer"),
             ("{prompt.filter}", "filter (regex, !inverse, -l selector)"),
-            ("{view.back} / {view.quit}", "back / quit at the top"),
+            (
+                "{view.back} / {view.quit}",
+                "back / at the bottom: close the pane or tab, else quit",
+            ),
         ]
         .into_iter()
         .map(|(k, v)| {
@@ -1537,6 +1579,8 @@ impl AppController {
             return;
         }
         // Drop the old session cleanly: views (and their watches) first.
+        let others = self.other_specs();
+        self.drop_other_views();
         self.svc.reset();
         self.views.clear();
         self.filters.clear();
@@ -1553,9 +1597,15 @@ impl AppController {
         }));
         match self.connect(Some(name)).await {
             Ok(()) => {
-                match then {
-                    Some(r) => self.open_resource_cmd(r).await,
+                let restored = match then {
+                    Some(r) => {
+                        self.open_resource_cmd(r).await;
+                        false
+                    }
                     None => Box::pin(self.open_initial()).await,
+                };
+                if !restored {
+                    Box::pin(self.reopen_others(others)).await;
                 }
                 self.sync_kubectl_context(name);
             }
@@ -1991,6 +2041,7 @@ impl AppController {
         container: Option<String>,
         previous: bool,
     ) {
+        let task_actions = self.task_actions();
         let Some(live) = &self.live else { return };
         let client = live.session.client().clone();
         let request = if gvr.is_core() && gvr.resource == "pods" {
@@ -2040,7 +2091,7 @@ impl AppController {
             window,
             &self.cfg.theme,
             self.cfg.json_pretty,
-            self.actions.clone(),
+            task_actions,
         );
         let place = self
             .live
@@ -2074,6 +2125,7 @@ impl AppController {
 
     /// A time-window key in the log view: read again with the new window.
     fn restart_logs(&mut self, window: logs::Window) {
+        let task_actions = self.task_actions();
         let (Some(live), Some(top)) = (&self.live, self.views.last_mut()) else {
             return;
         };
@@ -2082,7 +2134,7 @@ impl AppController {
                 live.session.client(),
                 &self.cfg.logger,
                 window,
-                self.actions.clone(),
+                task_actions,
             );
         }
     }

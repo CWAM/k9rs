@@ -1,12 +1,15 @@
 //! [`Shell`]: the root component wiring header, crumbs, the view stack, the
 //! prompt, the flash line and the footer together.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use k9rs_core::{Action, Key, KeyCode};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::widgets::Block;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Paragraph};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::chrome::{
     ChromeOptions, Flash, FlashLevel, Header, draw_crumbs, draw_footer, frame_block, titled_block,
@@ -14,6 +17,7 @@ use crate::chrome::{
 use crate::component::{Component, KeyHint, Selection};
 use crate::input::MouseInput;
 use crate::keymap::{Keymap, Lookup, ids};
+use crate::layout::{self, PaneId, Split};
 use crate::prompt::{Prompt, PromptMode};
 use crate::theme::Theme;
 use crate::view_stack::ViewStack;
@@ -21,8 +25,19 @@ use crate::view_stack::ViewStack;
 /// How the flash line of a filter that does not parse starts.
 const FILTER_ERROR: &str = "filter:";
 
+/// The views of one pane.
+#[derive(Default)]
+struct Pane {
+    stack: ViewStack,
+    filter_active: bool,
+}
+
 /// The whole screen. The application pushes views with [`Shell::push`] and feeds
 /// it actions; it returns `Command` actions (from the prompt) as follow-ups.
+///
+/// Tabs and split panes: each pane of the [`layout::Layout`] has its own view
+/// stack. Keys go to the focused pane; data goes to all of them, and only the
+/// panes of the active tab are drawn.
 ///
 /// Key routing: an open prompt gets every key and every paste. Otherwise the
 /// global bindings (`:`, `/`, Esc) are checked, then the top view gets the key.
@@ -30,12 +45,15 @@ const FILTER_ERROR: &str = "filter:";
 pub struct Shell {
     /// Header (set `header.info` directly).
     pub header: Header,
-    stack: ViewStack,
+    layout: layout::Layout,
+    panes: HashMap<PaneId, Pane>,
+    /// Where the panes and tab labels were drawn, for mouse clicks.
+    pane_areas: Vec<(PaneId, Rect)>,
+    tab_areas: Vec<(usize, Rect)>,
     prompt: Prompt,
     flash: Flash,
     theme: Theme,
     keymap: Arc<Keymap>,
-    filter_active: bool,
     options: ChromeOptions,
     full_screen: bool,
     extra_hints: Vec<KeyHint>,
@@ -51,12 +69,14 @@ impl Shell {
     pub fn new(keymap: Arc<Keymap>, theme: Theme) -> Self {
         Self {
             header: Header::new(),
-            stack: ViewStack::new(),
+            layout: layout::Layout::default(),
+            panes: HashMap::from([(0, Pane::default())]),
+            pane_areas: Vec::new(),
+            tab_areas: Vec::new(),
             prompt: Prompt::new(),
             flash: Flash::default(),
             theme,
             keymap,
-            filter_active: false,
             options: ChromeOptions::default(),
             full_screen: false,
             extra_hints: Vec::new(),
@@ -84,10 +104,66 @@ impl Shell {
         self.full_screen = on;
     }
 
-    /// Replace the text of the top view in place, keeping its scroll position.
-    /// `false` when it is not a text view.
-    pub fn replace_top_text(&mut self, text: &str) -> bool {
-        self.stack.replace_top_text(text)
+    /// The tabs and panes.
+    pub fn layout(&self) -> &layout::Layout {
+        &self.layout
+    }
+
+    /// Change the tabs and panes. New panes are empty: push a view into each
+    /// of the returned ids before the next draw. The views of closed panes are
+    /// dropped.
+    pub fn set_layout(&mut self, layout: layout::Layout) -> Vec<PaneId> {
+        let new: Vec<PaneId> = layout
+            .panes()
+            .filter(|p| !self.panes.contains_key(p))
+            .collect();
+        for id in &new {
+            self.panes.insert(*id, Pane::default());
+        }
+        self.panes.retain(|id, _| layout.contains(*id));
+        self.layout = layout;
+        self.pane_areas.clear();
+        self.tab_areas.clear();
+        new
+    }
+
+    fn focused(&self) -> Option<&Pane> {
+        self.panes.get(&self.layout.focused())
+    }
+
+    fn stack(&self) -> Option<&ViewStack> {
+        self.focused().map(|p| &p.stack)
+    }
+
+    fn pane_mut(&mut self) -> Option<&mut Pane> {
+        self.panes.get_mut(&self.layout.focused())
+    }
+
+    fn send_focused(&mut self, action: &Action) -> Vec<Action> {
+        self.pane_mut()
+            .map_or_else(Vec::new, |p| p.stack.handle_action(action))
+    }
+
+    /// Data goes to every pane; hidden ones may not ask for a redraw.
+    fn broadcast(&mut self, action: &Action) -> Vec<Action> {
+        let visible = self.layout.visible();
+        let mut out = Vec::new();
+        for (id, pane) in &mut self.panes {
+            let mut replies = pane.stack.handle_action(action);
+            if !visible.contains(id) {
+                replies.retain(|r| *r != Action::Render);
+            }
+            out.extend(replies);
+        }
+        out
+    }
+
+    /// Replace the text of the top view of `pane` in place, keeping its scroll
+    /// position. `false` when it is not a text view.
+    pub fn replace_top_text_in(&mut self, pane: PaneId, text: &str) -> bool {
+        self.panes
+            .get_mut(&pane)
+            .is_some_and(|p| p.stack.replace_top_text(text))
     }
 
     /// Footer hints appended after the top view's own (action keys, plugin keys).
@@ -115,12 +191,20 @@ impl Shell {
         self.prompt.open(PromptMode::Command, text);
     }
 
-    /// Drop every view, keeping the header, prompt completions and flash line.
-    /// Push a view before the next draw.
+    /// Drop every view of the focused pane, keeping the header, prompt
+    /// completions and flash line. Push a view before the next draw.
     pub fn reset_views(&mut self) {
-        self.filter_active = false;
-        self.extra_hints.clear();
-        self.stack = ViewStack::new();
+        self.reset_views_in(self.layout.focused());
+    }
+
+    /// [`Self::reset_views`] for any pane.
+    pub fn reset_views_in(&mut self, pane: PaneId) {
+        if pane == self.layout.focused() {
+            self.extra_hints.clear();
+        }
+        if let Some(p) = self.panes.get_mut(&pane) {
+            *p = Pane::default();
+        }
     }
 
     /// Replace the theme of the chrome. Views keep the theme they were built with.
@@ -128,23 +212,48 @@ impl Shell {
         self.theme = theme;
     }
 
-    /// Push a view on top of the stack (a fresh view clears the filter state).
+    /// Push a view on top of the focused pane's stack (a fresh view clears the
+    /// filter state).
     pub fn push(&mut self, view: Box<dyn Component>) {
-        self.filter_active = false;
-        self.flash.clear_prefix(FILTER_ERROR);
-        self.stack.push(view);
+        self.push_in(self.layout.focused(), view);
     }
 
-    /// Pop the top view (never the last one).
+    /// [`Self::push`] for any pane.
+    pub fn push_in(&mut self, pane: PaneId, view: Box<dyn Component>) {
+        self.flash.clear_prefix(FILTER_ERROR);
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.filter_active = false;
+            p.stack.push(view);
+        }
+    }
+
+    /// Pop the top view of the focused pane (never the last one).
     pub fn pop(&mut self) -> bool {
-        self.filter_active = false;
-        self.flash.clear_prefix(FILTER_ERROR);
-        self.stack.pop().is_some()
+        self.pop_in(self.layout.focused())
     }
 
-    /// Number of views on the stack.
+    /// [`Self::pop`] for any pane.
+    pub fn pop_in(&mut self, pane: PaneId) -> bool {
+        self.flash.clear_prefix(FILTER_ERROR);
+        self.panes.get_mut(&pane).is_some_and(|p| {
+            p.filter_active = false;
+            p.stack.pop().is_some()
+        })
+    }
+
+    /// Number of views on the focused pane's stack.
     pub fn depth(&self) -> usize {
-        self.stack.len()
+        self.stack().map_or(0, ViewStack::len)
+    }
+
+    /// Filter the top view of `pane`, as the filter prompt would.
+    pub fn set_filter_in(&mut self, pane: PaneId, text: &str) -> Vec<Action> {
+        let mut out = Vec::new();
+        if let Some(p) = self.panes.get_mut(&pane) {
+            p.filter_active = !text.is_empty();
+            out = p.stack.handle_action(&Action::SetFilter(text.to_owned()));
+        }
+        out
     }
 
     /// Mutable access to the prompt (to inject completions).
@@ -176,23 +285,27 @@ impl Shell {
                 }
                 ids::FILTER => {
                     self.prompt.open(PromptMode::Filter, "");
-                    self.filter_active = true;
+                    if let Some(p) = self.pane_mut() {
+                        p.filter_active = true;
+                    }
                     return vec![Action::Render];
                 }
-                ids::BACK if key.code == KeyCode::Esc && !self.stack.owns_escape() => {
+                ids::BACK
+                    if key.code == KeyCode::Esc
+                        && !self.stack().is_some_and(ViewStack::owns_escape) =>
+                {
                     // A view may have been opened with a filter already set.
-                    let filtered = self.stack.selection().is_some_and(|s| !s.filter.is_empty());
+                    let filtered = self.selection().is_some_and(|s| !s.filter.is_empty());
                     // A view that keeps track of its filter knows best.
-                    let active = self
-                        .stack
-                        .filter_text()
-                        .map_or(self.filter_active, |f| !f.is_empty());
+                    let active = self.focused().is_some_and(|p| {
+                        p.stack
+                            .filter_text()
+                            .map_or(p.filter_active, |f| !f.is_empty())
+                    });
                     if active || filtered {
-                        self.filter_active = false;
                         self.flash.clear_prefix(FILTER_ERROR);
                         return self
-                            .stack
-                            .handle_action(&Action::SetFilter(String::new()))
+                            .set_filter_in(self.layout.focused(), "")
                             .into_iter()
                             .chain([Action::Render])
                             .collect();
@@ -203,7 +316,7 @@ impl Shell {
                 _ => {}
             }
         }
-        self.stack.handle_action(&Action::Key(key))
+        self.send_focused(&Action::Key(key))
     }
 
     /// Prompt output: `SetFilter` goes to the top view; the rest bubbles up.
@@ -212,12 +325,11 @@ impl Shell {
         for a in out {
             match a {
                 Action::SetFilter(ref text) => {
-                    self.filter_active = !text.is_empty();
                     // The view repeats the error if the new text is still bad.
                     // Flash it right here: a queued `Action::Error` could land
                     // after a later, valid keystroke and stay on screen.
                     self.flash.clear_prefix(FILTER_ERROR);
-                    for r in self.stack.handle_action(&a) {
+                    for r in self.set_filter_in(self.layout.focused(), text) {
                         match r {
                             Action::Error(e) => self.flash.set(FlashLevel::Error, e),
                             other => result.push(other),
@@ -237,7 +349,7 @@ impl Component for Shell {
             Action::Key(k) => self.on_key(*k),
             Action::ConnState(c) => {
                 self.header.set_conn(c.clone());
-                self.stack.handle_action(action)
+                self.broadcast(action)
             }
             Action::Status(s) => {
                 self.flash.set(FlashLevel::Info, s.clone());
@@ -248,23 +360,30 @@ impl Component for Shell {
                 vec![Action::Render]
             }
             Action::Tick => {
-                let mut out = self.stack.handle_action(action);
+                let mut out = self.broadcast(action);
                 if self.flash.tick() {
                     out.push(Action::Render);
                 }
                 out
             }
+            a if ViewStack::is_broadcast(a) => self.broadcast(action),
             // Prompt output is routed already; a stray one from elsewhere goes to the top view.
-            _ => self.stack.handle_action(action),
+            _ => self.send_focused(action),
         }
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         frame.render_widget(Block::new().style(self.theme.body), area);
-        if self.full_screen {
+        self.pane_areas.clear();
+        self.tab_areas.clear();
+        let split = self.layout.visible().len() > 1;
+        if self.full_screen && !split {
             let [body, status] =
                 Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
-            self.stack.draw(frame, body);
+            self.pane_areas.push((self.layout.focused(), body));
+            if let Some(p) = self.pane_mut() {
+                p.stack.draw(frame, body);
+            }
             if self.prompt.is_active() {
                 self.prompt.draw(frame, status, &self.theme);
             } else {
@@ -277,9 +396,13 @@ impl Component for Shell {
         } else {
             self.header.height()
         };
-        let crumbs_height = u16::from(!self.options.crumbsless);
-        let [header, crumbs, body, status, footer] = Layout::vertical([
+        // The tab bar is breadcrumb-like chrome: `crumbsless` hides it too.
+        let tabs_height = u16::from(!self.options.crumbsless && self.layout.tabs().len() > 1);
+        // Split panes have their own breadcrumbs.
+        let crumbs_height = u16::from(!self.options.crumbsless && !split);
+        let [header, tabs, crumbs, body, status, footer] = Layout::vertical([
             Constraint::Length(header_height),
+            Constraint::Length(tabs_height),
             Constraint::Length(crumbs_height),
             Constraint::Min(0),
             Constraint::Length(1),
@@ -289,16 +412,15 @@ impl Component for Shell {
         if header_height > 0 {
             self.header.draw(frame, header, &self.theme);
         }
-        if crumbs_height > 0 {
-            draw_crumbs(frame, crumbs, &self.stack.titles(), &self.theme);
+        if tabs_height > 0 {
+            self.draw_tabs(frame, tabs);
         }
-        let block = match self.stack.frame_title(&self.theme) {
-            Some(title) => titled_block(title, &self.theme),
-            None => frame_block(&self.stack.title(), &self.theme),
-        };
-        let inner = block.inner(body);
-        frame.render_widget(block, body);
-        self.stack.draw(frame, inner);
+        if crumbs_height > 0
+            && let Some(stack) = self.stack()
+        {
+            draw_crumbs(frame, crumbs, &stack.titles(), &self.theme);
+        }
+        self.draw_panes(frame, body);
         if self.prompt.is_active() {
             self.prompt.draw(frame, status, &self.theme);
         } else {
@@ -307,7 +429,7 @@ impl Component for Shell {
         // View-specific action and plugin keys first: they are what the footer
         // drops last on narrow terminals.
         let mut hints = self.extra_hints.clone();
-        let mut own = self.stack.hints();
+        let mut own = self.stack().map_or_else(Vec::new, ViewStack::hints);
         own.extend([
             KeyHint::new(first_key(&self.keymap, ids::COMMAND), "cmd"),
             KeyHint::new(first_key(&self.keymap, ids::FILTER), "filter"),
@@ -339,39 +461,126 @@ impl Component for Shell {
         if self.prompt.is_active() {
             return Vec::new();
         }
-        self.stack.handle_mouse(event)
+        if let MouseInput::Click { col, row } = *event {
+            let at = Position::new(col, row);
+            if let Some((i, _)) = self.tab_areas.iter().find(|(_, a)| a.contains(at)) {
+                let mut layout = self.layout.clone();
+                if layout.apply(layout::LayoutOp::GoTab(i + 1)) {
+                    self.set_layout(layout);
+                }
+                return vec![Action::Render];
+            }
+            // A click focuses the pane it lands in.
+            if let Some((id, _)) = self.pane_areas.iter().find(|(_, a)| a.contains(at)) {
+                self.layout.focus(*id);
+            }
+        }
+        self.pane_mut()
+            .map_or_else(Vec::new, |p| p.stack.handle_mouse(event))
     }
 
     fn column_choices(&self) -> Option<Vec<(String, bool)>> {
-        self.stack.column_choices()
+        self.stack().and_then(ViewStack::column_choices)
     }
 
     fn set_column_layout(&mut self, layout: Option<k9rs_config::state::ColumnLayout>) {
-        self.stack.set_column_layout(layout);
+        if let Some(p) = self.pane_mut() {
+            p.stack.set_column_layout(layout);
+        }
     }
 
     fn resort(&mut self, view: &k9rs_core::Gvr, column: &str, descending: bool) {
-        self.stack.resort(view, column, descending);
+        for p in self.panes.values_mut() {
+            p.stack.resort(view, column, descending);
+        }
     }
 
     fn set_keymap(&mut self, table: &std::sync::Arc<crate::Keymap>) {
-        self.stack.set_keymap(table);
+        for p in self.panes.values_mut() {
+            p.stack.set_keymap(table);
+        }
     }
 
     fn set_mouse(&mut self, on: bool) {
-        self.stack.set_mouse(on);
+        for p in self.panes.values_mut() {
+            p.stack.set_mouse(on);
+        }
     }
 
     fn title(&self) -> String {
-        self.stack.title()
+        self.stack().map_or_else(String::new, ViewStack::title)
     }
 
     fn export_csv(&self) -> Option<String> {
-        self.stack.export_csv()
+        self.stack().and_then(ViewStack::export_csv)
     }
 
     fn selection(&self) -> Option<Selection> {
-        self.stack.selection()
+        self.stack().and_then(ViewStack::selection)
+    }
+}
+
+impl Shell {
+    /// `1 pods  2 deployments(web)`, the active one highlighted.
+    fn draw_tabs(&mut self, frame: &mut Frame, area: Rect) {
+        let mut spans = Vec::new();
+        let mut x = area.x;
+        for (i, tab) in self.layout.tabs().iter().enumerate() {
+            let title = self
+                .panes
+                .get(&tab.focused())
+                .map_or_else(String::new, |p| p.stack.title());
+            let text = format!(" {} {title} ", i + 1);
+            let width = u16::try_from(text.width()).unwrap_or(u16::MAX);
+            let style = if i == self.layout.active() {
+                self.theme.crumb_active
+            } else {
+                self.theme.crumb
+            };
+            let shown = Rect::new(x, area.y, width, 1).intersection(area);
+            self.tab_areas.push((i, shown));
+            x = x.saturating_add(width).saturating_add(1);
+            spans.push(Span::styled(text, style));
+            spans.push(Span::raw(" "));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    /// The panes of the active tab, each in its frame.
+    fn draw_panes(&mut self, frame: &mut Frame, body: Rect) {
+        let tab = self.layout.tab();
+        let (ids, focused) = (tab.panes().to_vec(), tab.focused());
+        let shares = vec![Constraint::Fill(1); ids.len()];
+        let areas = match tab.split() {
+            Split::SideBySide => Layout::horizontal(shares),
+            Split::Stacked => Layout::vertical(shares),
+        }
+        .split(body);
+        let split = ids.len() > 1;
+        for (id, mut area) in ids.into_iter().zip(areas.iter().copied()) {
+            self.pane_areas.push((id, area));
+            let Some(pane) = self.panes.get_mut(&id) else {
+                continue;
+            };
+            if split && !self.options.crumbsless {
+                let [crumbs, rest] =
+                    Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+                draw_crumbs(frame, crumbs, &pane.stack.titles(), &self.theme);
+                area = rest;
+            }
+            let mut block = match pane.stack.frame_title(&self.theme) {
+                Some(title) => titled_block(title, &self.theme),
+                None => frame_block(&pane.stack.title(), &self.theme),
+            };
+            if split && id == focused {
+                block = block
+                    .border_style(self.theme.border_focus)
+                    .border_type(BorderType::Thick);
+            }
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            pane.stack.draw(frame, inner);
+        }
     }
 }
 
@@ -385,6 +594,7 @@ fn first_key(map: &Keymap, id: &str) -> String {
 mod tests {
     use super::*;
     use crate::detail::DetailView;
+    use crate::layout::{LayoutOp, Split};
     use crate::table_view::TableView;
     use k9rs_core::{CellValue, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row};
     use k9rs_testkit::render_to_string;
@@ -580,5 +790,64 @@ mod tests {
         // Frame starts below the header (2) and crumbs (1): row 3.
         assert_eq!(buf[(0, 3)].fg, ratatui::style::Color::Red);
         assert_eq!(buf[(3, 3)].fg, ratatui::style::Color::Green);
+    }
+
+    fn screen(s: &mut Shell) -> String {
+        render_to_string(100, 12, |f| s.draw(f, f.area()))
+    }
+
+    /// Apply `op` and give new panes a text view called `title`.
+    fn layout(s: &mut Shell, op: LayoutOp, title: &str) {
+        let mut l = s.layout().clone();
+        assert!(l.apply(op), "{op:?}");
+        for id in s.set_layout(l) {
+            let view = DetailView::new(title, "text", Arc::new(Keymap::detail()));
+            s.push_in(id, Box::new(view));
+        }
+    }
+
+    #[test]
+    fn the_tab_bar_appears_with_a_second_tab_and_goes_with_crumbsless() {
+        let mut s = shell();
+        assert!(!screen(&mut s).contains(" 1 pods"));
+        layout(&mut s, LayoutOp::NewTab, "second");
+        let out = screen(&mut s);
+        assert!(
+            out.contains(" 1 pods  ") && out.contains(" 2 second"),
+            "{out}"
+        );
+        assert!(!out.contains("web"), "the other tab is not drawn: {out}");
+        s.toggle_crumbs();
+        assert!(!screen(&mut s).contains(" 2 second"));
+    }
+
+    #[test]
+    fn split_panes_are_both_drawn_and_keys_follow_the_focus() {
+        let mut s = shell();
+        layout(&mut s, LayoutOp::Split(Split::SideBySide), "second");
+        let out = screen(&mut s);
+        assert!(out.contains("web") && out.contains("second"), "{out}");
+        assert_eq!(s.title(), "second");
+        // The filter goes to the focused pane only.
+        s.handle_action(&key('/'));
+        s.handle_action(&key('x'));
+        s.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        assert!(screen(&mut s).contains("web"));
+        assert!(s.title().contains("/x"), "{}", s.title());
+        // A click in the left pane focuses it.
+        s.handle_mouse(&MouseInput::Click { col: 5, row: 6 });
+        assert_eq!(s.title(), "pods");
+        s.handle_mouse(&MouseInput::Click { col: 80, row: 6 });
+        assert!(s.title().starts_with("second"));
+    }
+
+    #[test]
+    fn data_reaches_background_tabs_without_asking_for_a_redraw() {
+        let mut s = shell();
+        layout(&mut s, LayoutOp::NewTab, "second");
+        let delta = Action::TableDelta(gvr(), Delta::reset(Vec::new()));
+        assert!(s.handle_action(&delta).is_empty());
+        layout(&mut s, LayoutOp::PrevTab, "");
+        assert!(!screen(&mut s).contains("web"), "the delta was applied");
     }
 }

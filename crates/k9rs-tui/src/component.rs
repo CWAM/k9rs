@@ -59,6 +59,12 @@ pub trait Component {
     /// `Action::Render` from `Tick` handling to request a redraw.
     fn handle_action(&mut self, action: &Action) -> Vec<Action>;
 
+    /// Can `action` change what is on screen? `false` saves the redraw for
+    /// data that only reaches hidden views.
+    fn redraws(&self, _action: &Action) -> bool {
+        true
+    }
+
     /// Draw into `area` of `frame`.
     fn draw(&mut self, frame: &mut Frame, area: Rect);
 

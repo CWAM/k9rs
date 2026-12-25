@@ -18,7 +18,7 @@
 //! While a dialog is open it owns every key and paste. While an action is being
 //! prepared ([`UiCmd::Busy`]) keys are dropped; Esc cancels the action.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,10 +28,11 @@ use k9rs_tui::DetailFeed;
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
 use k9rs_tui::keymap::normalize;
+use k9rs_tui::layout::Layout;
 use k9rs_tui::syntax::{Language, SyntaxHighlighter};
 use k9rs_tui::{
     ColumnsDialog, Component, DetailView, Dialog, DialogEvent, DialogValue, KeyHint, Keymap,
-    PromptMode, Selection, Shell, TableView, Theme,
+    LayoutOp, PaneId, PromptMode, Selection, Shell, Split, TableView, Theme,
 };
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -108,6 +109,23 @@ impl ViewMeta {
     }
 }
 
+/// The bookkeeping of one pane.
+struct PaneViews {
+    views: Vec<ViewMeta>,
+    /// Only the placeholder: the first real view replaces it, so the depth
+    /// matches the controller's view list.
+    fresh: bool,
+}
+
+impl PaneViews {
+    fn placeholder() -> Self {
+        Self {
+            views: vec![ViewMeta::new(Kind::Detail)],
+            fresh: true,
+        }
+    }
+}
+
 /// How to build the next table view.
 #[derive(Default)]
 struct Prepared {
@@ -119,17 +137,41 @@ struct Prepared {
     saved: Vec<String>,
 }
 
+/// Default key, action id and effect of the tab and pane keys.
+const LAYOUT_KEYS: [(&str, &str, LayoutOp); 8] = [
+    ("alt-t", "tab.new", LayoutOp::NewTab),
+    ("alt-w", "tab.close", LayoutOp::CloseTab),
+    ("}", "tab.next", LayoutOp::NextTab),
+    ("{", "tab.prev", LayoutOp::PrevTab),
+    (
+        "alt-v",
+        "pane.split_vertical",
+        LayoutOp::Split(Split::SideBySide),
+    ),
+    (
+        "alt-h",
+        "pane.split_horizontal",
+        LayoutOp::Split(Split::Stacked),
+    ),
+    ("alt-o", "pane.focus_next", LayoutOp::FocusNext),
+    ("alt-q", "pane.close", LayoutOp::ClosePane),
+];
+
 /// See the module docs.
 pub struct Root {
     shell: Shell,
-    views: Vec<ViewMeta>,
-    fresh: bool,
+    /// Parallel to the view stacks of the shell.
+    panes: HashMap<PaneId, PaneViews>,
+    /// The pane the controller's view commands are about.
+    target: PaneId,
     ctl: UnboundedSender<CtlMsg>,
     ui_rx: UnboundedReceiver<UiCmd>,
     table_map: Arc<Keymap>,
     detail_map: Arc<Keymap>,
     logs_map: Arc<Keymap>,
     keys: Arc<Keys>,
+    /// Follow-ups of controller commands, for the next action.
+    later: Vec<Action>,
     /// The press being handled, for the keys the views pass back.
     press: Option<Press>,
     /// The environment `ctrl-s` finds the screen dump directory in.
@@ -177,16 +219,15 @@ impl Root {
         ));
         Self {
             shell,
-            views: vec![ViewMeta::new(Kind::Detail)],
-            // The first real view replaces the placeholder, so the root's depth
-            // matches the controller's view list.
-            fresh: true,
+            panes: HashMap::from([(0, PaneViews::placeholder())]),
+            target: 0,
             ctl,
             ui_rx,
             table_map,
             detail_map,
             logs_map,
             keys: Arc::default(),
+            later: Vec::new(),
             press: None,
             screen_dumps: None,
             theme,
@@ -227,12 +268,12 @@ impl Root {
 
     fn sync_full_screen(&mut self) {
         let text = self
-            .views
-            .last()
+            .top()
             .is_some_and(|v| matches!(v.kind, Kind::Detail | Kind::Log));
         // Not the "connecting" placeholder.
+        let fresh = self.focused_pane().is_none_or(|p| p.fresh);
         self.shell
-            .set_full_screen(self.prefs.full_screen && text && !self.fresh);
+            .set_full_screen(self.prefs.full_screen && text && !fresh);
     }
 
     /// Keep the terminal title in step with the context and namespace.
@@ -321,16 +362,112 @@ impl Root {
         !self.modals.is_empty()
     }
 
+    fn focused(&self) -> PaneId {
+        self.shell.layout().focused()
+    }
+
+    fn focused_pane(&self) -> Option<&PaneViews> {
+        self.panes.get(&self.focused())
+    }
+
+    /// The view with the keys.
+    fn top(&self) -> Option<&ViewMeta> {
+        self.focused_pane()?.views.last()
+    }
+
+    fn top_mut(&mut self, pane: PaneId) -> Option<&mut ViewMeta> {
+        self.panes.get_mut(&pane)?.views.last_mut()
+    }
+
+    /// The view of any pane whose table listens on `gvr`.
+    fn view_mut(&mut self, gvr: &Gvr) -> Option<&mut ViewMeta> {
+        self.panes
+            .values_mut()
+            .flat_map(|p| &mut p.views)
+            .find(|m| m.gvr.as_ref() == Some(gvr))
+    }
+
+    fn placeholder_view(&self) -> Box<dyn Component> {
+        Box::new(
+            DetailView::new("k9rs", "Connecting…\n\nq quits", self.detail_map.clone())
+                .with_theme(self.theme.clone()),
+        )
+    }
+
     fn push(&mut self, meta: ViewMeta, view: Box<dyn Component>) {
-        if self.fresh {
+        let target = self.target;
+        let Some(pane) = self.panes.get_mut(&target) else {
+            // Closed while the controller was opening this.
+            return;
+        };
+        if std::mem::replace(&mut pane.fresh, false) {
             // The header (session info, connection badge) outlives the views.
-            self.shell.reset_views();
-            self.views.clear();
-            self.fresh = false;
+            self.shell.reset_views_in(target);
+            pane.views.clear();
         }
-        self.shell.push(view);
-        self.views.push(meta);
+        pane.views.push(meta);
+        self.shell.push_in(target, view);
         self.sync_hints();
+    }
+
+    /// Bring the views in step with the shell's tabs and panes.
+    fn set_layout(&mut self, layout: Layout) {
+        for id in self.shell.set_layout(layout) {
+            let view = self.placeholder_view();
+            self.shell.push_in(id, view);
+        }
+        self.sync_panes();
+    }
+
+    fn sync_panes(&mut self) {
+        let layout = self.shell.layout();
+        self.panes.retain(|id, _| layout.contains(*id));
+        for id in layout.panes() {
+            self.panes.entry(id).or_insert_with(PaneViews::placeholder);
+        }
+    }
+
+    /// Change the tabs and panes and tell the controller; `then` is the
+    /// command for a new pane.
+    fn layout_op(&mut self, op: LayoutOp, then: Option<String>) -> Vec<Action> {
+        let mut layout = self.shell.layout().clone();
+        if !layout.apply(op) {
+            let why = match op {
+                LayoutOp::GoTab(n) if n > layout.tabs().len() => format!("no tab {n}"),
+                LayoutOp::Split(_) => "no room for another pane".to_owned(),
+                LayoutOp::CloseTab | LayoutOp::ClosePane => return vec![Action::Quit],
+                _ => return Vec::new(),
+            };
+            return vec![Action::Status(why)];
+        }
+        self.snapshot();
+        let new = layout.panes().find(|p| !self.panes.contains_key(p));
+        self.set_layout(layout);
+        self.layout_changed(new.map(|id| (id, then)));
+        vec![Action::Render]
+    }
+
+    /// The focus or the panes changed.
+    fn layout_changed(&mut self, open: Option<(PaneId, Option<String>)>) {
+        self.sync_panes();
+        self.sync_hints();
+        let _ = self.ctl.send(CtlMsg::Layout {
+            layout: self.shell.layout().clone(),
+            open,
+        });
+    }
+
+    /// The keys that work on tabs and panes, from every view.
+    fn layout_key(&mut self, press: &Press) -> Option<Vec<Action>> {
+        let k = normalize(press.key);
+        let is = |spec: &str, id: &str| press.allows(id) && actions::single_key(spec) == Some(k);
+        if let Some((_, _, op)) = LAYOUT_KEYS.iter().find(|(spec, id, _)| is(spec, id)) {
+            return Some(self.layout_op(*op, None));
+        }
+        // With no tab `n` the key is left to the view (and to plugins).
+        let tabs = self.shell.layout().tabs().len();
+        let n = (1..=tabs.min(9)).find(|n| is(&format!("f{n}"), &format!("tab.go_{n}")))?;
+        (tabs > 1).then(|| self.layout_op(LayoutOp::GoTab(n), None))
     }
 
     fn sync_hints(&mut self) {
@@ -347,16 +484,16 @@ impl Root {
                 KeyHint::new(h.short_cut.to_lowercase(), what.clone())
             })
             .collect();
-        hints.extend(self.views.last().into_iter().flat_map(|v| v.hints.clone()));
+        hints.extend(self.top().into_iter().flat_map(|v| v.hints.clone()));
         self.shell.set_extra_hints(hints);
-        if let Some(v) = self.views.last() {
-            let (keys, scope) = (self.keys.clone(), v.kind.scope());
+        if let Some(kind) = self.top().map(|v| v.kind) {
+            let (keys, scope) = (self.keys.clone(), kind.scope());
             self.shell
                 .set_relabel(Arc::new(move |hint| keys.relabel(scope, hint)));
         }
         self.sync_full_screen();
-        if let Some(v) = self.views.last() {
-            self.shell.prompt_mut().set_saved_filters(&v.saved);
+        if let Some(saved) = self.top().map(|v| v.saved.clone()) {
+            self.shell.prompt_mut().set_saved_filters(&saved);
         }
     }
 
@@ -374,22 +511,21 @@ impl Root {
 
     /// The shell owns the view; replace it in place (keeps depth).
     fn replace_detail(&mut self, text: String, gutter: Option<Gutter>, feed: Option<DetailFeed>) {
-        let title = self
-            .views
-            .last()
-            .map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
-        // In place, so that the scroll position stays.
+        let target = self.target;
+        let top = self.top_mut(target);
         // A live view is rebuilt, or its feed would write over the new text.
-        let live = self.views.last().is_some_and(|m| m.feed.is_some());
-        if gutter.is_none() && !live && self.shell.replace_top_text(&text) {
-            if let Some(m) = self.views.last_mut() {
+        let live = top.as_ref().is_some_and(|m| m.feed.is_some());
+        let title = top.map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
+        // In place, so that the scroll position stays.
+        if gutter.is_none() && !live && self.shell.replace_top_text_in(target, &text) {
+            if let Some(m) = self.top_mut(target) {
                 m.text = Some(text);
             }
             return;
         }
-        if !self.shell.pop() {
+        if !self.shell.pop_in(target) {
             // `pop` keeps the last view; drop it so depth holds.
-            self.shell.reset_views();
+            self.shell.reset_views_in(target);
         }
         let mut v = self.detail_view(&title, &text);
         if let Some(g) = gutter {
@@ -398,8 +534,8 @@ impl Root {
         if let Some(f) = &feed {
             v = v.with_feed(f.clone());
         }
-        self.shell.push(Box::new(v));
-        if let Some(m) = self.views.last_mut() {
+        self.shell.push_in(target, Box::new(v));
+        if let Some(m) = self.top_mut(target) {
             m.text = Some(text);
             m.feed = feed;
         }
@@ -499,13 +635,31 @@ impl Root {
                 UiCmd::PushTree(tree) => {
                     self.push(ViewMeta::new(Kind::Tree), Box::new(tree));
                 }
+                UiCmd::Target(pane) => self.target = pane,
+                UiCmd::SetLayout(layout) => {
+                    self.set_layout(layout);
+                    self.sync_hints();
+                }
+                UiCmd::Layout { op, then } => {
+                    // Its follow-ups are a status line or quitting.
+                    let out = self.layout_op(op, then);
+                    self.later.extend(out);
+                }
+                UiCmd::SetFilter(text) => {
+                    let out = self.shell.set_filter_in(self.target, &text);
+                    self.later.extend(out);
+                }
                 UiCmd::ResetAll => {
-                    self.fresh = true;
+                    if let Some(p) = self.panes.get_mut(&self.target) {
+                        p.fresh = true;
+                    }
                     self.busy = false;
                 }
                 UiCmd::PopView => {
-                    if self.shell.pop() {
-                        self.views.pop();
+                    if self.shell.pop_in(self.target) {
+                        if let Some(p) = self.panes.get_mut(&self.target) {
+                            p.views.pop();
+                        }
                         self.sync_hints();
                     }
                 }
@@ -527,7 +681,7 @@ impl Root {
                     };
                 }
                 UiCmd::SavedFilters(saved) => {
-                    if let Some(v) = self.views.last_mut() {
+                    if let Some(v) = self.top_mut(self.target) {
                         v.saved = saved;
                     }
                     self.sync_hints();
@@ -557,11 +711,7 @@ impl Root {
                 UiCmd::Theme(theme) => self.set_theme(*theme),
                 UiCmd::Busy(busy) => self.busy = busy,
                 UiCmd::Overrides { view, keys } => {
-                    if let Some(m) = self
-                        .views
-                        .iter_mut()
-                        .find(|m| m.gvr.as_ref() == Some(&view))
-                    {
+                    if let Some(m) = self.view_mut(&view) {
                         m.overrides = keys;
                     }
                 }
@@ -580,11 +730,7 @@ impl Root {
                 }
                 UiCmd::CloseDialog(token) => self.modals.retain(|(t, _)| *t != token),
                 UiCmd::Hints { view, hints } => {
-                    if let Some(m) = self
-                        .views
-                        .iter_mut()
-                        .find(|m| m.gvr.as_ref() == Some(&view))
-                    {
+                    if let Some(m) = self.view_mut(&view) {
                         m.hints = hints;
                     }
                     self.sync_hints();
@@ -594,9 +740,12 @@ impl Root {
     }
 
     fn sync_depth(&mut self) {
-        let depth = self.shell.depth();
-        if !self.fresh && depth < self.views.len() {
-            self.views.truncate(depth);
+        let (depth, focused) = (self.shell.depth(), self.focused());
+        let Some(pane) = self.panes.get_mut(&focused) else {
+            return;
+        };
+        if !pane.fresh && depth < pane.views.len() {
+            pane.views.truncate(depth);
             self.sync_hints();
             let _ = self.ctl.send(CtlMsg::Depth(depth));
         }
@@ -626,7 +775,7 @@ impl Root {
 
     /// The top view's GVR (rows of mixed views need it to name their kind).
     fn top_gvr(&self) -> Option<&Gvr> {
-        self.views.last().and_then(|v| v.gvr.as_ref())
+        self.top().and_then(|v| v.gvr.as_ref())
     }
 
     /// Route shell follow-ups: selections, commands and unbound keys go to the controller.
@@ -638,7 +787,7 @@ impl Root {
                     self.snapshot();
                     let _ = self.ctl.send(CtlMsg::Command(c));
                 }
-                Action::Select(key) if self.views.last().is_some_and(|v| v.kind == Kind::Tree) => {
+                Action::Select(key) if self.top().is_some_and(|v| v.kind == Kind::Tree) => {
                     let _ = self.ctl.send(CtlMsg::Node(key));
                 }
                 Action::Select(key) => {
@@ -670,7 +819,7 @@ impl Root {
 
     /// A key the top view did not bind.
     fn unhandled_key(&mut self, k: Key) -> Vec<Action> {
-        let kind = self.views.last().map(|v| v.kind);
+        let kind = self.top().map(|v| v.kind);
         if !matches!(kind, Some(Kind::Table | Kind::Tree)) {
             return Vec::new();
         }
@@ -682,8 +831,7 @@ impl Root {
         let selection = self.shell.selection().unwrap_or_default();
         let overridden = press.plugins
             && self
-                .views
-                .last()
+                .top()
                 .is_some_and(|v| v.overrides.contains(&normalize(k)));
         let plain = !k.ctrl && !k.alt && !overridden;
         let intent = match k.code {
@@ -773,14 +921,14 @@ impl Root {
             return Some(vec![Action::Render]);
         }
         // Plugin overrides of keys the table binds itself (sort, movement).
-        let top = self.views.last()?;
+        let top = self.top()?;
         let overridden = top.kind == Kind::Table && top.overrides.contains(&normalize(k));
         overridden.then(|| self.unhandled_key(k))
     }
 
     /// Does `c` mean *cordon* (not copy) on the selected row?
     fn cordons(&self, selection: &Selection) -> bool {
-        let gvr = self.views.last().and_then(|v| v.gvr.as_ref());
+        let gvr = self.top_gvr();
         // Rows of a mixed view say their own kind.
         let kind = gvr
             .zip(selection.key.as_ref())
@@ -870,13 +1018,17 @@ impl Root {
         }
         if prompt.is_some() {
             let out = self.shell.handle_action(&Action::Key(k));
+            // An accepted filter is part of what the pane shows.
+            if prompt == Some(PromptMode::Filter) && self.shell.prompt().mode().is_none() {
+                self.snapshot();
+            }
             return self.process(out);
         }
         // A key the tree does not use acts on the node, as on a table row.
         let press = if let Some(resource) = self.node_resource(k) {
             self.keys.press(Scope::Table, &resource, k)
         } else {
-            let (scope, resource) = self.views.last().map_or((Scope::Table, ""), |v| {
+            let (scope, resource) = self.top().map_or((Scope::Table, ""), |v| {
                 let resource = v.gvr.as_ref().map_or("", |g| g.resource.as_str());
                 (v.kind.scope(), resource)
             });
@@ -891,7 +1043,7 @@ impl Root {
     /// The resource of the tree node `k` would act on: `None` outside trees and
     /// for the tree's own keys.
     fn node_resource(&self, k: Key) -> Option<String> {
-        let tree = self.views.last().is_some_and(|v| v.kind == Kind::Tree);
+        let tree = self.top().is_some_and(|v| v.kind == Kind::Tree);
         if !tree || self.keys.binds(Scope::Xray, k) {
             return None;
         }
@@ -902,7 +1054,7 @@ impl Root {
     /// key of the action it stands for.
     fn pressed(&mut self, press: &Press) -> Vec<Action> {
         let k = press.key;
-        let top = self.views.last().map_or(Kind::Table, |v| v.kind);
+        let top = self.top().map_or(Kind::Table, |v| v.kind);
         if !press.builtin {
             // Every built-in moved away: a plugin may have it (tables only).
             return self.unhandled_key(k);
@@ -910,6 +1062,9 @@ impl Root {
         let is = |spec: &str, id: &str| {
             press.allows(id) && actions::single_key(spec) == Some(normalize(k))
         };
+        if let Some(out) = self.layout_key(press) {
+            return out;
+        }
         // ctrl-k is *kill* on pod tables, so the palette is on ctrl-p.
         if is("ctrl-p", "palette") {
             self.open_palette();
@@ -960,7 +1115,11 @@ impl Root {
         }
         if is("q", "view.quit") {
             return if self.shell.depth() <= 1 {
-                vec![Action::Quit]
+                if self.shell.layout().has_several_panes() {
+                    self.layout_op(LayoutOp::ClosePane, None)
+                } else {
+                    vec![Action::Quit]
+                }
             } else {
                 self.close_view()
             };
@@ -984,7 +1143,7 @@ impl Root {
             }
             (Kind::Detail, KeyCode::Char('c')) if press.allows("detail.copy") => {
                 // A live view copies what it shows now.
-                let text = self.views.last().and_then(|v| {
+                let text = self.top().and_then(|v| {
                     v.feed
                         .as_ref()
                         .and_then(DetailFeed::text)
@@ -1036,7 +1195,7 @@ impl Root {
 
     fn open_palette(&mut self) {
         self.snapshot();
-        let top = self.views.last();
+        let top = self.top();
         let kind = top.map_or(Kind::Table, |v| v.kind);
         let mut hints = top.map_or_else(Vec::new, |v| v.hints.clone());
         if kind == Kind::Table {
@@ -1110,16 +1269,31 @@ fn write_dump(
 }
 
 impl Component for Root {
+    fn redraws(&self, action: &Action) -> bool {
+        match action {
+            // Only the top view of each pane on screen is drawn.
+            Action::TableDelta(gvr, _) | Action::SetColumns(gvr, _) => {
+                self.shell.layout().visible().iter().any(|id| {
+                    let top = self.panes.get(id).and_then(|p| p.views.last());
+                    top.is_some_and(|v| v.gvr.as_ref() == Some(gvr))
+                })
+            }
+            _ => true,
+        }
+    }
+
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         self.drain_ui();
+        let mut later = std::mem::take(&mut self.later);
         if let Some(k) = self.replay.take() {
-            let out = self.on_key(k);
+            let mut out = self.on_key(k);
             self.sync_depth();
             if *action == Action::Render {
+                out.append(&mut later);
                 return out;
             }
         }
-        let out = match action {
+        let mut out = match action {
             Action::Key(k) => self.on_key(*k),
             Action::Paste(t) => self.handle_paste(t),
             Action::Mouse(m) => {
@@ -1128,9 +1302,7 @@ impl Component for Root {
                     MouseAction::ScrollUp => MouseInput::ScrollUp,
                     MouseAction::ScrollDown => MouseInput::ScrollDown,
                 };
-                // A double click selects, like Enter.
-                let out = self.handle_mouse(&ev);
-                self.process(out)
+                self.handle_mouse(&ev)
             }
             other => {
                 let out = self.shell.handle_action(other);
@@ -1138,6 +1310,7 @@ impl Component for Root {
             }
         };
         self.sync_depth();
+        out.append(&mut later);
         out
     }
 
@@ -1170,7 +1343,18 @@ impl Component for Root {
         if self.has_dialog() || self.busy {
             return Vec::new();
         }
-        self.shell.handle_mouse(event)
+        let (focused, tab) = (self.focused(), self.shell.layout().active());
+        // Before the click can move the focus away from the view.
+        if matches!(event, MouseInput::Click { .. }) {
+            self.snapshot();
+        }
+        let out = self.shell.handle_mouse(event);
+        if (focused, tab) != (self.focused(), self.shell.layout().active()) {
+            // Before anything the click selected.
+            self.layout_changed(None);
+        }
+        // A double click selects, like Enter.
+        self.process(out)
     }
 
     fn title(&self) -> String {
@@ -1532,5 +1716,43 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn tab_keys_change_the_layout_and_tell_the_controller() {
+        let (mut root, mut rx) = root_with_table();
+        let alt = |c| {
+            Action::Key(Key {
+                alt: true,
+                ..Key::new(KeyCode::Char(c))
+            })
+        };
+        // One tab: `f1` is left to the view.
+        root.handle_action(&Action::Key(Key::new(KeyCode::F(1))));
+        assert!(matches!(ctl_msgs(&mut rx).as_slice(), [CtlMsg::Key { .. }]));
+        root.handle_action(&alt('t'));
+        let got = ctl_msgs(&mut rx);
+        let [CtlMsg::Layout { layout, open }] = got.as_slice() else {
+            panic!("{got:?}");
+        };
+        assert_eq!(open, &Some((layout.focused(), None)));
+        let old_table =
+            Action::TableDelta(Gvr::new("k9rs.view", "1", "pods"), Delta::reset(Vec::new()));
+        assert!(!root.redraws(&old_table), "in the background");
+        assert!(root.redraws(&Action::Render));
+        // `q` at the bottom of a pane closes it, and only then quits.
+        assert_ne!(root.handle_action(&key('q')), vec![Action::Quit]);
+        assert!(root.redraws(&old_table));
+        assert_eq!(root.handle_action(&key('q')), vec![Action::Quit]);
+    }
+
+    #[test]
+    fn closing_the_last_tab_quits() {
+        let (mut root, _rx) = root_with_table();
+        let close = Action::Key(Key {
+            alt: true,
+            ..Key::new(KeyCode::Char('w'))
+        });
+        assert_eq!(root.handle_action(&close), vec![Action::Quit]);
     }
 }

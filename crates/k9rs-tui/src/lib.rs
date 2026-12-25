@@ -25,6 +25,7 @@ pub mod home;
 pub mod input;
 pub mod jobs;
 pub mod keymap;
+pub mod layout;
 pub mod log_jaq;
 pub mod log_json;
 pub mod log_view;
@@ -52,6 +53,7 @@ pub use dialog::{
 };
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};
+pub use layout::{LayoutOp, PaneId, Split};
 pub use log_view::{LogLine, LogStatus, LogView, LogViewConfig};
 pub use prompt::{Prompt, PromptMode};
 pub use schema_view::{SchemaView, SharedSchema};

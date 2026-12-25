@@ -70,6 +70,8 @@ pub struct K9rsSection {
     pub default_filters: std::collections::BTreeMap<String, String>,
     /// Start the port-forwards saved in `state.yaml` when connecting.
     pub restore_port_forwards: bool,
+    /// Remember the tabs and split panes of each context and open them again.
+    pub restore_tabs: bool,
     /// Log settings.
     pub logs: LogsSection,
     /// Debug-container settings.
@@ -149,6 +151,7 @@ impl Default for K9rsSection {
             views: std::collections::BTreeMap::new(),
             default_filters: std::collections::BTreeMap::new(),
             restore_port_forwards: false,
+            restore_tabs: false,
             logs: LogsSection::default(),
             debug: DebugSection::default(),
             node_shell: NodeShellSection::default(),

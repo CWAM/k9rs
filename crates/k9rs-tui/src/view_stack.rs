@@ -66,7 +66,8 @@ impl ViewStack {
         self.views.last().map_or_else(Vec::new, |v| v.hints())
     }
 
-    fn is_broadcast(action: &Action) -> bool {
+    /// Data every view needs, not just the one with the keys.
+    pub(crate) fn is_broadcast(action: &Action) -> bool {
         matches!(
             action,
             Action::TableDelta(..)
@@ -81,10 +82,17 @@ impl ViewStack {
 impl Component for ViewStack {
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         if Self::is_broadcast(action) {
-            self.views
-                .iter_mut()
-                .flat_map(|v| v.handle_action(action))
-                .collect()
+            let top = self.views.len().saturating_sub(1);
+            let mut out = Vec::new();
+            for (i, v) in self.views.iter_mut().enumerate() {
+                let mut replies = v.handle_action(action);
+                // Hidden views do not ask for a redraw.
+                if i < top {
+                    replies.retain(|r| *r != Action::Render);
+                }
+                out.extend(replies);
+            }
+            out
         } else {
             self.views
                 .last_mut()

@@ -157,6 +157,11 @@
           "description": "Start the port-forwards saved in `state.yaml` when connecting.",
           "type": "boolean"
         },
+        "restore_tabs": {
+          "default": false,
+          "description": "Remember the tabs and split panes of each context and open them again.",
+          "type": "boolean"
+        },
         "skins": {
           "default": [],
           "description": "Skins chosen by context or cluster name; the first match wins. A\ncontext's own `skin` and `--skin` come first, `ui.skin` last.",
@@ -658,6 +663,7 @@
           "deadline_secs": 14400
         },
         "restore_port_forwards": false,
+        "restore_tabs": false,
         "skins": [],
         "sparklines": false,
         "sync_kubectl_context": false,
