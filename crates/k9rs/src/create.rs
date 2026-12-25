@@ -100,7 +100,7 @@ fn resolver(discovery: &Discovery) -> impl Fn(&str, &str) -> Option<KindTarget> 
 async fn apply_file(env: &CmdEnv, io: &Io, path: &str) {
     // Quotes are only needed to keep surrounding spaces.
     let path = path.trim_matches(['\'', '"']);
-    let text = match tokio::fs::read_to_string(cp::expand_home(path)).await {
+    let text = match tokio::fs::read_to_string(cp::home_path(path)).await {
         Ok(t) => t,
         Err(e) => return io.error(format!("{path}: {e}")),
     };

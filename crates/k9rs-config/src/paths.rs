@@ -3,6 +3,7 @@
 //! All lookups go through [`Env`] so tests (and the importer) can simulate
 //! Linux/macOS/Windows layouts with temp dirs.
 
+use k9rs_core::fs::expand_home;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -201,12 +202,12 @@ pub fn context_config_path(config_dir: &Path, cluster: &str, context: &str) -> P
 /// (`~/` is the home directory), else `<state dir>/screen-dumps`, with
 /// `<cluster>/<context>` below it as in k9s. The one owner of this location.
 pub fn screen_dump_dir(env: &Env, configured: &str, context: Option<(&str, &str)>) -> PathBuf {
-    let base = match configured.strip_prefix("~/") {
-        Some(rest) => env.home_join(rest),
-        None => (!configured.is_empty()).then(|| PathBuf::from(configured)),
-    }
-    .or_else(|| state_dir_in(env).map(|d| d.join("screen-dumps")))
-    .unwrap_or_else(std::env::temp_dir);
+    // `~/…` without a known home falls back like an unset value.
+    let usable = !configured.is_empty() && (env.home.is_some() || !configured.starts_with("~/"));
+    let base = usable
+        .then(|| expand_home(configured, env.home.as_deref()))
+        .or_else(|| state_dir_in(env).map(|d| d.join("screen-dumps")))
+        .unwrap_or_else(std::env::temp_dir);
     match context {
         Some((cluster, context)) => base
             .join(sanitize_name(cluster))

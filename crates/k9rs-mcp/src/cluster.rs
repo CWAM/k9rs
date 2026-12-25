@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use k9rs_core::Gvr;
+use k9rs_core::json::fill_type_meta;
 use k9rs_kube::{AccessCache, ApiResourceInfo, ClusterSession, Discovery, fetch};
 use kube::Client;
 use serde_json::Value;
@@ -119,12 +120,7 @@ impl Cluster {
 
 /// Add `apiVersion`/`kind`, which list items lack.
 pub(crate) fn stamp(obj: &mut Value, kind: &Kind) {
-    if let Some(map) = obj.as_object_mut() {
-        map.entry("apiVersion")
-            .or_insert_with(|| kind.gvr.api_version().into());
-        map.entry("kind")
-            .or_insert_with(|| kind.info.kind.clone().into());
-    }
+    fill_type_meta(obj, &kind.gvr.api_version(), &kind.info.kind);
 }
 
 fn lookup(d: &Discovery, input: &str) -> Option<Kind> {

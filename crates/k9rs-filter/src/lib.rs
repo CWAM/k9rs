@@ -289,6 +289,22 @@ fn regex_text(pat: &str) -> Text {
     }
 }
 
+/// All non-overlapping byte ranges of the literal `needle` in `hay`, with smart
+/// case: insensitive unless the needle has an upper-case letter. Case folding is
+/// ASCII-only so byte offsets stay valid.
+#[must_use]
+pub fn find_literal(hay: &str, needle: &str) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let ranges = |h: &str, n: &str| h.match_indices(n).map(|(i, m)| i..i + m.len()).collect();
+    if needle.chars().any(char::is_uppercase) {
+        ranges(hay, needle)
+    } else {
+        ranges(&hay.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+    }
+}
+
 /// Does the pattern contain an uppercase letter outside an escape? Mirrors
 /// ripgrep's smart case, which ignores `\D`, `\W` and `\S` and the `{Lu}` in `\p{Lu}`.
 fn has_uppercase_literal(pat: &str) -> bool {
@@ -425,6 +441,13 @@ mod tests {
     }
 
     // ---- original Phase 0 behaviour ----
+
+    #[test]
+    fn literal_search_uses_smart_case() {
+        assert_eq!(find_literal("Nginx nginx", "nginx"), vec![0..5, 6..11]);
+        assert_eq!(find_literal("Nginx nginx", "Nginx"), vec![0..5]);
+        assert!(find_literal("abc", "").is_empty());
+    }
 
     #[test]
     fn smart_case() {

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use k9rs_config::k9s::settings::Logger;
 use k9rs_config::k9s::{Jump, K9sSettings};
+use k9rs_core::json::fill_type_meta;
 use k9rs_core::{
     Action, CellValue, ColumnSpec, ConnState, Delta, Gvr, Health, Key, KeyCode, ObjectKey,
     PackedObject, Related, Row, Scope, Timestamp,
@@ -2197,18 +2198,11 @@ impl AppController {
             .as_ref()
             .and_then(|l| l.discovery.get(gvr))
             .map(|i| i.kind.clone());
-        if let (Some(kind), Some(o)) = (kind, obj.as_object_mut()) {
-            o.entry("kind").or_insert(Value::String(kind));
+        if let Some(kind) = kind {
+            fill_type_meta(&mut obj, "", &kind);
         }
         if *intent == Intent::Describe {
-            if let Some(o) = obj.as_object_mut() {
-                let version = if gvr.group.is_empty() {
-                    gvr.version.clone()
-                } else {
-                    format!("{}/{}", gvr.group, gvr.version)
-                };
-                o.entry("apiVersion").or_insert(Value::String(version));
-            }
+            fill_type_meta(&mut obj, &gvr.api_version(), "");
             return describe::describe(gvr, &obj, related, Timestamp::now());
         }
         if !self.show_managed {

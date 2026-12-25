@@ -1,6 +1,6 @@
 [package]
 name = "k9rs-core"
-description = "Core domain types for k9rs: ids, rows, values, actions. No I/O, no UI."
+description = "Core domain types for k9rs: ids, rows, values, actions. No cluster I/O, no UI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 serde_json.workspace = true
+serde-saphyr.workspace = true
 thiserror.workspace = true
 jiff.workspace = true
 

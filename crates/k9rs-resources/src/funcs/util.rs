@@ -9,7 +9,7 @@ pub(crate) const NONE: &str = "<none>";
 pub(crate) const NA: &str = "n/a";
 
 pub(crate) fn str_at<'a>(v: &'a Value, ptr: &str) -> &'a str {
-    v.pointer(ptr).and_then(Value::as_str).unwrap_or("")
+    k9rs_core::json::str_at(v, ptr).unwrap_or("")
 }
 
 pub(crate) fn i64_at(v: &Value, ptr: &str) -> i64 {

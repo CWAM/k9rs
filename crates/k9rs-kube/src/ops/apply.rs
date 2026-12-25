@@ -18,6 +18,7 @@
 //! with `null`s. Lists are replaced whole when they differ.
 
 use k9rs_core::Gvr;
+use k9rs_core::json::to_yaml;
 use kube::Client;
 use kube::api::{Patch, PatchParams};
 use serde_json::{Map, Value};
@@ -122,7 +123,7 @@ pub fn edit_prepare(obj: &Value) -> String {
     if let Some(meta) = v.get_mut("metadata").and_then(Value::as_object_mut) {
         meta.remove("managedFields");
     }
-    serde_saphyr::to_string(&v).unwrap_or_else(|_| v.to_string())
+    to_yaml(&v)
 }
 
 /// Apply the user's edit: see the module docs for what exactly is sent.

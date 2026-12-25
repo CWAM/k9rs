@@ -12,6 +12,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+k9rs-core.workspace = true
 serde.workspace = true
 serde-saphyr.workspace = true
 schemars.workspace = true

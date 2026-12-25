@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
+use k9rs_core::json::identity;
 use k9rs_core::{
     Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Labels, ObjectKey, PackedObject,
     Row, Scope, Timestamp,
@@ -117,15 +118,6 @@ fn tagged(subs: Vec<SharedSubscription>) -> SelectAll<BoxStream<'static, (usize,
     )
 }
 
-fn key_of(o: &Value) -> Option<StoreKey> {
-    let name = o.pointer("/metadata/name")?.as_str()?.to_owned();
-    let ns = o
-        .pointer("/metadata/namespace")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Some((ns, name))
-}
-
 /// Turns the events of several sources into those of one. A source that relists
 /// becomes `Apply`s plus `Delete`s of what vanished, so it never resets the
 /// others, and one that never syncs (forbidden namespace) does not block them.
@@ -170,7 +162,7 @@ impl Merge {
                 vec![SharedEvent::Apply(o)]
             }
             SharedEvent::Delete(o) => {
-                if let Some(k) = key_of(&o) {
+                if let Some(k) = identity(&o) {
                     self.known.entry(source).or_default().remove(&k);
                 }
                 vec![SharedEvent::Delete(o)]
@@ -296,7 +288,7 @@ struct Renderer {
 impl Renderer {
     /// Project the descriptor row of `obj` onto the common columns.
     fn row(&self, obj: &Value) -> Option<Row> {
-        let (ns, name) = key_of(obj)?;
+        let (ns, name) = identity(obj)?;
         let rc = RenderCtx {
             all_namespaces: true,
             metrics: self.metrics.as_ref(),
@@ -396,7 +388,7 @@ impl Kind {
                 st.insert(k, o);
             }
             SharedEvent::Delete(o) => {
-                if let Some(k) = key_of(&o)
+                if let Some(k) = identity(&o)
                     && st.remove(&k).is_some()
                 {
                     p.upserts.remove(&k);

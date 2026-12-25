@@ -72,19 +72,10 @@ pub async fn open(
     pod: &str,
     selected: Option<&str>,
 ) {
-    if ctx.read_only {
-        return io.error("read-only mode: debug is disabled");
-    }
     let label = format!("{ns}/{pod}");
-    let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
-        kube::Api::namespaced(ctx.client.clone(), ns);
-    let object = match api.get(pod).await {
-        Ok(p) => serde_json::to_value(p).unwrap_or_default(),
-        Err(e) => return io.error(format!("{label}: {e}")),
+    let Some(object) = crate::shell::running_pod(ctx, io, ns, pod, "debug").await else {
+        return;
     };
-    if object.pointer("/status/phase").and_then(Value::as_str) != Some("Running") {
-        return io.error(format!("{label} is not running"));
-    }
     // Both checked up front: an ephemeral container cannot be removed again.
     if !may(ctx, io, "patch", "pods/ephemeralcontainers", ns).await
         || !may(ctx, io, "create", "pods/attach", ns).await

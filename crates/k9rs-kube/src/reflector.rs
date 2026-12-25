@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use futures::stream::BoxStream;
+use k9rs_core::json::fill_type_meta;
 use k9rs_core::{ConnState, Gvr, PackedObject, Scope, WatchEvent};
 use kube::Client;
 use kube::api::{Api, DynamicObject, PartialObjectMeta};
@@ -561,10 +562,7 @@ fn event_stream(client: &Client, key: &WatchKey, streaming: bool) -> EvStream {
     let api_version = key.gvr.api_version();
     let fix = move |mut v: Value| {
         // List items come without `apiVersion`; add it so consumers can rely on it.
-        if let Some(o) = v.as_object_mut() {
-            o.entry("apiVersion")
-                .or_insert_with(|| Value::String(api_version.clone()));
-        }
+        fill_type_meta(&mut v, &api_version, "");
         v
     };
     macro_rules! build {

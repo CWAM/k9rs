@@ -1,5 +1,6 @@
 //! Text content for the values / manifest / notes / diff / hooks views.
 
+use k9rs_core::json::to_yaml;
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
@@ -47,10 +48,6 @@ pub fn values(rel: &Release, all: bool) -> Map<String, Value> {
 /// Values rendered as YAML (`{}` when empty).
 pub fn values_yaml(rel: &Release, all: bool) -> String {
     to_yaml(&Value::Object(values(rel, all)))
-}
-
-fn to_yaml(v: &Value) -> String {
-    serde_saphyr::to_string(v).unwrap_or_else(|_| v.to_string())
 }
 
 /// The rendered manifest.

@@ -56,13 +56,8 @@ async fn load(path: &Path, url: &str) -> Option<Value> {
 }
 
 async fn save(path: &Path, url: &str, document: &Value) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let file = json!({"url": url, "document": document});
-    tokio::fs::write(&tmp, file.to_string()).await?;
-    tokio::fs::rename(&tmp, path).await
+    crate::util::save_cache(path.to_owned(), file.to_string().into_bytes()).await
 }
 
 /// The `OpenAPI` v3 document that describes `gvr`'s group version.

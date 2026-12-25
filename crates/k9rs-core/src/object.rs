@@ -34,12 +34,7 @@ impl ObjectKey {
     /// Extract the key of a raw object (`metadata.namespace` / `metadata.name`).
     /// Returns `None` if the object has no name.
     pub fn from_value(gvr: &Arc<Gvr>, obj: &serde_json::Value) -> Option<Self> {
-        let meta = obj.get("metadata")?;
-        let name = meta.get("name")?.as_str()?.to_owned();
-        let namespace = meta
-            .get("namespace")
-            .and_then(|n| n.as_str())
-            .map(str::to_owned);
+        let (namespace, name) = crate::json::identity(obj)?;
         Some(Self {
             gvr: Arc::clone(gvr),
             namespace,

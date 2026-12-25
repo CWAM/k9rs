@@ -1,6 +1,7 @@
 //! File copy between a pod and this machine: the `t` dialog (k9s "Transfer")
 //! and `:cp` (k9s ask #658), over `k9rs_kube::ops::copy`. Esc cancels.
 
+use k9rs_core::fs::expand_home;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -104,16 +105,10 @@ pub fn parse_args(args: &str) -> Result<Transfer, String> {
     }
 }
 
-pub(crate) fn expand_home(path: &str) -> PathBuf {
+/// `path` with a leading `~` replaced by this user's home.
+pub(crate) fn home_path(path: &str) -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    match (path.strip_prefix('~'), home) {
-        (Some(""), Some(h)) => h,
-        (Some(rest), Some(h)) if rest.starts_with('/') => {
-            // Keeps a trailing `/`, which means "into this directory".
-            PathBuf::from(format!("{}{rest}", h.display()))
-        }
-        _ => PathBuf::from(path),
-    }
+    expand_home(path, home.as_deref())
 }
 
 async fn get_pod(env: &CopyEnv, ns: &str, pod: &str) -> Result<Value, String> {
@@ -215,7 +210,7 @@ pub async fn run(env: &CopyEnv, io: &Io, t: Transfer) {
         }
     };
     let target = PodTarget { ns, pod, container };
-    let local = expand_home(&t.local);
+    let local = home_path(&t.local);
     let remote = format!(
         "{}/{}:{}:{}",
         target.ns, target.pod, target.container, t.remote.path

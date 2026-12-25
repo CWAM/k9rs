@@ -7,6 +7,7 @@
 //! Kubeconfigs are *referenced*, never copied, and are only inspected for
 //! `kind`/`apiVersion`; no credentials are retained.
 
+use k9rs_core::fs::expand_home;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -932,10 +933,7 @@ pub fn diff_since_lock(lock: &ImportLock, d: &Discovery) -> Vec<SourceChange> {
 pub fn resolve_kubeconfigs(env: &Env, patterns: &[String]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for pat in patterns {
-        let expanded = match (pat.strip_prefix("~/"), &env.home) {
-            (Some(rest), Some(h)) => h.join(rest),
-            _ => PathBuf::from(pat),
-        };
+        let expanded = expand_home(pat, env.home.as_deref());
         let name = file_name(&expanded);
         if name.contains(['*', '?', '[']) {
             let Some(parent) = expanded.parent() else {

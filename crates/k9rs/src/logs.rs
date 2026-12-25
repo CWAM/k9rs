@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::Action;
+use k9rs_core::json::str_at;
 use k9rs_filter::selector_string;
 use k9rs_kube::{
     LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget, PodQuery,
@@ -183,10 +184,6 @@ impl LogRequest {
             None => selector.to_owned(),
         }
     }
-}
-
-fn str_at<'a>(v: &'a Value, p: &str) -> Option<&'a str> {
-    v.pointer(p).and_then(Value::as_str)
 }
 
 fn container_count(pod: &Value) -> usize {

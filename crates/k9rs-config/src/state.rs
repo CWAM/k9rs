@@ -4,6 +4,7 @@
 //! context live here, never in `config.yaml` (ADR-0011). All writes go through
 //! [`StateFile::update`], which keeps fields this version does not know.
 
+use k9rs_core::fs::write_atomic;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -197,13 +198,7 @@ impl StateFile {
         change(&mut state);
         let text =
             serde_saphyr::to_string(&state).map_err(|e| StateError::Serialise(e.to_string()))?;
-        let write = |e| StateError::Write(path.to_owned(), e);
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(write)?;
-        }
-        let tmp = path.with_extension(format!("yaml.{}.tmp", std::process::id()));
-        std::fs::write(&tmp, text).map_err(write)?;
-        std::fs::rename(&tmp, path).map_err(write)
+        write_atomic(path, text.as_bytes(), None).map_err(|e| StateError::Write(path.to_owned(), e))
     }
 }
 

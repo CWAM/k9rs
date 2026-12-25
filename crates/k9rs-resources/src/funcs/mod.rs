@@ -173,4 +173,28 @@ mod tests {
         assert_eq!(gpu_value(&list, |_| true), Some(&serde_json::json!("2")));
         set_extra_gpu_resources(Vec::new());
     }
+
+    #[test]
+    fn event_last_seen_counts_first_timestamp() {
+        // The column and `:pulses` share `k9rs_core::event_time`.
+        let event = serde_json::json!({
+            "firstTimestamp": "2026-01-01T00:00:00Z",
+            "metadata": {"creationTimestamp": "2026-01-02T00:00:00Z"},
+        });
+        let health = HealthReport::ok();
+        let ctx = Ctx {
+            obj: &event,
+            metrics: None,
+            pod_count: None,
+            health: &health,
+            cells: None,
+        };
+        let Some(last_seen) = cell_fn("event_last_seen") else {
+            panic!("event_last_seen is registered");
+        };
+        assert_eq!(
+            last_seen(&ctx),
+            CellValue::Timestamp("2026-01-01T00:00:00Z".parse().unwrap())
+        );
+    }
 }

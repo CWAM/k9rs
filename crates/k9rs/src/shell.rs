@@ -277,6 +277,39 @@ struct Request {
     tty: bool,
 }
 
+/// The pod to open a session in. `None`, with the reason shown, when `what` is
+/// disabled by read-only mode, or the pod is missing or not running.
+pub(crate) async fn running_pod(
+    ctx: &ViewCtx,
+    io: &Io,
+    ns: &str,
+    pod: &str,
+    what: &str,
+) -> Option<Value> {
+    if ctx.read_only {
+        io.error(format!("read-only mode: {what} is disabled"));
+        return None;
+    }
+    let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
+        kube::Api::namespaced(ctx.client.clone(), ns);
+    let object = match api.get(pod).await {
+        Ok(p) => serde_json::to_value(p).unwrap_or_default(),
+        Err(e) => {
+            io.error(format!("{ns}/{pod}: {e}"));
+            return None;
+        }
+    };
+    let phase = object.pointer("/status/phase").and_then(Value::as_str);
+    if phase != Some("Running") {
+        io.error(format!(
+            "{ns}/{pod} is not running (phase {})",
+            phase.unwrap_or("unknown")
+        ));
+        return None;
+    }
+    Some(object)
+}
+
 /// `s` / `a` on a pod or container.
 pub async fn open(
     ctx: &ViewCtx,
@@ -287,23 +320,10 @@ pub async fn open(
     pod: &str,
     container: Option<String>,
 ) {
-    if ctx.read_only {
-        return io.error(format!("read-only mode: {} is disabled", mode.label()));
-    }
     let label = format!("{ns}/{pod}");
-    let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
-        kube::Api::namespaced(ctx.client.clone(), ns);
-    let object = match api.get(pod).await {
-        Ok(p) => serde_json::to_value(p).unwrap_or_default(),
-        Err(e) => return io.error(format!("{label}: {e}")),
+    let Some(object) = running_pod(ctx, io, ns, pod, mode.label()).await else {
+        return;
     };
-    let phase = object.pointer("/status/phase").and_then(Value::as_str);
-    if phase != Some("Running") {
-        return io.error(format!(
-            "{label} is not running (phase {})",
-            phase.unwrap_or("unknown")
-        ));
-    }
     if !allowed(ctx, io, mode.subresource(), ns).await {
         return;
     }
