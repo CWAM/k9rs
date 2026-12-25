@@ -66,7 +66,7 @@ pub struct LiveOptions {
 impl Default for LiveOptions {
     fn default() -> Self {
         Self {
-            fps: 30,
+            fps: 60,
             mouse: false,
             no_exit_on_ctrl_c: false,
         }
