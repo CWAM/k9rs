@@ -32,7 +32,12 @@ usage: cargo xtask bench --fake [--pods <N>[,<N>...]]
 
   Measures the release binary against the bundled fake API server (no cluster
   or container runtime needed). Default pod counts: 50000,100000.
-  Results: target/bench/fake.jsonl and target/bench/fake.md.";
+  Results: target/bench/fake.jsonl and target/bench/fake.md.
+
+usage: cargo xtask bench --fake --guard
+
+  The regression guard: 20000 pods against generous budgets; fails when one is
+  exceeded.";
 
 /// Number of namespaces the fake pods are spread over.
 pub const NAMESPACES: usize = 10;
@@ -304,15 +309,31 @@ pub fn parse_fake_args(args: &[String]) -> Result<String, String> {
     }
 }
 
+/// The test of `k9rs-e2e`'s `scale` that `--fake` arguments ask for.
+fn fake_test(args: &[String]) -> Result<(&'static str, String), String> {
+    let guard = args.iter().any(|a| a == "--guard");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--guard").cloned().collect();
+    if guard && rest.iter().any(|a| a.starts_with("--pods")) {
+        return Err("--guard has its own pod count; drop --pods".into());
+    }
+    let pods = parse_fake_args(&rest)?;
+    let test = if guard {
+        "regression_budgets"
+    } else {
+        "scale_report"
+    };
+    Ok((test, pods))
+}
+
 /// `cargo xtask bench --fake`: the scale test of `k9rs-e2e`, in release mode.
-fn execute_fake(pods: &str) -> Result<(), String> {
+fn execute_fake(test: &str, pods: &str) -> Result<(), String> {
     let root = workspace_root();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     run_step(
         Command::new(cargo)
             .current_dir(&root)
             .args(["test", "--release", "-p", "k9rs-e2e", "--test", "scale"])
-            .args(["--", "--ignored", "--nocapture", "scale_report"])
+            .args(["--", "--ignored", "--nocapture", test])
             .env("K9RS_SCALE_PODS", pods)
             .env("K9RS_BENCH_OUT", root.join("target").join("bench")),
         "scale benchmark",
@@ -330,8 +351,8 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args.iter().any(|a| a == "--fake") {
-        return match parse_fake_args(args) {
-            Ok(pods) => match execute_fake(&pods) {
+        return match fake_test(args) {
+            Ok((test, pods)) => match execute_fake(test, &pods) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("xtask bench: FAILED: {e}");
@@ -404,6 +425,10 @@ mod tests {
         );
         assert!(parse_fake_args(&args(&["--fake", "--pods=10"])).is_err());
         assert!(parse_fake_args(&args(&["--fake", "--nodes=1"])).is_err());
+        let test = |a: &[&str]| fake_test(&args(a)).map(|(t, _)| t);
+        assert_eq!(test(&["--fake"]), Ok("scale_report"));
+        assert_eq!(test(&["--fake", "--guard"]), Ok("regression_budgets"));
+        assert!(test(&["--fake", "--guard", "--pods=20000"]).is_err());
     }
 
     #[test]

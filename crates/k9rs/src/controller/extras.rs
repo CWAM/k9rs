@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use k9rs_core::{Gvr, KeyCode, ObjectKey, Scope};
+use k9rs_core::{Gvr, KeyCode, ObjectKey, PackedObject, Scope};
 use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
@@ -19,7 +19,7 @@ use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::helm_view::{self, Content, Page, SharedHelm};
 use crate::history::{HelmPage, ObjectView, Target};
-use crate::live::{Store, TaskGuard};
+use crate::live::{Store, TaskGuard, packed_key};
 use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
 use crate::xray::{SharedTree, Xray};
@@ -489,7 +489,9 @@ impl AppController {
             Err(e) => return self.err(e.to_string()),
         };
         let mut store = Store::new();
-        store.insert((key.namespace.clone(), key.name.clone()), Arc::new(obj));
+        if let Some(obj) = PackedObject::new(&obj) {
+            store.insert(packed_key(&obj), Arc::new(obj));
+        }
         let Some(top) = self.views.last() else { return };
         let descriptor = self.descriptor(&key.gvr);
         let store = Arc::new(Mutex::new(store));
@@ -537,7 +539,7 @@ impl AppController {
                 let title = format!("yaml {key}");
                 self.push_detail(
                     title,
-                    key.gvr.clone(),
+                    Arc::unwrap_or_clone(key.gvr.clone()),
                     &obj,
                     Intent::Yaml,
                     false,

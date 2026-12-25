@@ -108,7 +108,7 @@ pub fn release_row(m: &ReleaseMeta, rel: Option<&Release>) -> Row {
             when(rel, m),
         ],
         health: health(m.status),
-        labels: std::collections::BTreeMap::default(),
+        labels: k9rs_core::Labels::default(),
     }
 }
 
@@ -132,6 +132,6 @@ pub fn history_row(m: &ReleaseMeta, rel: Option<&Release>) -> Row {
             valid(m.status),
         ],
         health: health(m.status),
-        labels: std::collections::BTreeMap::default(),
+        labels: k9rs_core::Labels::default(),
     }
 }

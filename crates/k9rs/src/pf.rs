@@ -450,7 +450,7 @@ fn row(view: &Gvr, i: &ForwardInfo, container: &str, started: Option<jiff::Times
             started.map_or(CellValue::Missing, CellValue::Timestamp),
         ],
         health,
-        labels: BTreeMap::new(),
+        labels: k9rs_core::Labels::default(),
     }
 }
 
@@ -986,7 +986,7 @@ mod tests {
             key: ObjectKey::new(Gvr::pods(), Some("ns".into()), "web"),
             cells: cells.iter().map(|c| CellValue::Text((*c).into())).collect(),
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: k9rs_core::Labels::default(),
         };
         let mut cols = vec![ColumnSpec::text("NAME"), ColumnSpec::text("PF")];
         let pf = PfColumn::find_or_add(&mut cols);

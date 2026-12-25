@@ -268,12 +268,12 @@ impl Xray {
             SharedEvent::Init => src.objects.clear(),
             SharedEvent::InitDone => src.synced = true,
             SharedEvent::InitApply(o) | SharedEvent::Apply(o) => {
+                // The graph edits `kind`, so it keeps its own copy.
+                let mut o = o.value();
                 self.add_owners(&o);
                 let Some(src) = self.sources.get_mut(i) else {
                     return false;
                 };
-                // The graph edits `kind`, so it keeps its own copy.
-                let mut o = Arc::unwrap_or_clone(o);
                 let Some(k) = key(&o) else { return false };
                 // Watched objects may lack `kind` (or say
                 // `PartialObjectMetadata`); the graph matches owners by it.

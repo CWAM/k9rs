@@ -623,7 +623,7 @@ mod tests {
                     CellValue::Text("Running".into()),
                 ],
                 health: Health::Ok,
-                labels: std::collections::BTreeMap::default(),
+                labels: k9rs_core::Labels::default(),
             })
             .collect::<Vec<_>>();
         s.handle_action(&Action::TableDelta(gvr(), Delta::reset(rows)));

@@ -276,8 +276,11 @@ async fn shared_receiver_hands_out_the_stored_objects() {
         .expect("synced");
     assert_eq!(stored.len(), 2);
     for o in &objects {
-        assert!(o["metadata"]["name"].is_string(), "not a stub: {o}");
-        assert!(stored.iter().any(|s| Arc::ptr_eq(s, o)), "a copy of {o}");
+        assert!(
+            o.value()["metadata"]["name"].is_string(),
+            "not a stub: {o:?}"
+        );
+        assert!(stored.iter().any(|s| Arc::ptr_eq(s, o)), "a copy of {o:?}");
     }
 }
 
@@ -347,8 +350,8 @@ async fn a_lagging_shared_subscriber_gets_one_upsert_per_object_with_the_latest_
         tokio::time::timeout(Duration::from_millis(200), sub.recv_shared()).await
     {
         let (kind, obj) = match &ev {
-            SharedEvent::Apply(o) => ("apply", o.as_ref()),
-            SharedEvent::Delete(o) => ("delete", o),
+            SharedEvent::Apply(o) => ("apply", o.value()),
+            SharedEvent::Delete(o) => ("delete", o.clone()),
             SharedEvent::Status(_) => continue,
             other => panic!("unexpected {other:?}"),
         };

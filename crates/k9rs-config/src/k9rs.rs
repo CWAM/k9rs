@@ -145,7 +145,7 @@ impl Default for K9rsSection {
         Self {
             kubeconfigs: Vec::new(),
             sync_kubectl_context: false,
-            fps: 30,
+            fps: 60,
             metrics_interval_secs: 10,
             keymap: "default".to_owned(),
             views: std::collections::BTreeMap::new(),

@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{
-    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row, Scope, Timestamp,
+    Action, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, Labels, ObjectKey, PackedObject,
+    Row, Scope, Timestamp,
 };
 use k9rs_kube::{MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{Descriptor, MetricsSet, RenderCtx};
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::command::NsArg;
-use crate::live::{FLUSH, Store, StoreKey, TaskGuard, metrics_changed, metrics_denied};
+use crate::live::{FLUSH, Store, StoreKey, TaskGuard, metrics_changed, metrics_denied, packed_key};
 
 /// Which namespaces a view lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,7 +131,7 @@ fn key_of(o: &Value) -> Option<StoreKey> {
 /// others, and one that never syncs (forbidden namespace) does not block them.
 #[derive(Default)]
 struct Merge {
-    buffers: HashMap<usize, Vec<Arc<Value>>>,
+    buffers: HashMap<usize, Vec<Arc<PackedObject>>>,
     known: HashMap<usize, HashSet<StoreKey>>,
     started: bool,
 }
@@ -148,7 +149,7 @@ impl Merge {
             }
             SharedEvent::InitDone => {
                 let objs = self.buffers.remove(&source).unwrap_or_default();
-                let new: HashSet<StoreKey> = objs.iter().filter_map(|o| key_of(o)).collect();
+                let new: HashSet<StoreKey> = objs.iter().map(|o| packed_key(o)).collect();
                 let old = self.known.insert(source, new.clone()).unwrap_or_default();
                 if !self.started {
                     self.started = true;
@@ -165,9 +166,7 @@ impl Merge {
                     .collect()
             }
             SharedEvent::Apply(o) => {
-                if let Some(k) = key_of(&o) {
-                    self.known.entry(source).or_default().insert(k);
-                }
+                self.known.entry(source).or_default().insert(packed_key(&o));
                 vec![SharedEvent::Apply(o)]
             }
             SharedEvent::Delete(o) => {
@@ -283,8 +282,10 @@ fn usage_columns<'a>(descs: impl Iterator<Item = &'a Descriptor>) -> Vec<ColumnS
 
 /// How the objects of one kind become rows.
 struct Renderer {
-    view: Gvr,
+    /// The resource.
     gvr: Gvr,
+    /// The gvr of this kind's row keys (see [`row_gvr`]).
+    row_gvr: Arc<Gvr>,
     kind: String,
     desc: Option<Arc<Descriptor>>,
     /// The table has the usage columns.
@@ -329,11 +330,11 @@ impl Renderer {
         }
         cells.push(age);
         let (health, labels) = rendered.map_or_else(
-            || (Health::Unknown, std::collections::BTreeMap::new()),
+            || (Health::Unknown, Labels::default()),
             |(_, r)| (r.health, r.labels),
         );
         Some(Row {
-            key: ObjectKey::new(row_gvr(&self.view, &self.gvr), ns, name),
+            key: ObjectKey::new(Arc::clone(&self.row_gvr), ns, name),
             cells,
             health,
             labels,
@@ -341,7 +342,7 @@ impl Renderer {
     }
 
     fn key(&self, (ns, name): &StoreKey) -> ObjectKey {
-        ObjectKey::new(row_gvr(&self.view, &self.gvr), ns.clone(), name.clone())
+        ObjectKey::new(Arc::clone(&self.row_gvr), ns.clone(), name.clone())
     }
 }
 
@@ -349,7 +350,7 @@ impl Renderer {
 #[derive(Default)]
 struct Pending {
     /// A relist is being collected.
-    buffer: Vec<Arc<Value>>,
+    buffer: Vec<Arc<PackedObject>>,
     upserts: HashSet<StoreKey>,
     deletes: HashSet<StoreKey>,
     /// The metrics changed: any row may have.
@@ -377,11 +378,7 @@ impl Kind {
             SharedEvent::Init => p.buffer.clear(),
             SharedEvent::InitApply(o) => p.buffer.push(o),
             SharedEvent::InitDone => {
-                let new: Store = p
-                    .buffer
-                    .drain(..)
-                    .filter_map(|o| Some((key_of(&o)?, o)))
-                    .collect();
+                let new: Store = p.buffer.drain(..).map(|o| (packed_key(&o), o)).collect();
                 for k in st.keys().filter(|k| !new.contains_key(*k)) {
                     p.upserts.remove(k);
                     p.deletes.insert(k.clone());
@@ -393,11 +390,10 @@ impl Kind {
                 *st = new;
             }
             SharedEvent::Apply(o) => {
-                if let Some(k) = key_of(&o) {
-                    p.deletes.remove(&k);
-                    p.upserts.insert(k.clone());
-                    st.insert(k, o);
-                }
+                let k = packed_key(&o);
+                p.deletes.remove(&k);
+                p.upserts.insert(k.clone());
+                st.insert(k, o);
             }
             SharedEvent::Delete(o) => {
                 if let Some(k) = key_of(&o)
@@ -416,10 +412,11 @@ impl Kind {
         let usage = std::mem::take(&mut p.usage);
         // Only take `Arc`s under the lock: rendering must not block the
         // controller's reads of the store.
-        let objs: Vec<(Arc<Value>, bool)> = {
+        let objs: Vec<(Arc<PackedObject>, bool)> = {
             let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
             let changed = p.upserts.iter().filter_map(|k| st.get(k));
-            let mut objs: Vec<(Arc<Value>, bool)> = changed.map(|o| (o.clone(), true)).collect();
+            let mut objs: Vec<(Arc<PackedObject>, bool)> =
+                changed.map(|o| (o.clone(), true)).collect();
             if usage {
                 let rest = st.iter().filter(|(k, _)| !p.upserts.contains(*k));
                 objs.extend(rest.map(|(_, o)| (o.clone(), false)));
@@ -427,7 +424,7 @@ impl Kind {
             objs
         };
         for (o, changed) in objs {
-            let Some(row) = self.renderer.row(&o) else {
+            let Some(row) = self.renderer.row(&o.value()) else {
                 continue;
             };
             if self.polled {
@@ -469,7 +466,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
         let polled = !s.metrics.is_empty();
         kinds.push(Kind {
             renderer: Renderer {
-                view: view.clone(),
+                row_gvr: Arc::new(row_gvr(&view, &s.gvr)),
                 gvr: s.gvr,
                 kind: s.kind,
                 desc: s.desc,
@@ -557,8 +554,12 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
 mod tests {
     use super::*;
 
-    fn obj(name: &str) -> Arc<Value> {
-        Arc::new(json!({"metadata": {"name": name, "namespace": "n"}}))
+    fn value(name: &str) -> Value {
+        json!({"metadata": {"name": name, "namespace": "n"}})
+    }
+
+    fn obj(name: &str) -> Arc<PackedObject> {
+        Arc::new(PackedObject::new(&value(name)).expect("named"))
     }
 
     #[test]
@@ -582,14 +583,14 @@ mod tests {
         let view = Gvr::new("k9rs.view", "7", "mixed");
         let row = |gvr: &Gvr, kind: &str| {
             let r = Renderer {
-                view: view.clone(),
+                row_gvr: Arc::new(row_gvr(&view, gvr)),
                 gvr: gvr.clone(),
                 kind: kind.into(),
                 desc: None,
                 usage: false,
                 metrics: None,
             };
-            r.row(&obj("web")).expect("row")
+            r.row(&value("web")).expect("row")
         };
         let dep = row(&Gvr::deployments(), "Deployment");
         let pod = row(&Gvr::pods(), "Pod");
@@ -639,9 +640,7 @@ mod tests {
             matches!(delta(&mut rx).await, Delta::Upsert(rows) if rows.len() == 1 && rows[0].key.name == "c")
         );
 
-        senders[0]
-            .send(Delete(Value::clone(&obj("a"))))
-            .expect("sent");
+        senders[0].send(Delete(value("a"))).expect("sent");
         assert!(
             matches!(delta(&mut rx).await, Delta::Delete(keys) if keys.len() == 1 && keys[0].name == "a")
         );

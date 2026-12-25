@@ -27,8 +27,11 @@ use crate::widgets::{
 pub const ASYNC_THRESHOLD: usize = 5_000;
 
 /// Above this many rows, filtering and sorting on user request (and the first
-/// fill) also run on a background job. Below it they take well under 100 ms and
-/// are done inline, so the result is on the very next frame.
+/// fill) also run on a background job. Below it they take under 100 ms and are
+/// done inline, so the result is on the very next frame: at this size a
+/// keystroke of a filter costs about 35 ms (regex) to 65 ms (fuzzy) on two
+/// cores, at 50 000 rows 80 to 140 ms (`cargo test --release -p k9rs-tui --lib
+/// filter_latency -- --ignored --nocapture`).
 pub const INTERACTIVE_THRESHOLD: usize = 20_000;
 
 /// Rows per wheel notch.
@@ -1079,7 +1082,7 @@ mod tests {
                 CellValue::Text("node-1".into()),
             ],
             health,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         }
     }
 
@@ -1374,7 +1377,7 @@ mod tests {
 
     fn labelled_row(name: &str, app: &str) -> Row {
         let mut r = row(name, "Running", 0, Health::Ok);
-        r.labels.insert("app".into(), app.into());
+        std::sync::Arc::make_mut(&mut r.labels).insert("app".into(), app.into());
         r
     }
 

@@ -173,8 +173,9 @@ they are, other values as compact JSON); a line it yields nothing for is hidden,
 and so are lines that are not JSON. `s` still saves the raw lines; `|` pipes what
 is shown. To keep the view responsive, `def`, `range`, `repeat`, `while`,
 `until`, `recurse`, `combinations`, `input`, `env`, `halt`, `debug` and `stderr`
-are refused, lines over 32 KiB are not evaluated, at most 16 outputs are taken
-per line, and a slow expression is switched off.
+are refused, lines over 32 KiB are not evaluated and at most 16 outputs are taken
+per line. The expression runs on its own thread (the status line shows `…` while
+lines are waiting) and is switched off when it finishes no line for 2 s.
 
 ## Other views
 
@@ -318,7 +319,7 @@ prompts and dialogs are not remappable.
 | Setting | Does |
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
-| `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 30) |
+| `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 60) |
 | `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins. `system` is built in and uses only the terminal's own colours |
 | `k9rs.skins: [{match: <regex>, skin: <name>}]` | a skin by context or cluster name, the first match; a context's own `skin` comes before it, `ui.skin` after |
 | `k9rs.node_shell.deadline_secs` | how long a node shell or node debug pod may live (default 14400, four hours) |

@@ -1,6 +1,6 @@
 # Performance
 
-_Measured 2026-12-22 against the bundled fake API server, not a real cluster._
+_Measured 2026-12-25 against the bundled fake API server, not a real cluster._
 
 The [Phase 1 exit criteria](ROADMAP.md) are defined on KWOK. These numbers are a
 stand-in that runs anywhere; **no criterion is formally verified yet**.
@@ -11,113 +11,96 @@ Median of 3 runs, with the range.
 
 | Criterion | Result | Verdict |
 |---|---|---|
-| First rows ≤ 1 s after watch sync | 345 ms (321–361) | Pass |
-| Scrolling ≥ 30 FPS | 30.1 FPS (29.3–30.1); redraws are capped at one per 33 ms, so 30.3 is the maximum | **At the cap**: one run of three was below 30 |
-| Filter results ≤ 100 ms after a keystroke | mean 91 ms (90–137), slowest keystroke 97 ms (93–192) | **Marginal**: one run of three was over |
-| RSS under half of k9s | k9rs: 1.17 GiB loaded, 1.29 GiB at the end. k9s not measured | **Unknown** |
+| First rows ≤ 1 s after watch sync | 105 ms (73–121) | Pass |
+| Scrolling ≥ 30 FPS | 58.3 FPS (57.5–58.3), with redraws capped at 60 a second | Pass |
+| Filter results ≤ 100 ms after a keystroke | mean 75 ms (73–81), slowest keystroke 97 ms (96–100) | **Marginal**: no headroom on the slowest keystroke, and a loaded machine exceeds it |
+| RSS under half of k9s | 603 MiB loaded, 726 MiB at the end. k9s not measured | **Unknown** |
 | No list calls in steady state | 0 lists of watched resources | Pass, except that `metrics.k8s.io` is polled (it has no watch) |
 
-100 000 pods have not been measured since an earlier attempt ran out of memory
-(the fake server alone reached 3.9 GB and `k9rs` 2 GB). The fake server has no
-lower-memory mode.
+One run of the branch merged with the later feature work (quieter machine,
+50 000 pods): 587 MiB loaded, 747 MiB at the end, first rows 60 ms after sync,
+filter mean 46 ms (slowest 49 ms). The tables here are round 3's own runs.
 
-## Before and after
+## Before and after (performance round 3)
 
-Medians of 3 runs each on the same machine on the same day. "Before" is `main`
-at `d98f03c`; "after" adds the changes below.
+"Before" is `main` at `9a19318`. Both binaries were measured by the same
+harness, alternating, on the same machine; other builds and tests were running
+on it (load average 2 to 5 on two cores), so take the timings as rough and the
+memory figures as solid. 50 000 pods: medians of 3 runs. 100 000 pods: one run
+each, except where two are shown.
 
-| Metric | Before | After |
-|---|--:|--:|
-| Launch → first rows | 4061 ms | 3322 ms |
-| Launch → watch synced | 2516 ms | 3000 ms |
-| Watch synced → first rows | 1544 ms | 345 ms |
-| Watch synced → every row rendered | 1544 ms | 1078 ms |
-| RSS after loading | 1156 MiB | 1197 MiB |
-| RSS at the end of the run | 1207 MiB | 1323 MiB |
-| Filter keystroke → screen, mean / max | 82 / 111 ms | 91 / 97 ms |
-| `j` → screen, p50 / p95 | 33 / 34 ms | 33 / 34 ms |
-| Held `j` (1000 keys at 60 Hz) | 29.3 FPS | 30.1 FPS |
-| 1000 rows with `PgDn` | 61 ms | 65 ms (one run: 296 ms) |
-| CPU, idle (one core = 100 %) | 19 % | 9 % |
-| CPU, 100 pod updates/s | 26 % | 19 % |
-| Frames/s during those updates | 17.0 | 18.6 |
-| Lists in steady state (without metrics) | 0 | 0 |
+| Metric | 50k before | 50k after | 100k before | 100k after |
+|---|--:|--:|--:|--:|
+| RSS after loading, MiB | 1297 | 603 | 2427, 2384 | 1121, 1182 |
+| RSS at the end of the run, MiB | 1306 | 726 | 2483, 2427 | 1591, 1472 |
+| Watch synced → first rows, ms | 353 | 105 | 472, 507 | 222, 119 |
+| Watch synced → every row rendered, ms | 1723 | 1483 | 2274, 2212 | 2989, 1084 |
+| Launch → first rows, ms | 3316 | 3224 | 4689, 4961 | 5186, 3920 |
+| Filter keystroke → screen, mean, ms | 122 | 75 | 119, 314 | 194, 100 |
+| `j` → screen, p50, ms | 33 | 16 | 33 | 16 |
+| Held `j`, FPS | 29.6 | 58.3 | 29.3 | 57.7 |
+| CPU idle, % of one core | 6.4 | 7.3 | 13 | 15 |
+| CPU, 100 pod updates/s, % | 12.4 | 14.3 | 19 | 21 |
+| One metrics poll patching the rows, ms (one run) | 350 | 250 | | |
 
-"Launch → watch synced" was 2.5, 3.0 and 2.5 s before and 3.0, 2.5 and 3.2 s
-after. The changes do not touch the list requests, so this is probably noise,
-but it was not isolated.
+Idle and update CPU rose by one to two points: a metrics poll now parses each
+pod again.
 
 ## What changed
 
-1. **First screen first** (`live.rs`). A large initial list renders the 500 rows
-   that sort first by name, sends them, then renders the rest on a blocking
-   thread, split over the cores. Rendering it on a runtime worker held back the
-   frame for the whole render.
-2. **Metrics polls patch cells** (`Descriptor::render_metrics`). Only the metric
-   columns are recomputed, only rows whose usage changed are sent, and the
-   object lock is held just long enough to collect `Arc`s.
-3. **Shared rows.** `Delta` carries `Arc<Row>`, so the table no longer copies
-   the rows it receives.
-4. **Background results wake the app** (`Root::with_wake`), so filtering and
-   sorting leave the UI task above 20 000 rows (was 150 000). This costs some
-   filter latency and keeps input responsive meanwhile.
-5. Text sorting no longer allocates; multi-namespace, mixed-kind and node pod
-   watches share the reflector's objects.
+1. **Objects are stored packed** (`k9rs_core::PackedObject`): compact JSON,
+   parsed while a consumer needs it, instead of a `serde_json::Value` of about
+   twelve times the size. Nothing is stripped, so YAML, `managedFields`, the
+   last-applied diff and describe see what they saw before. One run each when
+   the change was made: RSS 1272 → 744 MiB loaded, 1297 → 875 MiB at the end.
+2. **Row keys share their `Gvr`, rows share label maps.** Measured together
+   with the later changes, not on its own.
+3. **Filtering** runs on all cores for tables of 8 000 rows and more, and no
+   longer allocates per row. The filter alone (`cargo test --release -p
+   k9rs-tui --lib filter_latency -- --ignored --nocapture`, load 4) at 50 000
+   rows: 131 → 81 ms for a regex, 165 → 138 ms for a fuzzy pattern.
+   `INTERACTIVE_THRESHOLD` stays at 20 000 rows, where filtering inline costs
+   about 35 ms (regex) to 65 ms (fuzzy).
+4. **Redraws are capped at 60 a second, not 30** (`k9rs.fps`, `--fps`). Frames
+   are still drawn only when something changed. **Metrics polls** patch rows on
+   a blocking thread, over all cores.
+5. **`jaq` log filters** run on their own thread, so a heavy expression no
+   longer freezes the view.
 
 ## Where the time and memory still go
 
-Memory per pod, from a one-off measurement of 20 000 pods (884 bytes of JSON
-each, glibc, RSS deltas):
-
-| Part | Bytes per pod |
-|---|--:|
-| The object as a `serde_json::Value` | 11 200 |
-| The rendered row | 2 600 |
-| Table key index | 340 |
-| Store map | 160 |
-| The same object as compact JSON text, for comparison | 920 |
-
-* **Objects** are the largest part: small JSON maps are expensive. Keeping them
-  as compact bytes or typed structures, parsed on demand, is the change that
-  would matter. `serde_json`'s `preserve_order` maps may be smaller (not
-  measured) but change the key order of the YAML view.
-* **Rows** repeat strings (`Gvr` in every key) and labels already in the object.
-* The parts above do not add up to the process's roughly 24 KiB per pod. The
-  rest is probably allocator overhead from the initial list; not measured.
-* **RSS rose slightly** with this round: the row cache for metrics patching and
-  the rows replaced on every poll are the likely causes (not verified).
-* **Metrics polls** still take 0.3–0.5 s of one core per poll at 50 000 pods.
-
-### After merging with main (2026-12-23, one run)
-
-`cargo xtask bench --fake --pods 50000` after the round was merged with the
-wave 7 fixes: first rows 325 ms after watch sync, every row 832 ms after
-sync, 2.8 s from launch to first rows, RSS 1267 MiB loaded. One run only, so
-read it as "no regression", not as a new median. The partial first screen
-(500 rows) is now drawn only on a table's first sync, not on every relist.
+* About 12 KiB of RSS per pod at 50 000. The parts were not measured again.
+  A packed object is its JSON (about 900 bytes for these synthetic pods; real
+  pods with `managedFields` are several times larger); the rest is rows, key
+  indexes and allocator overhead.
+* RSS grows during a run (by about 100 MiB at 50 000 pods, 300–500 MiB at
+  100 000) while filtering, scrolling and updating. The cause is not known.
+* Everything that needs an object's fields parses it: the first render, metrics
+  polls, drill-down filters and mixed views.
+* At 100 000 pods a filter keystroke takes about 100–300 ms.
 
 ## Method
 
 * Hardware: 2 vCPUs (Intel Xeon 2.10 GHz), 7.8 GiB RAM, no swap, Linux 6.18,
-  rustc 1.97.0, default release profile. Load average was below 2 when the runs
-  started.
+  rustc 1.97.0, default release profile.
 * The release `k9rs` binary runs with `-A` in a 220×40 pseudo-terminal. The fake
   API server runs in the test process, so it competes for the same two cores.
-  Lists are paginated; metrics are served.
+  It builds its synthetic pods when they are listed, so 100 000 fit. Lists are
+  paginated; metrics are served.
 * A frame is one terminal draw. Latencies are from writing the key to the screen
-  changing, polled every millisecond, so they include up to 33 ms of frame
-  pacing.
+  changing, polled every millisecond, so they include frame pacing.
 * RSS is `VmRSS` and CPU is `utime + stime` of the `k9rs` process.
-* "Watch synced", "first rows drawn" and the flush that renders every row are log events written with
-  `K9RS_PROFILE=1`, which also logs the duration of each batch of row updates.
+* "Watch synced", "first rows drawn", the flush that renders every row and the
+  time of each metrics flush are log events written with `K9RS_PROFILE=1`.
+* Before and after: build both binaries, then run the same harness with
+  `K9RS_BIN=<binary>`.
 
 ## Reproducing
 
 ```sh
 cargo xtask bench --fake                  # 50k and 100k pods
-cargo xtask bench --fake --pods 20000     # one size
-# release-only regression guard (20k pods, generous budgets)
-cargo test --release -p k9rs-e2e --test scale -- --ignored regression_budgets
+cargo xtask bench --fake --pods 50000     # one size
+cargo xtask bench --fake --guard          # regression guard: 20k pods, generous budgets
 ```
 
 Results go to `target/bench/fake.jsonl` and `target/bench/fake.md`.

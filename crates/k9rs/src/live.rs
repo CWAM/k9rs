@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, ObjectKey, Row, Scope};
+use k9rs_core::{Action, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{
     DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
@@ -27,7 +27,7 @@ use crate::trend::Trend;
 /// `(namespace, name)` of a stored object.
 pub type StoreKey = (Option<String>, String);
 /// The objects a view currently shows (shared with the controller for YAML/drill).
-pub type Store = HashMap<StoreKey, Arc<Value>>;
+pub type Store = HashMap<StoreKey, Arc<PackedObject>>;
 
 /// Flush interval: deltas are batched per this period.
 pub const FLUSH: Duration = Duration::from_millis(50);
@@ -100,9 +100,39 @@ fn store_key(obj: &Value) -> Option<StoreKey> {
     Some((ns, name))
 }
 
-fn present_row(mut row: Row, view_gvr: &Gvr) -> Row {
-    row.key.gvr = view_gvr.clone();
+/// The [`StoreKey`] of a stored object.
+pub fn packed_key(obj: &PackedObject) -> StoreKey {
+    (obj.namespace().map(str::to_owned), obj.name().to_owned())
+}
+
+fn present_row(mut row: Row, view_gvr: &Arc<Gvr>) -> Row {
+    row.key.gvr = Arc::clone(view_gvr);
     row
+}
+
+/// The label maps of the rows rendered so far: the pods of one workload have
+/// equal ones, and keep one between them.
+#[derive(Default)]
+struct LabelPool {
+    maps: HashSet<Labels>,
+    /// Size at which maps no row holds any more are dropped.
+    prune_at: usize,
+}
+
+impl LabelPool {
+    const MIN_PRUNE: usize = 1024;
+
+    fn share(&mut self, row: &mut Row) {
+        if let Some(known) = self.maps.get(&row.labels) {
+            row.labels = Arc::clone(known);
+            return;
+        }
+        if self.maps.len() >= self.prune_at.max(Self::MIN_PRUNE) {
+            self.maps.retain(|l| Arc::strong_count(l) > 1);
+            self.prune_at = self.maps.len() * 2;
+        }
+        self.maps.insert(Arc::clone(&row.labels));
+    }
 }
 
 /// Build a [`MetricsSet`] from a poll result.
@@ -189,7 +219,7 @@ impl PodCounts {
                 self.counts.values_mut().for_each(|c| *c = 0);
                 had
             }
-            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => self.set(o, true),
+            SharedEvent::InitApply(o) | SharedEvent::Apply(o) => self.set(&o.value(), true),
             SharedEvent::Delete(o) => self.set(o, false),
             SharedEvent::InitDone => true,
             SharedEvent::Status(_) => false,
@@ -218,7 +248,8 @@ async fn pod_event(p: &mut Option<SharedSubscription>) -> Option<SharedEvent> {
 #[derive(Clone)]
 struct Renderer {
     desc: Arc<Descriptor>,
-    view_gvr: Gvr,
+    view_gvr: Arc<Gvr>,
+    labels: Arc<Mutex<LabelPool>>,
     all_ns: bool,
     containers: bool,
     /// Where the `PF` column is, and what to mark in it.
@@ -233,6 +264,10 @@ struct Renderer {
 impl Renderer {
     fn present(&self, row: Row) -> Row {
         let mut row = present_row(row, &self.view_gvr);
+        self.labels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .share(&mut row);
         if let Some((column, marks)) = &self.marks {
             column.fill(&mut row, &self.resource, marks);
         }
@@ -257,33 +292,15 @@ impl Renderer {
     }
 
     /// Render `objs`, splitting large sets over the available cores.
-    fn rows(&self, objs: &[Arc<Value>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
+    fn rows(&self, objs: &[Arc<PackedObject>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
         let rc = RenderCtx {
             all_namespaces: self.all_ns,
             metrics,
         };
-        let render = |part: &[Arc<Value>]| {
+        on_all_cores(objs, |part| {
             let mut out = Vec::with_capacity(part.len());
             for o in part {
-                self.render_into(&mut out, o, &rc);
-            }
-            out
-        };
-        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        if threads < 2 || objs.len() < PARALLEL_MIN {
-            return render(objs);
-        }
-        std::thread::scope(|s| {
-            let parts: Vec<_> = objs
-                .chunks(objs.len().div_ceil(threads))
-                .map(|part| s.spawn(move || render(part)))
-                .collect();
-            let mut out = Vec::with_capacity(objs.len());
-            for part in parts {
-                match part.join() {
-                    Ok(rows) => out.extend(rows),
-                    Err(panic) => std::panic::resume_unwind(panic),
-                }
+                self.render_into(&mut out, &o.value(), &rc);
             }
             out
         })
@@ -293,7 +310,7 @@ impl Renderer {
     /// holds, with only the metric cells recomputed.
     fn metric_updates(
         &self,
-        objs: &[Arc<Value>],
+        objs: &[Arc<PackedObject>],
         metrics: Option<&MetricsSet>,
         cache: &mut RowCache,
     ) -> Vec<Arc<Row>> {
@@ -306,36 +323,68 @@ impl Renderer {
             let i = self.events.as_ref().map_or(i, |c| c.shifted(i));
             self.trend.as_ref().map_or(i, |t| t.shifted(i))
         };
-        let mut out = Vec::new();
-        for o in objs {
-            let Some(row) = store_key(o).and_then(|k| cache.get_mut(&k)) else {
-                continue;
-            };
-            let mut cells: Vec<_> = self
-                .desc
-                .render_metrics(o, &rc)
-                .into_iter()
-                .map(|(i, v)| (column(i), v))
-                .collect();
-            if let Some(trend) = &self.trend {
-                let key = (row.key.namespace.clone(), row.key.name.clone());
-                cells.push((trend.at(), trend.cell(&key)));
-            }
-            cells.retain(|(i, v)| row.cells.get(*i) != Some(v));
-            if cells.is_empty() {
-                continue;
-            }
-            let mut new = Row::clone(row);
-            for (i, v) in cells {
-                if let Some(cell) = new.cells.get_mut(i) {
-                    *cell = v;
+        let known: &RowCache = cache;
+        let changed = on_all_cores(objs, |part| {
+            part.iter()
+                .filter_map(|o| {
+                    let key = packed_key(o);
+                    let row = known.get(&key)?;
+                    let mut cells: Vec<_> = self
+                        .desc
+                        .render_metrics(&o.value(), &rc)
+                        .into_iter()
+                        .map(|(i, v)| (column(i), v))
+                        .collect();
+                    if let Some(trend) = &self.trend {
+                        cells.push((trend.at(), trend.cell(&key)));
+                    }
+                    cells.retain(|(i, v)| row.cells.get(*i) != Some(v));
+                    (!cells.is_empty()).then_some((key, cells))
+                })
+                .collect()
+        });
+        changed
+            .into_iter()
+            .filter_map(|(key, cells)| {
+                let row = cache.get_mut(&key)?;
+                let mut new = Row::clone(row);
+                for (i, v) in cells {
+                    if let Some(cell) = new.cells.get_mut(i) {
+                        *cell = v;
+                    }
                 }
+                *row = Arc::new(new);
+                Some(Arc::clone(row))
+            })
+            .collect()
+    }
+}
+
+/// `f` over `objs`, a large set split over the available cores; the results
+/// keep the order of `objs`.
+fn on_all_cores<'a, T: Send>(
+    objs: &'a [Arc<PackedObject>],
+    f: impl Fn(&'a [Arc<PackedObject>]) -> Vec<T> + Sync,
+) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    if threads < 2 || objs.len() < PARALLEL_MIN {
+        return f(objs);
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let parts: Vec<_> = objs
+            .chunks(objs.len().div_ceil(threads))
+            .map(|part| s.spawn(move || f(part)))
+            .collect();
+        let mut out = Vec::with_capacity(objs.len());
+        for part in parts {
+            match part.join() {
+                Ok(results) => out.extend(results),
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-            *row = Arc::new(new);
-            out.push(Arc::clone(row));
         }
         out
-    }
+    })
 }
 
 /// The rows last sent, kept so that a metrics poll only patches them.
@@ -353,41 +402,66 @@ fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
 impl Renderer {
     /// The [`FIRST_PAINT`] objects that sort first as the table is sorted now
     /// (`sort`: column name and whether descending; `None` is by name): what
-    /// its first screen will show. Only the sort column is computed, and the
-    /// objects are partitioned rather than sorted.
+    /// its first screen will show. By name nothing is parsed; otherwise only
+    /// the sort column is computed. The objects are partitioned rather than
+    /// sorted.
     fn first_screen(
         &self,
-        objs: &[Arc<Value>],
+        objs: &[Arc<PackedObject>],
         sort: Option<&(String, bool)>,
         metrics: Option<&MetricsSet>,
-    ) -> Vec<Arc<Value>> {
+    ) -> Vec<Arc<PackedObject>> {
         if objs.len() <= FIRST_PAINT {
             return objs.to_vec();
         }
-        let rc = RenderCtx {
-            all_namespaces: self.all_ns,
-            metrics,
-        };
         let columns = self.desc.column_specs(self.all_ns);
         let find = |name: &str| {
             columns
                 .iter()
                 .position(|c| c.name.eq_ignore_ascii_case(name))
         };
+        let by_name = find("NAME");
         // A column the descriptor does not have (`PF`) falls back to the name.
         let (column, descending) = sort
             .and_then(|(name, desc)| Some((find(name)?, *desc)))
-            .unwrap_or_else(|| (find("NAME").unwrap_or(0), false));
-        let mut keyed: Vec<(Row, &Arc<Value>)> = objs
-            .iter()
-            .filter_map(|o| Some((self.desc.render_column(o, column, &rc)?, o)))
-            .collect();
-        if keyed.len() > FIRST_PAINT {
-            keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| a.0.sort_cmp(&b.0, 0, descending));
-            keyed.truncate(FIRST_PAINT);
+            .unwrap_or_else(|| (by_name.unwrap_or(0), false));
+        if by_name.is_none_or(|n| n == column) {
+            let keyed = objs
+                .iter()
+                .map(|o| ((o.name(), o.namespace()), o))
+                .collect();
+            return first_by(keyed, |a, b| {
+                let name = a.0.cmp(b.0);
+                let name = if descending { name.reverse() } else { name };
+                name.then_with(|| a.1.cmp(&b.1))
+            });
         }
-        keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
+        let rc = RenderCtx {
+            all_namespaces: self.all_ns,
+            metrics,
+        };
+        let keyed = on_all_cores(objs, |part| {
+            part.iter()
+                .filter_map(|o| {
+                    let row = self.desc.render_column(&o.value(), column, &rc)?;
+                    Some((row, o))
+                })
+                .collect()
+        });
+        first_by(keyed, |a: &Row, b| a.sort_cmp(b, 0, descending))
     }
+}
+
+/// The objects of the [`FIRST_PAINT`] smallest keys.
+fn first_by<K>(
+    mut keyed: Vec<(K, &Arc<PackedObject>)>,
+    cmp: impl Fn(&K, &K) -> std::cmp::Ordering,
+) -> Vec<Arc<PackedObject>> {
+    if keyed.len() > FIRST_PAINT {
+        keyed.select_nth_unstable_by(FIRST_PAINT, |a, b| cmp(&a.0, &b.0));
+        keyed.truncate(FIRST_PAINT);
+    }
+    keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
 }
 
 /// Run until the subscription closes (or the task is aborted).
@@ -443,7 +517,8 @@ pub async fn run(mut a: LiveArgs) {
     let _ = a.tx.send(Action::SetColumns(a.view_gvr.clone(), cols));
     let mut r = Renderer {
         desc: desc.clone(),
-        view_gvr: a.view_gvr.clone(),
+        view_gvr: Arc::new(a.view_gvr.clone()),
+        labels: Arc::default(),
         all_ns,
         containers: a.containers_of.is_some(),
         marks,
@@ -455,14 +530,14 @@ pub async fn run(mut a: LiveArgs) {
         },
     };
 
-    let mut init_buf: Vec<Arc<Value>> = Vec::new();
+    let mut init_buf: Vec<Arc<PackedObject>> = Vec::new();
     let mut pending: HashSet<StoreKey> = HashSet::new();
     let mut deleted: Vec<StoreKey> = Vec::new();
     let (mut reset, mut dirty_all, mut table_dirty) = (false, false, false);
     let mut last_fetch = Instant::now()
         .checked_sub(TABLE_REFETCH)
         .unwrap_or_else(Instant::now);
-    let mut metrics_now: Option<MetricsSet> = None;
+    let mut metrics_now: Option<Arc<MetricsSet>> = None;
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
     let mut told_denied = false;
@@ -481,6 +556,10 @@ pub async fn run(mut a: LiveArgs) {
         }
         None => row_matches(&a.filter, o),
     };
+    // Parses only when there is something to test.
+    let shown = |o: &PackedObject| {
+        (a.containers_of.is_none() && a.filter == RowFilter::None) || passes(&o.value())
+    };
 
     loop {
         tokio::select! {
@@ -489,21 +568,21 @@ pub async fn run(mut a: LiveArgs) {
                 match ev {
                     SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
                     SharedEvent::Init => init_buf.clear(),
-                    SharedEvent::InitApply(o) => if passes(&o) { init_buf.push(o); },
+                    SharedEvent::InitApply(o) => if shown(&o) { init_buf.push(o); },
                     SharedEvent::InitDone => {
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                         st.clear();
                         for o in init_buf.drain(..) {
-                            if let Some(k) = store_key(&o) { st.insert(k, o); }
+                            st.insert(packed_key(&o), o);
                         }
                         reset = true;
                         // Draw the first rows now, not a flush interval later.
                         tick.reset_immediately();
                     }
                     SharedEvent::Apply(o) => {
-                        let Some(k) = store_key(&o) else { continue };
+                        let k = packed_key(&o);
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
-                        if passes(&o) {
+                        if shown(&o) {
                             st.insert(k.clone(), o);
                             pending.insert(k);
                         } else if st.remove(&k).is_some() {
@@ -539,7 +618,7 @@ pub async fn run(mut a: LiveArgs) {
                 }
             }
             changed = metrics_changed(&mut a.metrics) => {
-                metrics_now = changed;
+                metrics_now = changed.map(Arc::new);
                 if !told_denied
                     && let Some(why) = metrics_denied(&a.metrics, &a.data_gvr.resource)
                 {
@@ -551,7 +630,7 @@ pub async fn run(mut a: LiveArgs) {
                     trend.record(st.keys(), metrics);
                 }
                 if a.pods.is_some() {
-                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                    pod_counts.fill(Arc::make_mut(metrics_now.get_or_insert_default()));
                 }
                 if cache.is_some() {
                     metrics_dirty = true;
@@ -561,7 +640,7 @@ pub async fn run(mut a: LiveArgs) {
             }
             Some(ev) = pod_event(&mut a.pods) => {
                 if pod_counts.apply(&ev) {
-                    pod_counts.fill(metrics_now.get_or_insert_with(MetricsSet::new));
+                    pod_counts.fill(Arc::make_mut(metrics_now.get_or_insert_default()));
                     dirty_all = true;
                 }
             }
@@ -602,7 +681,7 @@ pub async fn run(mut a: LiveArgs) {
                     || (r.containers && !(pending.is_empty() && deleted.is_empty()));
                 // Only take `Arc`s under the lock: rendering must not
                 // block the controller's reads of the store.
-                let (all, changed): (Vec<Arc<Value>>, Vec<Arc<Value>>) = {
+                let (all, changed): (Vec<Arc<PackedObject>>, Vec<Arc<PackedObject>>) = {
                     let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                     let all = if whole || metrics_dirty {
                         st.values().cloned().collect()
@@ -616,7 +695,7 @@ pub async fn run(mut a: LiveArgs) {
                     };
                     (all, changed)
                 };
-                let m = metrics_now.as_ref();
+                let m = metrics_now.as_deref();
                 let send = |delta| {
                     let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), delta));
                 };
@@ -634,7 +713,7 @@ pub async fn run(mut a: LiveArgs) {
                         let (renderer, metrics) = (r.clone(), metrics_now.clone());
                         let objs = all.clone();
                         let full = tokio::task::spawn_blocking(move || {
-                            renderer.rows(&objs, metrics.as_ref())
+                            renderer.rows(&objs, metrics.as_deref())
                         });
                         match full.await {
                             Ok(rows) => rows,
@@ -661,8 +740,21 @@ pub async fn run(mut a: LiveArgs) {
                     let mut rows = r.rows(&changed, m);
                     remember(&mut cache, &rows);
                     // After the changed rows are cached, so they compare equal.
-                    if metrics_dirty && let Some(cache) = &mut cache {
-                        rows.extend(r.metric_updates(&all, m, cache));
+                    // Off the runtime's workers: this parses every object.
+                    if metrics_dirty && let Some(mut known) = cache.take() {
+                        let (renderer, metrics) = (r.clone(), metrics_now.clone());
+                        let objs = all.clone();
+                        let patch = tokio::task::spawn_blocking(move || {
+                            let rows = renderer.metric_updates(&objs, metrics.as_deref(), &mut known);
+                            (rows, known)
+                        });
+                        match patch.await {
+                            Ok((patched, known)) => {
+                                rows.extend(patched);
+                                cache = Some(known);
+                            }
+                            Err(e) => std::panic::resume_unwind(e.into_panic()),
+                        }
                     }
                     if !rows.is_empty() {
                         send(Delta::Upsert(rows));
@@ -800,7 +892,8 @@ mod tests {
         let desc = registry.get(&Gvr::pods()).expect("pods");
         let r = Renderer {
             desc: Arc::new(desc.clone()),
-            view_gvr: Gvr::pods(),
+            view_gvr: Arc::new(Gvr::pods()),
+            labels: Arc::default(),
             all_ns: true,
             containers: false,
             marks: None,
@@ -809,12 +902,12 @@ mod tests {
             resource: "pods".into(),
         };
         // Names ascend while ages descend: the newest pods are the last names.
-        let objs: Vec<Arc<Value>> = (0..FIRST_PAINT * 3)
+        let objs: Vec<Arc<PackedObject>> = (0..FIRST_PAINT * 3)
             .map(|i| {
-                Arc::new(json!({"metadata": {
+                Arc::new(PackedObject::new(&json!({"metadata": {
                     "name": format!("p{i:05}"), "namespace": "ns",
                     "creationTimestamp": format!("2026-01-{:02}T{:02}:{:02}:00Z", 1 + i / 1440, i / 60 % 24, i % 60),
-                }}))
+                }})).expect("named"))
             })
             .collect();
         let names = |sort: Option<(&str, bool)>| {
@@ -822,7 +915,7 @@ mod tests {
             let mut names: Vec<String> = r
                 .first_screen(&objs, sort.as_ref(), None)
                 .iter()
-                .map(|o| store_key(o).expect("named").1)
+                .map(|o| o.name().to_owned())
                 .collect();
             names.sort();
             (
@@ -846,7 +939,7 @@ mod tests {
     #[test]
     fn pod_counts_follow_the_watch() {
         use SharedEvent::{Apply, InitApply};
-        let shared = |v: Value| Arc::new(v);
+        let shared = |v: Value| Arc::new(PackedObject::new(&v).expect("named"));
         let mut c = PodCounts::default();
         assert!(c.apply(&InitApply(shared(pod("a", Some("n1"))))));
         assert!(c.apply(&InitApply(shared(pod("b", Some("n1"))))));
@@ -882,11 +975,12 @@ mod tests {
         assert_eq!(row.cells[i], k9rs_core::CellValue::Int(7));
     }
 
-    fn shared_pod(name: &str, ns: &str) -> Arc<Value> {
-        Arc::new(json!({
+    fn shared_pod(name: &str, ns: &str) -> Arc<PackedObject> {
+        let pod = json!({
             "metadata": {"name": name, "namespace": ns},
             "spec": {"containers": [{"name": "c"}]},
-        }))
+        });
+        Arc::new(PackedObject::new(&pod).expect("named"))
     }
 
     #[test]
@@ -898,7 +992,8 @@ mod tests {
         let column = pf::PfColumn::find_or_add(&mut cols);
         let renderer = Renderer {
             desc: Arc::new(desc.clone()),
-            view_gvr: Gvr::pods(),
+            view_gvr: Arc::new(Gvr::pods()),
+            labels: Arc::default(),
             all_ns: true,
             containers: false,
             marks: Some((column, Arc::default())),

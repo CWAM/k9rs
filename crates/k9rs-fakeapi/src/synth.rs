@@ -67,10 +67,20 @@ pub fn running_status(pod: &Value) -> Value {
     })
 }
 
+/// The namespace of synthetic pod `i`.
+pub fn synthetic_namespace(i: usize) -> String {
+    format!("load-{}", i % 10)
+}
+
+/// The name of synthetic pod `i`.
+pub fn synthetic_name(i: usize) -> String {
+    format!("synthetic-{i:05}")
+}
+
 /// A synthetic pod number `i` for scale tests, spread over namespaces `load-0..load-9`.
 pub fn synthetic_pod(i: usize, nodes: &[String]) -> Value {
-    let ns = format!("load-{}", i % 10);
-    let name = format!("synthetic-{i:05}");
+    let ns = synthetic_namespace(i);
+    let name = synthetic_name(i);
     let node = nodes
         .get(i % nodes.len().max(1))
         .cloned()

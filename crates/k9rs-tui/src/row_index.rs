@@ -15,6 +15,8 @@ use k9rs_filter::FilterSpec;
 
 /// Deltas naming more rows than this are recomputed instead of moved one by one.
 const BULK: usize = 500;
+/// Smallest table filtered on several threads.
+const PARALLEL_MIN: usize = 8_000;
 
 type Rows = Vec<Arc<Row>>;
 /// Filter score and row.
@@ -55,10 +57,7 @@ fn row_text(out: &mut String, row: &Row, now: Timestamp) {
         if !out.is_empty() {
             out.push(' ');
         }
-        match c {
-            CellValue::Text(s) => out.push_str(s),
-            other => out.push_str(&other.display(now)),
-        }
+        c.write_display(out, now);
     }
 }
 
@@ -87,7 +86,41 @@ impl Spec {
             return Some(0);
         }
         row_text(buf, row, self.now);
-        self.filter.matches_row(buf, &row.labels).map(|m| m.score)
+        self.filter.rank_row(buf, &row.labels)
+    }
+
+    /// The rows of `rows` that pass, in the same order. Large tables are split
+    /// over the cores: at 50 000 rows a keystroke costs over 100 ms on one.
+    fn shown(&self, rows: &[Arc<Row>]) -> Shown {
+        let part = |rows: &[Arc<Row>]| {
+            let mut buf = String::new();
+            rows.iter()
+                .filter_map(|r| self.score(&mut buf, r).map(|s| (s, Arc::clone(r))))
+                .collect::<Shown>()
+        };
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        if threads < 2 || rows.len() < PARALLEL_MIN || self.is_trivial() {
+            return part(rows);
+        }
+        std::thread::scope(|s| {
+            let parts: Vec<_> = rows
+                .chunks(rows.len().div_ceil(threads))
+                .map(|rows| s.spawn(move || part(rows)))
+                .collect();
+            let mut shown = Vec::new();
+            for p in parts {
+                match p.join() {
+                    Ok(p) => shown.extend(p),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
+            }
+            shown
+        })
+    }
+
+    /// Every row passes: there is nothing worth a thread.
+    fn is_trivial(&self) -> bool {
+        self.filter.is_empty() && self.hidden_status.is_none() && !self.faults_only
     }
 
     fn cmp(&self, a: &Row, b: &Row) -> Ordering {
@@ -129,11 +162,7 @@ impl Task {
         if !sorted {
             rows.sort_unstable_by(|a, b| spec.cmp(a, b));
         }
-        let mut buf = String::new();
-        let mut shown: Shown = rows
-            .iter()
-            .filter_map(|r| spec.score(&mut buf, r).map(|s| (s, Arc::clone(r))))
-            .collect();
+        let mut shown = spec.shown(&rows);
         if spec.filter.ranks_by_score() {
             // Stable: the sort order breaks ties.
             shown.sort_by_key(|h| Reverse(h.0));
@@ -368,7 +397,7 @@ mod tests {
             key: ObjectKey::new(Gvr::pods(), Some("ns".into()), name),
             cells: vec![CellValue::Text(name.into()), value],
             health: Health::Ok,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         }
     }
 
@@ -498,5 +527,72 @@ mod tests {
         assert!(!index.install(task.run()));
         assert_eq!(names(&index), ["a", "b", "c"]);
         assert_eq!(index.position(&row("c", CellValue::Missing).key), Some(2));
+    }
+    /// `cargo test --release -p k9rs-tui --lib filter_latency -- --ignored --nocapture`:
+    /// what one keystroke of a filter costs on a pods table.
+    #[test]
+    #[ignore = "benchmark"]
+    fn filter_latency() {
+        let now: Timestamp = "2026-01-01T12:00:00Z".parse().expect("time");
+        for n in [10_000, 20_000, 50_000, 100_000] {
+            let rows: Rows = (0..n).map(|i| Arc::new(pod_row(i, now))).collect();
+            let mut index = Index::default();
+            index.apply(&Delta::Reset(rows), false);
+            let spec = Spec {
+                now,
+                ..Spec::default()
+            };
+            let done = index.task(spec.clone(), false).run();
+            index.install(done);
+            for filter in ["synthetic-04", "-f synth04"] {
+                let spec = Spec {
+                    filter: FilterSpec::compile(filter),
+                    ..spec.clone()
+                };
+                let mut times: Vec<f64> = (0..7)
+                    .map(|_| {
+                        let start = std::time::Instant::now();
+                        let done = index.task(spec.clone(), false).run();
+                        index.install(done);
+                        start.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                times.sort_by(f64::total_cmp);
+                println!(
+                    "rows={n} filter={filter:?} shown={} median={:.1}ms max={:.1}ms",
+                    index.len(),
+                    times[3],
+                    times[6]
+                );
+            }
+        }
+    }
+
+    fn pod_row(i: usize, now: Timestamp) -> Row {
+        let q = |s: &str| k9rs_core::Quantity::parse(s).expect("quantity");
+        let text = |s: String| CellValue::Text(s);
+        Row {
+            key: ObjectKey::new(
+                Gvr::pods(),
+                Some(format!("load-{}", i % 10)),
+                format!("synthetic-{i:05}"),
+            ),
+            cells: vec![
+                text(format!("load-{}", i % 10)),
+                text(format!("synthetic-{i:05}")),
+                text("1/1".into()),
+                text("Running".into()),
+                CellValue::Int(0),
+                CellValue::Cpu(q("12m")),
+                CellValue::Memory(q("64Mi")),
+                CellValue::Percent(12.0),
+                CellValue::Percent(50.0),
+                text(format!("10.244.{}.{}", i % 250, i % 200)),
+                text(format!("node-{}", i % 100)),
+                CellValue::Timestamp(now - std::time::Duration::from_secs(i as u64)),
+            ],
+            health: Health::Ok,
+            labels: k9rs_core::Labels::default(),
+        }
     }
 }

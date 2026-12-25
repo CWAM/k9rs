@@ -101,6 +101,24 @@ impl CellValue {
         parsed.unwrap_or_else(|| Self::Text(raw.to_owned()))
     }
 
+    /// Append [`display`](Self::display) to `out`, without a temporary string
+    /// for the common variants.
+    pub fn write_display(&self, out: &mut String, now: Timestamp) {
+        use std::fmt::Write as _;
+        match self {
+            Self::Text(s) => out.push_str(s),
+            // Writing to a `String` cannot fail.
+            Self::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Self::Percent(p) => {
+                let _ = write!(out, "{p:.0}%");
+            }
+            Self::Missing => {}
+            other => out.push_str(&other.display(now)),
+        }
+    }
+
     /// Render for display. Timestamps become ages relative to `now`.
     pub fn display(&self, now: Timestamp) -> String {
         match self {

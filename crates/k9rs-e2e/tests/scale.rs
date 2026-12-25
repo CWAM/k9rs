@@ -56,6 +56,7 @@ fn save(dir: &Path, reports: &[Report]) {
 
 /// Budgets several times above the numbers in `docs/performance.md`, so only a
 /// real regression (quadratic work, a relist, a full copy per event) trips them.
+/// Run it with `cargo xtask bench --fake --guard`.
 #[test]
 #[ignore = "release-only regression guard"]
 fn regression_budgets() {
@@ -75,6 +76,7 @@ fn regression_budgets() {
     );
     assert!(r.scroll_fps > 15.0, "scroll: {r:?}");
     assert!(r.churn_cpu_pct < 100.0, "churn CPU: {r:?}");
-    assert!(r.rss_end_mib < 800.0, "memory: {r:?}");
+    // Objects kept parsed (about 500 MiB here) would exceed this.
+    assert!(r.rss_end_mib < 450.0, "memory: {r:?}");
     assert_eq!(r.list_requests_steady, 0, "relisted in steady state");
 }

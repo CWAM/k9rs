@@ -476,7 +476,7 @@ impl ViewCtx {
         }
         let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
         st.get(&(ns.map(str::to_owned), name.to_owned()))
-            .cloned()
+            .map(|o| Arc::new(o.value()))
             .ok_or_else(|| {
                 let at = ns.map(|n| format!("{n}/")).unwrap_or_default();
                 format!("{at}{name} is gone")

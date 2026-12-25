@@ -19,6 +19,7 @@
 
 use k9rs_filter::labels_of;
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use k9rs_core::{Gvr, Health, ObjectKey};
 use serde_json::Value;
@@ -116,7 +117,7 @@ impl OwnerGraph {
         let mut g = Self::default();
         let mut links: Vec<Links> = Vec::new();
         for (gvr, obj) in objects {
-            let Some(key) = ObjectKey::from_value(&gvr, obj) else {
+            let Some(key) = ObjectKey::from_value(&Arc::new(gvr.clone()), obj) else {
                 continue;
             };
             let name_key = (

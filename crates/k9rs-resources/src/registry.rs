@@ -37,7 +37,7 @@ impl Registry {
     pub fn try_builtin() -> Result<Self, DescriptorError> {
         let mut r = Self::default();
         for d in Descriptor::from_yaml(BUILTIN_YAML)? {
-            r.by_gvr.insert(d.gvr.clone(), d);
+            r.by_gvr.insert((*d.gvr).clone(), d);
         }
         Ok(r)
     }
@@ -47,7 +47,7 @@ impl Registry {
         if !d.is_prepared() {
             d.prepare()?;
         }
-        self.by_gvr.insert(d.gvr.clone(), d);
+        self.by_gvr.insert((*d.gvr).clone(), d);
         Ok(())
     }
 

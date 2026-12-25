@@ -595,7 +595,7 @@ mod tests {
                 CellValue::Text(node.into()),
             ],
             health,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         }
     }
 

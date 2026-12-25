@@ -138,14 +138,14 @@ impl Feed {
                 false
             }
             SharedEvent::InitApply(o) => {
-                index.apply_as(&o, driver);
+                index.apply_as(&o.value(), driver);
                 false
             }
             SharedEvent::InitDone => {
                 self.synced = true;
                 true
             }
-            SharedEvent::Apply(o) => index.apply_as(&o, driver),
+            SharedEvent::Apply(o) => index.apply_as(&o.value(), driver),
             SharedEvent::Delete(o) => index.remove_as(&o, driver),
         };
         (changed && self.synced, None)
@@ -218,6 +218,7 @@ fn revisions(data: &HelmData, page: &Page) -> Vec<ReleaseMeta> {
 }
 
 fn table_rows(data: &HelmData, page: &Page, view: &Gvr) -> Vec<Row> {
+    let view = Arc::new(view.clone());
     revisions(data, page)
         .iter()
         .map(|m| {
@@ -226,7 +227,7 @@ fn table_rows(data: &HelmData, page: &Page, view: &Gvr) -> Vec<Row> {
                 Page::Releases => rows::release_row(m, rel.as_deref()),
                 Page::History(_) => rows::history_row(m, rel.as_deref()),
             };
-            row.key.gvr = view.clone();
+            row.key.gvr = Arc::clone(&view);
             row
         })
         .collect()

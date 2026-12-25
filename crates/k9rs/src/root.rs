@@ -596,6 +596,9 @@ impl Root {
                 }
                 UiCmd::PushLog(log) => {
                     log.lock().set_keymap(self.logs_map.clone());
+                    if let Some(wake) = &self.wake {
+                        log.lock().set_wake(wake.clone());
+                    }
                     self.push(ViewMeta::new(Kind::Log), Box::new(SharedLogView(log)));
                 }
                 UiCmd::OpenPrompt(text) => self.shell.open_command(&text),
@@ -1047,7 +1050,7 @@ impl Root {
         if !tree || self.keys.binds(Scope::Xray, k) {
             return None;
         }
-        Some(self.shell.selection()?.key?.gvr.resource)
+        Some(self.shell.selection()?.key?.gvr.resource.clone())
     }
 
     /// A key outside prompts and dialogs, already translated to the default
@@ -1412,13 +1415,11 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
             cells: vec![CellValue::Text("web".into())],
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         (root, ctl_rx)
     }
-
-    use std::collections::BTreeMap;
 
     #[test]
     fn enter_y_d_become_select_messages() {
@@ -1551,7 +1552,7 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), None, "n1"),
             cells: vec![CellValue::Text("n1".into())],
             health: Health::Ok,
-            labels: BTreeMap::new(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
         root.handle_action(&key('c'));
@@ -1697,7 +1698,7 @@ mod tests {
             key: ObjectKey::new(gvr.clone(), Some("ns".into()), "web"),
             cells: vec![CellValue::Text("web".into())],
             health: Health::Ok,
-            labels: std::collections::BTreeMap::default(),
+            labels: k9rs_core::Labels::default(),
         };
         root.handle_action(&Action::TableDelta(gvr, Delta::reset(vec![row])));
         let text = k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));

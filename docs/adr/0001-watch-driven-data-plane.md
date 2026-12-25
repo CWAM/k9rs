@@ -61,7 +61,7 @@ more than a configurable object count (default 100k), it watches per namespace i
 
 **From event to pixels:** watch events are batched per frame. A rollout that fires thousands of events
 causes one redraw, not thousands. A changed row marks the view dirty, and the render loop draws at most
-`fps` (default 30) frames per second, and only when something changed. An idle cluster costs no CPU.
+`fps` (default 60) frames per second, and only when something changed. An idle cluster costs no CPU.
 
 ## Consequences
 

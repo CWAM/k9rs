@@ -13,12 +13,11 @@ may have been fixed in passing; check before working on it.
 
 ## Performance (see `docs/performance.md`)
 
-- **Memory at 50k pods:** about 24 KiB per pod, and not reduced yet. Objects as `serde_json::Value` are about 11 KiB of it (12 times their JSON); store them compactly and parse on demand.
-- **Row size** (about 2.6 KiB): share the `Gvr` of `ObjectKey` and avoid copying labels.
-- **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.
-- **Scrolling** sits at the 30.3 FPS redraw cap; shorten the render interval for headroom.
-- **Metrics polls:** 0.3–0.5 s of one core per poll at 50k pods (about 9 % idle CPU).
-- **100k pods** not measured: the fake server has no lower-memory mode (generate pods lazily). Measure on real hardware with `cargo xtask bench` (KWOK) and fill in the k9s column.
+- **Partial first screen under a sort:** on the first load of a list over 4 000 rows sorted by a column other than name, every object is parsed once to pick the first 500 (not measured at 50k).
+- **Memory:** about 12 KiB of RSS per pod at 50k, growing during use (not explained). Real pods carry `managedFields`, which are kept packed; compressing or dropping them has not been measured.
+- **Filter latency:** the slowest keystroke at 50k pods is close to 100 ms on two cores; at 100k it is 100–300 ms.
+- **Parsing:** metrics polls parse every object again (about 250 ms on two cores at 50k); mixed-kind views do so on the runtime thread for the kind polled.
+- **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built
 
@@ -26,7 +25,7 @@ may have been fixed in passing; check before working on it.
 - **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** no previous-instance form.
-- **`jaq` in logs:** evaluated on the UI thread and cannot be interrupted, so the refused constructs and time limits are a guard, not a sandbox: a deliberately nested expression can still stall the view.
+- **`jaq` in logs:** jaq cannot be interrupted inside one evaluation: the thread of a switched-off expression runs on until that line is done, holding a core and its memory.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
 - **Roadmap gaps not listed elsewhere:**

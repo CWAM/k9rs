@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use k9rs_core::{
-    Action, Align, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row,
-    WatchEvent,
+    Action, Align, CellValue, ColumnKind, ColumnSpec, Delta, Gvr, Health, ObjectKey, PackedObject,
+    Row, WatchEvent,
 };
 use k9rs_kube::Subscription;
 use k9rs_kube::fetch::event_time;
@@ -107,7 +107,7 @@ pub fn row(view_gvr: &Gvr, e: &Value) -> Option<Row> {
             CellValue::Text(text(&["/metadata/name"])),
         ],
         health,
-        labels: std::collections::BTreeMap::new(),
+        labels: k9rs_core::Labels::default(),
     })
 }
 
@@ -127,7 +127,7 @@ pub async fn run(
         let at = (ns.map(str::to_owned), name.to_owned());
         let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
         let row = row(&view_gvr, &e);
-        store.insert(at, Arc::new(e));
+        store.insert(at, Arc::new(PackedObject::new(&e)?));
         row
     };
     while let Some(ev) = sub.rx.recv().await {

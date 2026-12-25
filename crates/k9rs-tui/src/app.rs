@@ -17,7 +17,7 @@ use crate::input::{map_event, map_mouse};
 /// How often `Action::Tick` fires (time-based columns re-format on this).
 pub const TICK_RATE: Duration = Duration::from_secs(1);
 /// Default upper bound on redraws per second is `1 / RENDER_INTERVAL`.
-pub const RENDER_INTERVAL: Duration = Duration::from_millis(33);
+pub const RENDER_INTERVAL: Duration = Duration::from_millis(16);
 
 /// The time between frames at `fps` frames per second.
 fn frame_interval(fps: u16) -> Duration {
