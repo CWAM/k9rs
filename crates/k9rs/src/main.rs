@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use color_eyre::eyre::Result;
 use k9rs::cli::{Cli, Cmd, ConfigCmd};
+use k9rs_tui::log_jaq::{self, WORKER_ARG};
 use tracing_appender::non_blocking::WorkerGuard;
 
 fn init_logging(path: Option<PathBuf>) -> Option<WorkerGuard> {
@@ -27,8 +28,26 @@ fn init_logging(path: Option<PathBuf>) -> Option<WorkerGuard> {
     Some(guard)
 }
 
+fn main() -> Result<()> {
+    // A child of ours that runs one `jaq` log filter, so that it can be killed.
+    if std::env::args_os().nth(1).is_some_and(|a| a == WORKER_ARG) {
+        return Ok(log_jaq::serve(
+            std::io::stdin().lock(),
+            std::io::stdout().lock(),
+        )?);
+    }
+    // Linux keeps this path working when the binary is replaced by an upgrade.
+    let this = PathBuf::from("/proc/self/exe");
+    if this.exists() {
+        log_jaq::set_worker_program(this);
+    } else if let Ok(this) = std::env::current_exe() {
+        log_jaq::set_worker_program(this);
+    }
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let mut cli = Cli::parse();
     // Order matters: color-eyre installs its panic hook first, then ours wraps it
     // so the terminal is restored *before* the report prints.

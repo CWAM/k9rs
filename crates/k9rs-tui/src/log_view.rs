@@ -468,8 +468,9 @@ impl LogView {
     /// Show JSON records through the `jaq` expression `expr` (lines that are
     /// not JSON are hidden meanwhile); an empty one switches it off.
     ///
-    /// The expression runs on its own thread: lines appear as they are done,
-    /// and one that takes too long is switched off with a notice.
+    /// The expression runs on a [`Worker`]: lines appear as they are done, and
+    /// one that takes too long is switched off with a notice (and, in a child
+    /// process, stopped).
     ///
     /// # Errors
     /// The expression is refused (see [`Jaq::compile`](crate::log_jaq::Jaq::compile)).

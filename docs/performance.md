@@ -139,3 +139,19 @@ programs:
 
 The KWOK harness currently records only time to the first snapshot and RSS of
 `k9rs-kube`; the other rows need a manual measurement.
+
+## `jaq` log filters in a child process (wave 11)
+
+A filter now runs in a child of the k9rs binary, so that switching it off
+kills the evaluation. `crates/k9rs/tests/jaq_worker.rs` (`--release`,
+`--ignored`), 100,000 JSON lines through `select(.level == "error") | .msg`,
+three runs each, 2 cores:
+
+| | first line after start | 100,000 lines |
+|---|---|---|
+| thread (before) | 0.6–4.2 ms | 1.11–1.21 s |
+| child process | 3.8–5.6 ms | 0.25–0.27 s |
+
+The child costs a few milliseconds to start. It is not slower per line: lines
+and results cross the pipes in batches. The child's memory is not in this
+measurement.
