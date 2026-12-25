@@ -437,19 +437,6 @@ impl Keymap {
         }
     }
 
-    /// Every bound sequence, canonical text (`ctrl-d`, `g g`), sorted.
-    pub fn bound_keys(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .bindings
-            .values()
-            .flatten()
-            .map(ToString::to_string)
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    }
-
     /// The sequences bound to an action.
     pub fn keys_for(&self, action: &str) -> &[KeySpec] {
         self.bindings.get(action).map_or(&[], Vec::as_slice)

@@ -7,7 +7,6 @@
 //! Kubeconfigs are *referenced*, never copied, and are only inspected for
 //! `kind`/`apiVersion`; no credentials are retained.
 
-use k9rs_core::fs::expand_home;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -926,33 +925,5 @@ pub fn diff_since_lock(lock: &ImportLock, d: &Discovery) -> Vec<SourceChange> {
             });
         }
     }
-    out
-}
-
-/// Expand `k9rs.kubeconfigs` entries (`~`, and `*`/`?` in the file name) into existing paths.
-pub fn resolve_kubeconfigs(env: &Env, patterns: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    for pat in patterns {
-        let expanded = expand_home(pat, env.home.as_deref());
-        let name = file_name(&expanded);
-        if name.contains(['*', '?', '[']) {
-            let Some(parent) = expanded.parent() else {
-                continue;
-            };
-            let Ok(glob) = globset::Glob::new(&name) else {
-                continue;
-            };
-            let m = glob.compile_matcher();
-            out.extend(
-                sorted_entries(parent)
-                    .into_iter()
-                    .filter(|p| p.is_file() && m.is_match(file_name(p))),
-            );
-        } else if expanded.is_file() {
-            out.push(expanded);
-        }
-    }
-    let mut seen = BTreeSet::new();
-    out.retain(|p| seen.insert(p.clone()));
     out
 }

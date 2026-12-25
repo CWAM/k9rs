@@ -10,7 +10,7 @@ env:
   RUSTFLAGS: -Dwarnings
   # Percentage of duplicated tokens allowed by the jscpd gate. This is a ratchet:
   # it may be lowered, never raised. See CONTRIBUTING.md.
-  JSCPD_THRESHOLD: "0.1"
+  JSCPD_THRESHOLD: "0.05"
 
 concurrency:
   group: ci-${{ github.ref }}

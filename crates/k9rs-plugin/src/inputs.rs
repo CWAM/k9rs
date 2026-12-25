@@ -35,13 +35,6 @@ pub struct InputSpec {
     pub default: Option<String>,
 }
 
-impl InputSpec {
-    /// The variable this input is exposed as, `INPUT_<NAME>`.
-    pub fn env_key(&self) -> String {
-        format!("INPUT_{}", self.name.to_ascii_uppercase())
-    }
-}
-
 /// Every input a plugin declares, in file order. The UI prompts for all of them.
 pub fn required_inputs(plugin: &Plugin) -> Vec<InputSpec> {
     plugin
@@ -274,14 +267,6 @@ mod tests {
             ("profile".to_owned(), "b".to_owned()),
         ]);
         assert_eq!(validate_inputs(&s, &ok).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn env_key_is_upper_cased() {
-        assert_eq!(
-            spec("share_processes", InputKind::Bool, false, None).env_key(),
-            "INPUT_SHARE_PROCESSES"
-        );
     }
 
     #[test]

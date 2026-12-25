@@ -191,13 +191,8 @@ impl Shell {
         self.prompt.open(PromptMode::Command, text);
     }
 
-    /// Drop every view of the focused pane, keeping the header, prompt
-    /// completions and flash line. Push a view before the next draw.
-    pub fn reset_views(&mut self) {
-        self.reset_views_in(self.layout.focused());
-    }
-
-    /// [`Self::reset_views`] for any pane.
+    /// Drop every view of `pane`, keeping the header, prompt completions and
+    /// flash line. Push a view before the next draw.
     pub fn reset_views_in(&mut self, pane: PaneId) {
         if pane == self.layout.focused() {
             self.extra_hints.clear();

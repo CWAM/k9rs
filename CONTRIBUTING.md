@@ -156,7 +156,7 @@ The target is **one descriptor entry and no new view code** (ADR-0002).
 
 `jscpd` scans `crates/` (tests and snapshots excluded, see `.jscpd.json`) with
 `--min-tokens 70`. CI fails if duplicated code exceeds `JSCPD_THRESHOLD`
-(in `.github/workflows/ci.yml`, currently **0.1 %**; the measured baseline is 0.02 %, see
+(in `.github/workflows/ci.yml`, currently **0.05 %**; the measured baseline is 0 %, see
 [docs/redundancy-report.md](docs/redundancy-report.md)).
 
 It is a ratchet: when the real number drops, lower the threshold in the same PR;

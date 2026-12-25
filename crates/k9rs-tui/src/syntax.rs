@@ -518,7 +518,11 @@ mod tests {
         let st = SyntaxTheme::from_theme(&t);
         assert_eq!(st.style(TokenClass::Key).fg, Some(Color::Rgb(1, 2, 3)));
         assert_ne!(
-            SyntaxTheme::from_theme(&Theme::light()).style(TokenClass::Key),
+            SyntaxTheme::from_theme(&Theme {
+                variant: Variant::Light,
+                ..Theme::default()
+            })
+            .style(TokenClass::Key),
             SyntaxTheme::from_theme(&Theme::default()).style(TokenClass::Key)
         );
     }

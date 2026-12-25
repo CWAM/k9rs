@@ -62,7 +62,7 @@ mod settings;
 pub use settings::ConfigSource;
 mod nav;
 
-/// Read-only switch and friends that mutating actions must check (none exist yet).
+/// Read-only switch that every mutating action checks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AppState {
     /// Refuse every mutating action (`--readonly`, `k9s.readOnly`).

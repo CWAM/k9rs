@@ -44,14 +44,7 @@ pub struct ApiResourceInfo {
     pub preferred: bool,
 }
 
-impl ApiResourceInfo {
-    /// `true` if the resource can be listed and watched.
-    pub fn watchable(&self) -> bool {
-        ["list", "watch"]
-            .iter()
-            .all(|v| self.verbs.iter().any(|x| x == v))
-    }
-}
+impl ApiResourceInfo {}
 
 /// Emitted when the set of served APIs of `group` (`""` = core) may have changed.
 #[derive(Debug, Clone, PartialEq, Eq)]

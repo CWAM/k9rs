@@ -755,11 +755,6 @@ impl ReflectorManager {
     pub fn forget_forbidden(&self) {
         self.inner.lock().forbidden.clear();
     }
-
-    /// `true` if cluster-wide listing of `gvr` was found to be forbidden.
-    pub fn is_cluster_wide_forbidden(&self, gvr: &Gvr) -> bool {
-        self.inner.lock().forbidden.contains(gvr)
-    }
 }
 
 #[cfg(test)]

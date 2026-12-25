@@ -40,17 +40,6 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
-## Redundancy (ADR-0008)
-
-See `docs/redundancy-report.md`. Open owners to decide:
-
-- Event time is computed twice and has drifted: `k9rs-kube/src/fetch.rs` and `k9rs-resources/src/funcs/misc.rs` (`event_last_seen` lacks `firstTimestamp`). Suggested owner: `k9rs-core`.
-- `~` / kubeconfig path expansion three times: `k9rs-kube/src/kubeconfig.rs`, `k9rs-config/src/import.rs`, `k9rs/src/cp.rs` (`expand_home`).
-- `pod_is_ready` stays in `portforward.rs` (moving it would add a kube→resources edge).
-- Unused public functions: `ViewStack::pop_to_root`, `LogView::with_keymap`, `set_picker_hint`, `is_json_pretty`, `TableView::set_title`, `ReflectorManager::is_cluster_wide_forbidden`, `Views::get_exact`/`split_view_key`, `resolve_kubeconfigs`, `parse_config`, `OwnerGraph::orphans`, `watchable`, `env_key`, the `light` theme. Wire or delete.
-- Smaller duplicates: smart-case search (`k9rs-tui/src/search.rs` vs `k9rs-filter`), type-meta fill-in (`k9rs-mcp/src/cluster.rs` `stamp` vs `k9rs/src/diff_view.rs`), `(namespace, name)` identity (`k9rs/src/multi.rs` `key_of` vs `k9rs-kube/src/util.rs`), temp-file-then-rename (`k9rs-config` state and kubectl, `k9rs-kube` discovery), `to_yaml` (`k9rs-helm` vs `k9rs-resources`), `str_at` (`k9rs/src/logs.rs` vs `drill.rs`), pod read-only/Running check (`k9rs/src/debug.rs` vs `shell.rs`, the one jscpd clone; `redundancy-report.md` names the wrong one).
-- Stale comments: `k9rs/src/helm_view.rs:7-8` (owner=helm selector is used), `k9rs/src/controller.rs:53`.
-
 ## Release readiness
 
 - **Repository home:** every URL says `github.com/k9rs/k9rs`; pick the real owner first ([PUBLISHING.md](PUBLISHING.md) section 0).
