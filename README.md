@@ -5,12 +5,12 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 
 > Status: early (0.0.1, unreleased). The features below work, mostly tested
 > against an in-memory fake API server. k9rs is not yet at k9s parity; see
-> [what is missing](docs/ROADMAP.md#status-as-of-2026-12-21).
+> [what is missing](docs/ROADMAP.md#current-status).
 
 ## Features
 
 - **Watch-driven tables** for any kind, CRDs included, with built-in columns for
-  29 common kinds, custom columns from `views.yaml` and CPU/memory from
+  46 common kinds, custom columns from `views.yaml` and CPU/memory from
   metrics-server.
 - **k9s-style commands and filters:** `:pods kube-system`, `-l app=web`,
   `@context`, regex filters with smart case, `!` inverse, `-f` fuzzy.

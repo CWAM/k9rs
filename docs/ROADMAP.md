@@ -1,6 +1,6 @@
 # k9rs Roadmap
 
-_Last updated: 2026-12-22 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
+_Last updated: 2026-12-25 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
 
 k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
 The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
@@ -20,7 +20,9 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ---
 
-## Status as of 2026-12-22
+## Current status
+
+_As of 2026-12-25._
 
 The app covers browsing, logs, the common actions, shell/attach,
 port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is

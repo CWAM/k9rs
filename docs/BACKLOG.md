@@ -53,18 +53,15 @@ may have been fixed in passing; check before working on it.
 - **`k9rs-mcp` ships in the release** with its own archives and Homebrew formula (decided 2026-12-23).
 - **Trusted Publishing for crates.io** (no stored token): needs a publish job in CI after the first manual publish.
 - **Unverified:**
-  - the musl builds, which need `rustup target add`, blocked in the sandbox (and the ring/aws-lc-sys C builds under musl are a risk);
+  - the musl builds, which need `rustup target add`, blocked in the sandbox (and the C build of `ring` under musl is a risk);
   - Docker, Nix, makepkg, winget, `cargo binstall`;
   - the CI `packaging` job's `cargo-dist@0.34.0` install.
-- **No `cliff.toml` yet:** changelog generation uses git-cliff defaults.
-- **Doc and packaging fixes:** PUBLISHING.md section 7 mentions a `cargoHash` the flake does not have (it uses `cargoLock.lockFile`); RELEASING.md tries `cargo binstall` before the crates.io publish; the AUR PKGBUILD installs no licence file; no `.dockerignore` (`COPY . .` sends `target/`); Dockerfile and flake comments about aws-lc-sys are stale (it is not in Cargo.lock).
 - **Test-suite audit before the first release** (requested 2026-12-24): the suite has grown to about 1,040 test functions, 49 integration-test files (26 of them PTY/e2e) and 67 insta snapshots, and every wave added more. Run aggressive auditor agents, separate from the ones that wrote the tests, to review every test and keep it only if it earns its place:
   - delete tests that duplicate another test's coverage, test a library's behaviour rather than ours, pin incidental details (exact wording, layout) without guarding a real regression, or only exercise code paths that no longer exist;
   - merge near-identical tests into table-driven ones, and overlapping PTY tests into fewer end-to-end scenarios (PTY tests are the slowest and flakiest);
   - flag tests that pass for the wrong reason (an earlier wave found a PF-marker test matching text in the header) and tests that are timing-dependent;
   - keep a test that guards a fixed bug, a safety rule (read-only mode, secret redaction, MCP write gates, typed confirmations), or a k9s-compatibility behaviour, even if coverage overlaps;
   - measure before and after: test count, `cargo xtask ci` wall time, target-dir size, and line coverage (`cargo llvm-cov`), so the cut does not silently drop coverage of real behaviour. Coverage is a check, not the goal.
-- **README:** says 29 built-in kinds (46), links `#status-as-of-2026-12-21`, and overstates the k9s settings used.
 
 ## Test and infrastructure
 

@@ -28,8 +28,6 @@
 
           cargoLock.lockFile = "${src}/Cargo.lock";
           cargoBuildFlags = [ "--package" "k9rs" "--bin" "k9rs" ];
-          # Some crates compile C (ring, aws-lc-sys).
-          nativeBuildInputs = [ pkgs.cmake pkgs.perl ];
           # The test suite is run in CI; skip it in the sandboxed build.
           doCheck = false;
 

@@ -1,0 +1,10 @@
+# Keep the build context of packaging/Dockerfile to the sources.
+.git
+target
+**/target
+wt
+scratch
+.idea
+.vscode
+**/*.swp
+**/.DS_Store
