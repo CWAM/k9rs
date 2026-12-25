@@ -1,6 +1,7 @@
 //! Controller glue for the events tab, `:warnings`, the read-only switch,
 //! limited RBAC and kubeconfig reloading.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -238,6 +239,7 @@ impl AppController {
 
     /// Switch the mode and refresh what depends on it.
     pub(super) fn set_read_only(&mut self, on: bool) {
+        self.tree_read_only.store(on, Ordering::Relaxed);
         // A half-answered action dialog must not survive switching writes off.
         if on {
             self.svc.reset();

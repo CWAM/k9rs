@@ -363,6 +363,8 @@ pub struct AppController {
     config_watcher: Option<KubeconfigWatcher>,
     /// Where the file watchers report, to start them again on new files.
     watch_tx: Option<tokio::sync::mpsc::UnboundedSender<CtlMsg>>,
+    /// Read-only mode as the `:xray` footers see it.
+    tree_read_only: Arc<std::sync::atomic::AtomicBool>,
     /// Refreshes the open YAML or describe view (`liveViewAutoRefresh`).
     live_refresh: Option<tokio::time::Interval>,
     /// When credentials were last re-requested.
@@ -431,6 +433,7 @@ impl AppController {
             context_logo: String::new(),
             config_watcher: None,
             watch_tx: None,
+            tree_read_only: Arc::default(),
             live_refresh: None,
             marks: watch::Sender::new(Arc::default()),
         }

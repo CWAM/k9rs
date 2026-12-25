@@ -161,7 +161,10 @@ const XRAY: Fixed = &[
     ("nav.bottom", &["end", "shift-g"]),
     ("nav.left", &["left"]),
     ("nav.right", &["right"]),
-    ("xray.collapse", &["space"]),
+    ("xray.mark", &["space"]),
+    ("xray.mark_range", &["ctrl-space"]),
+    ("xray.mark_clear", &["ctrl-\\"]),
+    ("xray.collapse", &["-"]),
     ("table.enter", &["enter"]),
 ];
 

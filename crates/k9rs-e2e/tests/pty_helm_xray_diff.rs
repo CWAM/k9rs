@@ -436,3 +436,92 @@ fn history_returns_to_helm_pages_and_matching_logs() {
     s.term.send("]");
     s.term.expect("web-7d9f8b6c5-fghij/sidecar");
 }
+
+/// No owner reference leads to this kind: it is watched on its own account.
+#[test]
+fn xray_shows_a_custom_resource_that_owns_nothing() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let store = s.api.store();
+    let (_, deployments) = store.list("apps", "deployments", Some("default"));
+    let web = deployments
+        .iter()
+        .find(|d| d["metadata"]["name"] == "web")
+        .expect("web");
+    let widgets = store
+        .find("demo.k9rs.dev", "v1", "widgets")
+        .expect("widgets");
+    store
+        .create(
+            &widgets,
+            Some("default"),
+            serde_json::json!({"apiVersion": "demo.k9rs.dev/v1", "kind": "Widget",
+                "metadata": {"name": "leaf", "ownerReferences": [{"apiVersion": "apps/v1",
+                    "kind": "Deployment", "name": "web", "uid": web["metadata"]["uid"]}]}}),
+        )
+        .expect("widget");
+    command(&mut s, "xray deploy default");
+    s.term.expect("Widget/leaf");
+}
+
+/// `:xray deploy`, with the cursor on the first pod (below the deployment and
+/// its replica set).
+fn xray_on_a_pod(s: &mut Session) {
+    command(s, "xray deploy default");
+    s.term.expect("Pod/web-7d9f8b6c5-abcde");
+    s.term.send("jj");
+}
+
+#[test]
+fn xray_marked_nodes_are_deleted_together() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    xray_on_a_pod(&mut s);
+    // Mark the pod, then the next one (past the first's service account).
+    s.term.send(" jj ");
+    s.term.send("\x04");
+    let dialog = s.term.expect("Delete 2 pods");
+    for pod in ["web-7d9f8b6c5-abcde", "web-7d9f8b6c5-fghij"] {
+        assert!(dialog.contains(&format!("default/{pod}")), "{dialog}");
+    }
+    s.term.send("y");
+    s.term.expect("delete 2");
+    s.term.send("delete 2\r");
+    // The fake cluster's controller is off: they stay gone.
+    s.term.expect_gone("Pod/web-7d9f8b6c5-abcde");
+    s.term.expect_gone("Pod/web-7d9f8b6c5-fghij");
+}
+
+#[test]
+fn xray_forwards_a_port_of_a_node_and_debugs_it() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    xray_on_a_pod(&mut s);
+    s.term.send("F"); // shift-f
+    s.term.expect("Local port");
+    // Port, address, then the local port: replace "80" by 0 (pick a free one).
+    s.term.send("\r\r\x7f\x7f0\r");
+    s.term.expect("forwarding localhost:");
+    command(&mut s, "pf");
+    s.term.expect("pod/web-7d9f8b6c5-abcde");
+    back(&mut s, "CONNS");
+    s.term.expect("Pod/web-7d9f8b6c5-abcde");
+    s.term.send("D"); // shift-d: a debug container in the pod
+    s.term.expect("Target container");
+    // Image, target, profile: the defaults.
+    s.term.send("\r\r\r");
+    s.term.expect(k9rs_fakeapi::SHELL_PROMPT.trim_end());
+    s.term.send("exit\r");
+    s.term.expect("exited");
+    let debugged = || {
+        let (_, pods) = s.api.store().list("", "pods", Some("default"));
+        pods.iter().any(|p| {
+            p["metadata"]["name"] == "web-7d9f8b6c5-abcde"
+                && p["spec"]["ephemeralContainers"].is_array()
+        })
+    };
+    assert!(debugged(), "{}", s.term.screen());
+}

@@ -1,16 +1,18 @@
 //! `:xray`: an owner / relationship tree kept live from reflector watches.
 
+use crate::actions::{generic_descriptor, resolve_actions};
 use crate::multi::{Namespaces, Watch};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::stream::{self, BoxStream, SelectAll, StreamExt};
 use k9rs_core::{Action, Gvr, ObjectKey, Scope};
-use k9rs_kube::{Discovery, ReflectorManager, SharedEvent};
+use k9rs_kube::{AccessCache, Discovery, ReflectorManager, SharedEvent};
 use k9rs_resources::tree::{OwnerGraph, TreeNode};
+use k9rs_resources::{ActionState, DisabledReason, Registry};
 use k9rs_tui::input::MouseInput;
-use k9rs_tui::{Component, KeyHint, Selection, TreeView};
+use k9rs_tui::{Component, KeyHint, Refused, Selection, TreeView};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use serde_json::Value;
@@ -77,8 +79,10 @@ impl Component for SharedTree {
         self.lock().handle_mouse(event)
     }
     fn selection(&self) -> Option<Selection> {
+        let tree = self.lock();
         Some(Selection {
-            key: self.lock().selected(),
+            key: tree.selected(),
+            marked: tree.marked(),
             ..Selection::default()
         })
     }
@@ -114,6 +118,16 @@ pub struct Xray {
     extra: usize,
     root: Gvr,
     only: Option<(Option<String>, String)>,
+    /// To grey the footer keys RBAC refuses.
+    gate: Option<Gate>,
+}
+
+/// What it takes to ask which actions RBAC refuses on a node.
+pub struct Gate {
+    /// The session's access answers.
+    pub access: Arc<AccessCache>,
+    /// The column descriptors, which say what a kind can do.
+    pub registry: Registry,
 }
 
 fn events(i: usize, sub: Watch) -> BoxStream<'static, (usize, SharedEvent)> {
@@ -122,6 +136,40 @@ fn events(i: usize, sub: Watch) -> BoxStream<'static, (usize, SharedEvent)> {
         Some(((i, ev), sub))
     })
     .boxed()
+}
+
+/// Ask `gate` about the kinds and namespaces of `roots` not asked about yet.
+/// `true` when there were any.
+async fn ask(
+    gate: &Gate,
+    discovery: &Discovery,
+    roots: &[TreeNode],
+    refused: &mut Refused,
+) -> bool {
+    let mut wanted: HashSet<(Gvr, Option<String>)> = HashSet::new();
+    let mut nodes: Vec<&TreeNode> = roots.iter().collect();
+    while let Some(n) = nodes.pop() {
+        let at = ((*n.key.gvr).clone(), n.key.namespace.clone());
+        if !refused.contains_key(&at) {
+            wanted.insert(at);
+        }
+        nodes.extend(&n.children);
+    }
+    let asked = !wanted.is_empty();
+    let answers = wanted.into_iter().map(|(gvr, ns)| async move {
+        let namespaced = discovery.get(&gvr).is_none_or(|i| i.namespaced);
+        let desc = gate.registry.get(&gvr).cloned();
+        let desc = desc.unwrap_or_else(|| generic_descriptor(&gvr, namespaced));
+        let actions = resolve_actions(&desc, ns.as_deref(), false, &gate.access).await;
+        let denied = actions
+            .into_iter()
+            .filter(|(_, s)| matches!(s, ActionState::Disabled(DisabledReason::Forbidden { .. })))
+            .map(|(a, _)| a.id)
+            .collect();
+        ((gvr, ns), denied)
+    });
+    refused.extend(futures::future::join_all(answers).await);
+    asked
 }
 
 impl Xray {
@@ -164,6 +212,7 @@ impl Xray {
             extra: 0,
             root,
             only,
+            gate: None,
         };
         for (gvr, meta) in Self::kinds(discovery, &xray.root) {
             if let Some(namespaces) = listed(&gvr) {
@@ -229,6 +278,26 @@ impl Xray {
         self.watch(gvr, &namespaces, false);
     }
 
+    /// Spend what is left of [`MAX_EXTRA_KINDS`] on the other custom kinds:
+    /// an object that owns nothing shows only if its kind is watched. Run once
+    /// the tree's objects have named their owners, which come first.
+    fn add_other_kinds(&mut self) {
+        let root_namespaced = self.discovery.get(&self.root).is_none_or(|i| i.namespaced);
+        let mut others: Vec<Gvr> = self
+            .discovery
+            .iter()
+            // A namespaced object cannot own a cluster-wide one.
+            .filter(|(g, i)| {
+                is_custom_group(&g.group) && i.preferred && (i.namespaced || !root_namespaced)
+            })
+            .map(|(g, _)| g.clone())
+            .collect();
+        others.sort();
+        for gvr in others {
+            self.add_kind(gvr);
+        }
+    }
+
     /// Watch the custom kinds that own `obj`: they stand between a root and
     /// the objects already watched.
     fn add_owners(&mut self, obj: &Value) {
@@ -290,6 +359,13 @@ impl Xray {
         true
     }
 
+    /// Grey the footer keys `gate` refuses on the node under the cursor.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
     fn roots(&self) -> Vec<TreeNode> {
         let graph = OwnerGraph::build(
             self.sources
@@ -310,6 +386,8 @@ impl Xray {
     /// Keep `tree` up to date until the task is aborted.
     pub async fn run(mut self, tree: SharedTree, tx: UnboundedSender<Action>) {
         let (mut dirty, mut built) = (false, false);
+        let mut refused = Refused::new();
+        let (mut filled, mut ticks) = (false, 0);
         let mut tick = tokio::time::interval(DEBOUNCE);
         tick.tick().await;
         loop {
@@ -321,12 +399,26 @@ impl Xray {
                     !built && self.sources.iter().all(|s| s.synced)
                 }
                 // Also covers kinds that never sync (RBAC).
-                _ = tick.tick() => dirty,
+                _ = tick.tick() => {
+                    ticks += 1;
+                    dirty
+                }
             };
+            // A kind RBAC refuses never syncs: do not wait for it for ever.
+            if !filled && (ticks >= 2 || self.sources.iter().all(|s| s.synced)) {
+                filled = true;
+                self.add_other_kinds();
+            }
             if due {
                 let roots = self.roots();
-                tree.lock().set_roots(roots);
+                tree.lock().set_roots(roots.clone());
                 let _ = tx.send(Action::Render);
+                if let Some(gate) = &self.gate
+                    && ask(gate, &self.discovery, &roots, &mut refused).await
+                {
+                    tree.lock().set_refused(refused.clone());
+                    let _ = tx.send(Action::Render);
+                }
                 (dirty, built) = (false, true);
             }
         }

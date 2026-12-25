@@ -204,7 +204,7 @@ const USAGE: [&str; 2] = ["CPU", "MEM"];
 
 /// The key gvr of a row of kind `real` in the view `view`: it keeps a
 /// deployment and a service of the same name apart.
-fn row_gvr(view: &Gvr, real: &Gvr) -> Gvr {
+pub(crate) fn row_gvr(view: &Gvr, real: &Gvr) -> Gvr {
     Gvr::new(view.group.clone(), real.to_string(), view.resource.clone())
 }
 

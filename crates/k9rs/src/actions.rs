@@ -457,9 +457,7 @@ impl ViewCtx {
             return None;
         }
         let namespaced = self.discovery.get(&self.gvr).is_none_or(|i| i.namespaced);
-        let mut generic = Descriptor::new(self.gvr.clone(), namespaced, Vec::new());
-        generic.capabilities = vec![Capability::Yaml, Capability::Edit, Capability::Delete];
-        Some(Arc::new(generic))
+        Some(Arc::new(generic_descriptor(&self.gvr, namespaced)))
     }
 
     /// The whole object of a row. The store holds it only for kinds whose
@@ -518,6 +516,13 @@ impl ViewCtx {
         }
         acts
     }
+}
+
+/// What can be done to an object of a kind without a descriptor.
+pub fn generic_descriptor(gvr: &Gvr, namespaced: bool) -> Descriptor {
+    let mut generic = Descriptor::new(gvr.clone(), namespaced, Vec::new());
+    generic.capabilities = vec![Capability::Yaml, Capability::Edit, Capability::Delete];
+    generic
 }
 
 /// `(verb, gvr, namespace)` of one RBAC question.

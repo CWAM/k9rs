@@ -43,8 +43,27 @@ each, except where two are shown.
 | CPU, 100 pod updates/s, % | 12.4 | 14.3 | 19 | 21 |
 | One metrics poll patching the rows, ms (one run) | 350 | 250 | | |
 
-Idle and update CPU rose by one to two points: a metrics poll now parses each
-pod again.
+Idle and update CPU rose by one to two points: a metrics poll then parsed each
+pod again (no longer, see below).
+
+## Metrics polls without parsing (wave 11)
+
+A poll used to parse every packed pod again to compute the `%CPU` and `%MEM`
+columns. Each row now keeps what those columns read (the pod's summed requests
+and limits), in single-kind and mixed-kind views. 50 000 pods, release builds,
+`cargo xtask bench --fake`'s harness run alternately on two cores with other
+load on the machine (load average 1 to 3), four runs each:
+
+| | Before | After |
+|---|--:|--:|
+| Flush of one metrics poll, median of the polls of a run, ms (runs 3 and 4) | 295, 245 | 166, 114 |
+| Same, typical values of runs 1 and 2, ms | 450, 250 | 180, 150 |
+| CPU idle, % of one core | 6.9–7.4 | 4.2–4.6 |
+| RSS after loading, MiB | 572–601 | 614–763 |
+
+The kept fields cost memory (some tens of MiB at 50 000 pods). Filter and
+scroll figures moved within the noise between runs. What a poll still costs is
+walking the 50 000 rows and building their usage cells.
 
 ## What changed
 
@@ -75,8 +94,8 @@ pod again.
   indexes and allocator overhead.
 * RSS grows during a run (by about 100 MiB at 50 000 pods, 300–500 MiB at
   100 000) while filtering, scrolling and updating. The cause is not known.
-* Everything that needs an object's fields parses it: the first render, metrics
-  polls, drill-down filters and mixed views.
+* Everything that needs an object's fields parses it: the first render,
+  drill-down filters and mixed views (but not metrics polls).
 * At 100 000 pods a filter keystroke takes about 100–300 ms.
 
 ## Method

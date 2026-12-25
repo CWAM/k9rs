@@ -12,12 +12,10 @@ may have been fixed in passing; check before working on it.
 - **Partial first screen under a sort:** on the first load of a list over 4 000 rows sorted by a column other than name, every object is parsed once to pick the first 500 (not measured at 50k).
 - **Memory:** about 12 KiB of RSS per pod at 50k, growing during use (not explained). Real pods carry `managedFields`, which are kept packed; compressing or dropping them has not been measured.
 - **Filter latency:** the slowest keystroke at 50k pods is close to 100 ms on two cores; at 100k it is 100–300 ms.
-- **Parsing:** metrics polls parse every object again (about 250 ms on two cores at 50k); mixed-kind views do so on the runtime thread for the kind polled.
 - **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built
 
-- **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** jaq cannot be interrupted inside one evaluation: the thread of a switched-off expression runs on until that line is done, holding a core and its memory.

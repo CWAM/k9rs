@@ -182,7 +182,7 @@ lines are waiting) and is switched off when it finishes no line for 2 s.
 | View | Keys |
 |---|---|
 | `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
-| `:xray` | `j`/`k` move, `space` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#resource-tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:` |
+| `:xray` | `j`/`k` move, `space` mark, `ctrl-space` mark range, `ctrl-\` clear marks, `-` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#resource-tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:`; with nodes marked, delete, kill, restart and the other multi-row actions apply to all of them; the footer greys what RBAC or read-only mode refuses on the node |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
 | `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile (on the pods tile: its running, pending or failed row), `enter` opens its list (those pods) |
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
@@ -311,7 +311,7 @@ prompts and dialogs are not remappable.
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
-| `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.collapse`, `table.enter` |
+| `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.mark`, `xray.mark_range`, `xray.mark_clear`, `xray.collapse`, `table.enter` |
 | `panels` | `nav.*`, `table.enter`, `panel.back`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 
 ## Settings and flags that change behaviour

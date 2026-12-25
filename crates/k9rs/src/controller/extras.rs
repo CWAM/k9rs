@@ -1,8 +1,9 @@
 //! Controller glue for the helm, xray and diff views (a child module so it can
 //! reach the controller's state without widening its API).
 
+use crate::actions::ViewCtx;
 use crate::keys::Press;
-use crate::multi::Namespaces;
+use crate::multi::{self, Namespaces};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -11,6 +12,8 @@ use k9rs_core::{Gvr, KeyCode, ObjectKey, PackedObject, Scope};
 use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
+use std::sync::atomic::Ordering;
+
 use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -22,7 +25,7 @@ use crate::history::{HelmPage, ObjectView, Target};
 use crate::live::{Store, TaskGuard, packed_key};
 use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
-use crate::xray::{SharedTree, Xray};
+use crate::xray::{Gate, SharedTree, Xray};
 
 /// What a view holds besides the common [`ViewState`] fields.
 #[derive(Default)]
@@ -465,7 +468,14 @@ impl AppController {
             |g| limits.listed(g).cloned(),
             only,
         );
+        let xray = xray.with_gate(Gate {
+            access: live.access.clone(),
+            registry: self.cfg.registry.clone(),
+        });
+        self.tree_read_only
+            .store(self.state.read_only, Ordering::Relaxed);
         let view = TreeView::new(Vec::new())
+            .with_read_only(self.tree_read_only.clone())
             .with_theme(self.cfg.theme.clone())
             .with_note(limits.note.clone());
         let tree = SharedTree::new(view);
@@ -479,29 +489,70 @@ impl AppController {
     }
 
     /// An action key on a tree node: the same actions as on a table row of
-    /// its kind.
-    pub(super) async fn node_key(&mut self, press: Press, selection: Selection) {
-        let Some(key) = selection.key.clone() else {
+    /// its kind. With nodes marked, the tree acts as a mixed-kind table does.
+    pub(super) async fn node_key(&mut self, press: Press, mut selection: Selection) {
+        let Some(cursor) = selection.key.clone() else {
             return;
         };
         let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
             return;
         };
-        let ns = key.namespace.as_deref();
-        let obj = match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
-            Ok(obj) => obj,
-            Err(e) => return self.err(e.to_string()),
-        };
-        let mut store = Store::new();
-        if let Some(obj) = PackedObject::new(&obj) {
-            store.insert(packed_key(&obj), Arc::new(obj));
+        let mut wanted = vec![cursor.clone()];
+        wanted.extend(selection.marked.iter().filter(|k| **k != cursor).cloned());
+        let fetched = futures::future::join_all(wanted.iter().map(|key| {
+            let ns = key.namespace.as_deref();
+            k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name)
+        }))
+        .await;
+        let mut kinds: Vec<(Gvr, Store)> = Vec::new();
+        for (key, obj) in wanted.iter().zip(fetched) {
+            let obj = match obj {
+                Ok(obj) => obj,
+                Err(e) => return self.err(e.to_string()),
+            };
+            let known = kinds.iter().position(|(g, _)| *g == *key.gvr);
+            let at = known.unwrap_or_else(|| {
+                kinds.push(((*key.gvr).clone(), Store::new()));
+                kinds.len() - 1
+            });
+            if let Some(obj) = PackedObject::new(&obj) {
+                kinds[at].1.insert(packed_key(&obj), Arc::new(obj));
+            }
         }
         let Some(top) = self.views.last() else { return };
-        let descriptor = self.descriptor(&key.gvr);
-        let store = Arc::new(Mutex::new(store));
-        if let Some(ctx) = self.kind_ctx(top, &key.gvr, store, descriptor, true) {
-            self.svc.on_key(ctx, press, selection);
+        let mut peers: Vec<ViewCtx> = kinds
+            .into_iter()
+            .filter_map(|(gvr, store)| {
+                let descriptor = self.descriptor(&gvr);
+                let store = Arc::new(Mutex::new(store));
+                self.kind_ctx(top, &gvr, store, descriptor, true)
+            })
+            .collect();
+        if peers.is_empty() {
+            return;
         }
+        if selection.marked.is_empty() {
+            let ctx = peers.swap_remove(0);
+            self.svc.on_key(ctx, press, selection);
+            return;
+        }
+        // Rows of a mixed view say their kind in their key.
+        let view = Gvr::new("k9rs.xray", "nodes", top.view_gvr.resource.clone());
+        let row = |k: &ObjectKey| {
+            let gvr = multi::row_gvr(&view, &k.gvr);
+            ObjectKey::new(gvr, k.namespace.clone(), k.name.clone())
+        };
+        selection.key = selection.key.as_ref().map(row);
+        selection.marked = selection.marked.iter().map(row).collect();
+        for peer in &mut peers {
+            peer.view_gvr = view.clone();
+        }
+        let peers: Arc<[ViewCtx]> = peers.into();
+        let Some(mut ctx) = peers.first().cloned() else {
+            return;
+        };
+        ctx.peers = peers;
+        self.svc.on_key(ctx, press, selection);
     }
 
     /// `y`, `d`, `l` and friends on a tree node, as `<gvr>|ns/name`.

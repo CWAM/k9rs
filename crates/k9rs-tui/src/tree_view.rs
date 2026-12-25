@@ -5,9 +5,11 @@
 //! keyed by the child-index path from the root, so it survives filtering. A
 //! filter keeps every ancestor of a match visible.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use k9rs_core::{Action, Health, KeyCode, ObjectKey};
+use k9rs_core::{Action, Gvr, Health, KeyCode, ObjectKey};
 use k9rs_filter::FilterSpec;
 use k9rs_resources::tree::{EdgeKind, TreeNode};
 use ratatui::Frame;
@@ -35,6 +37,19 @@ struct Row {
     collapsed: bool,
 }
 
+/// The action ids RBAC refuses for the objects of one kind in one namespace.
+pub type Refused = HashMap<(Gvr, Option<String>), Vec<&'static str>>;
+
+/// `(key, label, action id, changes the cluster)` of the footer's action keys.
+const ACTION_HINTS: [(&str, &str, &str, bool); 6] = [
+    ("d", "describe", "describe", false),
+    ("y", "yaml", "yaml", false),
+    ("l", "logs", "logs", false),
+    ("s", "shell", "shell", true),
+    ("e", "edit", "edit", true),
+    ("ctrl-d", "delete", "delete", true),
+];
+
 /// A collapsible tree of Kubernetes objects.
 #[derive(Debug)]
 pub struct TreeView {
@@ -50,6 +65,12 @@ pub struct TreeView {
     body: Rect,
     /// Row and time of the last click, to tell a double click.
     clicked: DoubleClick,
+    /// Marked objects, and the row a range is marked from.
+    marks: HashSet<ObjectKey>,
+    mark_anchor: Option<usize>,
+    refused: Refused,
+    /// Read-only mode, as the application switches it.
+    read_only: Arc<AtomicBool>,
 }
 
 impl TreeView {
@@ -66,6 +87,10 @@ impl TreeView {
             note: None,
             body: Rect::default(),
             clicked: DoubleClick::default(),
+            marks: HashSet::new(),
+            mark_anchor: None,
+            refused: Refused::new(),
+            read_only: Arc::default(),
         }
     }
 
@@ -83,11 +108,61 @@ impl TreeView {
         self
     }
 
+    /// Grey the footer's mutating keys while `flag` is set.
+    #[must_use]
+    pub fn with_read_only(mut self, flag: Arc<AtomicBool>) -> Self {
+        self.read_only = flag;
+        self
+    }
+
+    /// Grey the footer keys RBAC refuses on the object under the cursor.
+    pub fn set_refused(&mut self, refused: Refused) {
+        self.refused = refused;
+    }
+
     /// Replace the tree (after a refresh). Collapse state is kept by path; the
     /// cursor is clamped to the new rows.
     pub fn set_roots(&mut self, roots: Vec<TreeNode>) {
         self.roots = roots;
         self.clamp_cursor();
+        self.mark_anchor = None;
+        // Marks of objects that are gone would come back with a namesake.
+        if !self.marks.is_empty() {
+            let mut there = HashSet::new();
+            let mut nodes: Vec<&TreeNode> = self.roots.iter().collect();
+            while let Some(n) = nodes.pop() {
+                there.insert(&n.key);
+                nodes.extend(&n.children);
+            }
+            self.marks.retain(|k| there.contains(k));
+        }
+    }
+
+    /// Marked objects that are on a visible row, in display order.
+    pub fn marked(&self) -> Vec<ObjectKey> {
+        let mut seen = HashSet::new();
+        self.rows()
+            .into_iter()
+            .map(|r| r.key)
+            .filter(|k| self.marks.contains(k) && seen.insert(k.clone()))
+            .collect()
+    }
+
+    fn toggle_mark(&mut self) {
+        if let Some(key) = self.selected() {
+            if !self.marks.remove(&key) {
+                self.marks.insert(key);
+            }
+            self.mark_anchor = Some(self.cursor);
+        }
+    }
+
+    fn mark_range(&mut self) {
+        let anchor = self.mark_anchor.unwrap_or(self.cursor);
+        let (a, b) = (anchor.min(self.cursor), anchor.max(self.cursor));
+        let range = self.rows().into_iter().skip(a).take(b + 1 - a);
+        self.marks.extend(range.map(|r| r.key));
+        self.mark_anchor = Some(self.cursor);
     }
 
     /// The object under the cursor, if any row is visible.
@@ -237,6 +312,9 @@ impl TreeView {
             Some(EdgeKind::Owner) | None => "",
         };
         let mut style = self.theme.health_style(row.status);
+        if self.marks.contains(&row.key) {
+            style = style.patch(self.theme.marked);
+        }
         if selected {
             style = style.patch(self.theme.selected);
         }
@@ -259,6 +337,15 @@ impl Component for TreeView {
                 self.set_filter(text);
                 Vec::new()
             }
+            Action::Key(key) if key.ctrl && !key.alt && key.code == KeyCode::Char(' ') => {
+                self.mark_range();
+                Vec::new()
+            }
+            Action::Key(key) if key.ctrl && !key.alt && key.code == KeyCode::Char('\\') => {
+                self.marks.clear();
+                self.mark_anchor = None;
+                Vec::new()
+            }
             Action::Key(key) if !key.ctrl && !key.alt => match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
                     self.move_by(1);
@@ -277,6 +364,10 @@ impl Component for TreeView {
                     Vec::new()
                 }
                 KeyCode::Char(' ') => {
+                    self.toggle_mark();
+                    Vec::new()
+                }
+                KeyCode::Char('-') => {
                     self.toggle(None);
                     Vec::new()
                 }
@@ -362,18 +453,26 @@ impl Component for TreeView {
     }
 
     fn hints(&self) -> Vec<KeyHint> {
-        vec![
+        let mut hints = vec![
             KeyHint::new("j/k", "move"),
-            KeyHint::new("space", "collapse"),
+            KeyHint::new("space", "mark"),
+            KeyHint::new("-", "collapse"),
             KeyHint::new("←/→", "fold/unfold"),
             KeyHint::new("enter", "open"),
-            KeyHint::new("d", "describe"),
-            KeyHint::new("y", "yaml"),
-            KeyHint::new("l", "logs"),
-            KeyHint::new("s", "shell"),
-            KeyHint::new("e", "edit"),
-            KeyHint::new("ctrl-d", "delete"),
-        ]
+        ];
+        let read_only = self.read_only.load(Ordering::Relaxed);
+        let refused = self
+            .selected()
+            .and_then(|k| self.refused.get(&((*k.gvr).clone(), k.namespace)));
+        hints.extend(ACTION_HINTS.map(|(key, label, id, mutating)| {
+            let hint = KeyHint::new(key, label);
+            if (mutating && read_only) || refused.is_some_and(|r| r.contains(&id)) {
+                hint.denied()
+            } else {
+                hint
+            }
+        }));
+        hints
     }
 }
 
@@ -463,22 +562,22 @@ mod tests {
     }
 
     #[test]
-    fn space_collapses_and_hides_children() {
+    fn minus_collapses_and_hides_children() {
         let mut view = TreeView::new(sample());
-        press(&mut view, KeyCode::Char(' '));
+        press(&mut view, KeyCode::Char('-'));
         assert_eq!(
             texts(&view),
             ["Deployment/web", "Pod/db-0", "└─ Pod/db-0-sidecar"]
         );
         // Space again expands.
-        press(&mut view, KeyCode::Char(' '));
+        press(&mut view, KeyCode::Char('-'));
         assert_eq!(view.rows().len(), 6);
     }
 
     #[test]
     fn right_expands_and_left_collapses_or_goes_to_parent() {
         let mut view = TreeView::new(sample());
-        press(&mut view, KeyCode::Char(' ')); // collapse Deployment
+        press(&mut view, KeyCode::Char('-')); // collapse Deployment
         press(&mut view, KeyCode::Right); // expand it again
         assert_eq!(view.rows().len(), 6);
         press(&mut view, KeyCode::Char('j')); // cursor on ReplicaSet
@@ -611,5 +710,56 @@ mod tests {
         );
         let key = Action::Key(Key::ctrl('d'));
         assert_eq!(v.handle_action(&key), std::slice::from_ref(&key));
+    }
+
+    #[test]
+    fn space_marks_nodes_and_hidden_marks_are_not_acted_on() {
+        let mut view = TreeView::new(vec![node(
+            "Deployment",
+            "web",
+            None,
+            vec![
+                node("Pod", "a", None, vec![]),
+                node("Pod", "b", None, vec![]),
+            ],
+        )]);
+        press(&mut view, KeyCode::Down);
+        press(&mut view, KeyCode::Char(' '));
+        press(&mut view, KeyCode::Down);
+        press(&mut view, KeyCode::Char(' '));
+        let names = |v: &TreeView| v.marked().into_iter().map(|k| k.name).collect::<Vec<_>>();
+        assert_eq!(names(&view), ["a", "b"]);
+        press(&mut view, KeyCode::Char(' '));
+        assert_eq!(names(&view), ["a"]);
+        // Collapsed under the deployment: not on screen, so not acted on.
+        press(&mut view, KeyCode::Home);
+        press(&mut view, KeyCode::Char('-'));
+        assert!(names(&view).is_empty());
+        press(&mut view, KeyCode::Char('-'));
+        let mut ctrl = Key::new(KeyCode::Char('\\'));
+        ctrl.ctrl = true;
+        view.handle_action(&Action::Key(ctrl));
+        assert!(names(&view).is_empty());
+    }
+
+    #[test]
+    fn the_footer_greys_what_rbac_or_read_only_refuse_on_the_node() {
+        let mut view = TreeView::new(vec![node("Pod", "a", None, vec![])]);
+        let denied = |v: &TreeView| {
+            v.hints()
+                .into_iter()
+                .filter(|h| h.denied)
+                .map(|h| h.desc)
+                .collect::<Vec<_>>()
+        };
+        assert!(denied(&view).is_empty());
+        view.set_refused(Refused::from([(
+            (Gvr::pods(), Some("shop".to_owned())),
+            vec!["logs", "edit"],
+        )]));
+        assert_eq!(denied(&view), ["logs", "edit"]);
+        let read_only = Arc::new(AtomicBool::new(true));
+        let view = view.with_read_only(read_only);
+        assert_eq!(denied(&view), ["logs", "shell", "edit", "delete"]);
     }
 }

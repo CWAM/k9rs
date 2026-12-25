@@ -60,5 +60,5 @@ pub use schema_view::{SchemaView, SharedSchema};
 pub use shell::Shell;
 pub use table_view::{SortProbe, TableView};
 pub use theme::Theme;
-pub use tree_view::TreeView;
+pub use tree_view::{Refused, TreeView};
 pub use view_stack::ViewStack;
