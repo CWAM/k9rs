@@ -14,13 +14,11 @@ may have been fixed in passing; check before working on it.
 ## Performance (see `docs/performance.md`)
 
 - **Partial first screen ignores the sort:** on the first load of a list over 4 000 rows sorted by something other than name (newest first, say), the 500-row partial screen holds the first 500 by name; the order jumps when the full list arrives and the cursor follows its object.
-- **Memory at 50k pods:** about 24 KiB per pod, and not reduced yet. Objects as `serde_json::Value` are about 11 KiB of it (12 times their JSON); store them compactly and parse on demand.
-- **Row size** (about 2.6 KiB): share the `Gvr` of `ObjectKey` and avoid copying labels.
-- **Filter latency at 50k pods:** mean 91 ms against a 100 ms limit, one run of three over. Filtering runs in the background above 20k rows (`INTERACTIVE_THRESHOLD`); measure what that costs and tune.
-- **Scrolling** sits at the 30.3 FPS redraw cap; shorten the render interval for headroom.
-- **Metrics polls:** 0.3–0.5 s of one core per poll at 50k pods (about 9 % idle CPU).
+- **Memory:** about 12 KiB of RSS per pod at 50k, growing during use (not explained). Real pods carry `managedFields`, which are kept packed; compressing or dropping them has not been measured.
+- **Filter latency:** the slowest keystroke at 50k pods is close to 100 ms on two cores; at 100k it is 100–300 ms.
+- **Parsing:** metrics polls parse every object again (about 250 ms on two cores at 50k).
 - **Mixed-kind views** still re-render every row on any change.
-- **100k pods** not measured: the fake server has no lower-memory mode (generate pods lazily). Measure on real hardware with `cargo xtask bench` (KWOK) and fill in the k9s column.
+- **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built
 

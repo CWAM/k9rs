@@ -33,7 +33,7 @@ A ticked box means the item works in the app. An unticked box with a *Partial*
 note says what exists and what is missing.
 
 - **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
-- **Phase 1:** import, discovery, commands and filtering done; the rest partial.
+- **Phase 1:** import, discovery, commands and filtering done; the rest partial. At 50k pods against the fake API: first rows 105 ms after sync, 603 MiB RSS loaded, 58 FPS scrolling, filter 75 ms mean; not verified on KWOK or against k9s ([performance.md](performance.md)).
 - **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
 - **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
 - **Phase 4:** the `k9rs-mcp` server.
