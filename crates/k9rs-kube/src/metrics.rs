@@ -9,6 +9,10 @@
 //! the state becomes [`MetricsState::Unavailable`] (or [`MetricsState::Forbidden`]
 //! for `403`) and polling continues, so metrics
 //! appear when the server comes up.
+//!
+//! A user who may not list pod metrics cluster-wide may still be allowed to in
+//! some namespaces: a poll of all namespaces that is refused asks the
+//! [`MetricsClient::set_fallback_namespaces`] one by one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -140,6 +144,8 @@ struct Poller {
     task: JoinHandle<()>,
 }
 
+type Namespaces = Arc<Mutex<Vec<String>>>;
+
 type Pollers = Mutex<HashMap<MetricsTarget, Poller>>;
 
 /// Shared metrics poller. Cheap to clone.
@@ -147,6 +153,7 @@ type Pollers = Mutex<HashMap<MetricsTarget, Poller>>;
 pub struct MetricsClient {
     client: Client,
     interval: Arc<watch::Sender<Duration>>,
+    fallback: Namespaces,
     pollers: Arc<Pollers>,
 }
 
@@ -157,6 +164,7 @@ impl MetricsClient {
         Self {
             client,
             interval: Arc::new(watch::Sender::new(cfg.interval)),
+            fallback: Namespaces::default(),
             pollers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
@@ -168,6 +176,12 @@ impl MetricsClient {
             *old = interval;
             changed
         });
+    }
+
+    /// The namespaces to ask for pod metrics when a poll of all of them is
+    /// refused.
+    pub fn set_fallback_namespaces(&self, namespaces: Vec<String>) {
+        *self.fallback.lock().unwrap_or_else(PoisonError::into_inner) = namespaces;
     }
 
     /// One-shot pod metrics. `Ok(None)` when metrics are unavailable.
@@ -191,6 +205,7 @@ impl MetricsClient {
                 target.clone(),
                 tx.clone(),
                 self.interval.subscribe(),
+                self.fallback.clone(),
             ));
             Poller { tx, refs: 0, task }
         });
@@ -260,6 +275,7 @@ async fn poll_loop(
     target: MetricsTarget,
     tx: watch::Sender<MetricsState>,
     mut every: watch::Receiver<Duration>,
+    fallback: Namespaces,
 ) {
     let timer = |every: Duration| {
         let mut tick = tokio::time::interval(every);
@@ -277,9 +293,17 @@ async fn poll_loop(
             }
         }
         let state = match &target {
-            MetricsTarget::Pods(ns) => fetch_pods(&client, ns.as_deref())
-                .await
-                .map(|o| state_of(o, MetricsState::Pods)),
+            MetricsTarget::Pods(ns) => {
+                let mut listed = fetch_pods(&client, ns.as_deref()).await;
+                if ns.is_none() && matches!(listed, Ok(Err(403))) {
+                    let namespaces = fallback
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone();
+                    listed = fetch_pods_in(&client, &namespaces).await;
+                }
+                listed.map(|o| state_of(o, MetricsState::Pods))
+            }
             MetricsTarget::Nodes => fetch_nodes(&client)
                 .await
                 .map(|o| state_of(o, MetricsState::Nodes)),
@@ -303,6 +327,19 @@ async fn fetch_pods(client: &Client, namespace: Option<&str>) -> Result<Listed<P
         None => format!("{BASE}/pods"),
     };
     fetch_list(client, &path).await
+}
+
+/// The pod metrics of those of `namespaces` that allow listing them; refused
+/// (`403`) if none does.
+async fn fetch_pods_in(client: &Client, namespaces: &[String]) -> Result<Listed<PodMetrics>> {
+    let asked = namespaces.iter().map(|n| fetch_pods(client, Some(n)));
+    let mut allowed = None;
+    for answer in futures::future::join_all(asked).await {
+        if let Ok(items) = answer? {
+            allowed.get_or_insert_with(Vec::new).extend(items);
+        }
+    }
+    Ok(allowed.ok_or(403))
 }
 
 async fn fetch_nodes(client: &Client) -> Result<Listed<NodeMetrics>> {

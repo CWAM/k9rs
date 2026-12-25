@@ -39,6 +39,7 @@ pub(super) enum Reopen {
         data: crate::helm_view::SharedHelm,
     },
     Pulses,
+    Capacity,
 }
 
 /// What RBAC lets a view made of several kinds show.
@@ -392,6 +393,7 @@ impl AppController {
                 self.open_helm_table(page, before.asked, data).await;
             }
             Reopen::Pulses => self.open_pulses_in(before.asked).await,
+            Reopen::Capacity => self.open_capacity_in(before.asked).await,
         }
         self.act(Action::Status("your permissions changed".into()));
     }

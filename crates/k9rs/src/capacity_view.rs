@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use k9rs_core::Action;
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
+use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent};
 use k9rs_resources::MetricsSet;
 use k9rs_resources::capacity::CapacityReport;
 use k9rs_tui::charts::CapacityView;
@@ -67,9 +67,11 @@ impl Component for SharedCapacity {
 /// What the feeding task needs. Dropping the task drops the subscriptions.
 pub struct CapacityArgs {
     /// Nodes watch.
-    pub nodes: SharedSubscription,
+    pub nodes: Watch,
     /// Pods watch of the scope.
     pub pods: Watch,
+    /// RBAC forbids listing `(nodes, pods)`: nothing of them will come.
+    pub unlisted: (bool, bool),
     /// Node metrics.
     pub node_metrics: MetricsSubscription,
     /// Only some namespaces are counted.
@@ -109,7 +111,7 @@ pub async fn run(mut a: CapacityArgs) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            Some(e) = a.nodes.recv_shared() => dirty |= apply(&mut nodes, e, &a.tx),
+            Some(e) = a.nodes.recv() => dirty |= apply(&mut nodes, e, &a.tx),
             Some(e) = a.pods.recv() => dirty |= apply(&mut pods, e, &a.tx),
             state = next_metrics(&mut a.node_metrics) => {
                 node_usage = state;
@@ -120,7 +122,8 @@ pub async fn run(mut a: CapacityArgs) {
                 dirty = true;
             }
             _ = tick.tick() => {
-                let ready = (nodes.synced() && pods.synced()) || started.elapsed() >= PATIENCE;
+                let ready = (nodes.synced() || a.unlisted.0) && (pods.synced() || a.unlisted.1)
+                    || started.elapsed() >= PATIENCE;
                 if ready
                     && (dirty || built.is_none())
                     && built.is_none_or(|t| t.elapsed() >= DEBOUNCE)

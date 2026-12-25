@@ -2,7 +2,7 @@
 //! `:xray` show what is allowed and say what is not.
 #![cfg(unix)]
 
-use k9rs_e2e::pty::Session;
+use k9rs_e2e::pty::{Session, WAIT, fail};
 use k9rs_fakeapi::Options;
 
 fn start(deny: &[&str]) -> Option<Session> {
@@ -89,4 +89,41 @@ fn a_refused_action_is_greyed_out_and_says_so_in_the_palette() {
     s.term.expect_gone("Command palette");
     s.term.send("\x04");
     s.term.expect("Delete is not allowed");
+}
+
+#[test]
+fn capacity_falls_back_to_the_namespaces_it_may_list() {
+    let Some(mut s) = start(&[
+        "list:pods:@cluster",
+        "watch:pods:@cluster",
+        "list:nodes",
+        "watch:nodes",
+    ]) else {
+        return;
+    };
+    s.term.send(":capacity all\r");
+    s.term.expect("you may not list nodes");
+    s.term.expect("pods of default");
+}
+
+#[test]
+fn pod_usage_refused_cluster_wide_is_asked_namespace_by_namespace() {
+    let Some(mut s) = start(&["list:pods.metrics.k8s.io:@cluster"]) else {
+        return;
+    };
+    s.term.send("0");
+    s.term.expect("coredns");
+    // The default namespace is readable: its pods have figures.
+    let row = |t: &str| {
+        t.lines()
+            .find(|l| l.contains("db-0"))
+            // STATUS, RESTARTS, then CPU.
+            .and_then(|l| l.split_once("Running"))
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .is_some_and(|cpu| cpu.parse::<u32>().is_ok())
+    };
+    s.term
+        .wait_until(WAIT, row)
+        .unwrap_or_else(|t| fail("no usage", &t));
+    assert!(!s.term.screen().contains("CPU and MEM are empty"));
 }

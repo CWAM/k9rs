@@ -609,7 +609,16 @@ impl Ctx<'_> {
             ("DELETE", None) => "deletecollection",
             _ => "",
         };
-        if self.denied(verb, &res.plural, ns) {
+        // Metrics have their own RBAC: `pods.metrics.k8s.io`, not `pods`.
+        let qualified;
+        let asked = match res.group.as_str() {
+            "metrics.k8s.io" => {
+                qualified = format!("{}.{}", res.plural, res.group);
+                &qualified
+            }
+            _ => &res.plural,
+        };
+        if self.denied(verb, asked, ns) {
             return err(&ApiError::forbidden(format!(
                 "{} is forbidden: User \"fake\" cannot {verb} resource \"{}\"",
                 res.plural, res.plural

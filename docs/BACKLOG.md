@@ -20,8 +20,6 @@ may have been fixed in passing; check before working on it.
 - **File copy:** no real-cluster test of `tar` variants (GNU, busybox).
 - **Roadmap gaps not listed elsewhere:**
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant.
-- **Phase 1 leftovers:**
-  - limited-RBAC fallback for `:capacity`; refused pod metrics are reported but not retried namespace by namespace.
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
   - GitOps status;

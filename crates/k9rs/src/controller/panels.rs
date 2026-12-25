@@ -147,26 +147,43 @@ impl AppController {
     }
 
     /// `:capacity [ns|all]`: the pods of the current namespaces, or of `ns`.
-    pub(super) fn open_capacity(&mut self, ns: Option<NsArg>) {
-        let task_actions = self.task_actions();
-        let Some(live) = &self.live else {
+    pub(super) async fn open_capacity(&mut self, ns: Option<NsArg>) {
+        if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
-        };
+        }
         let scope = self.scope_for(&Gvr::pods(), ns);
-        let label = match scope.label() {
-            l if l == "all" => None,
-            l => Some(l),
-        };
+        self.open_capacity_in(scope).await;
+    }
+
+    pub(super) async fn open_capacity_in(&mut self, scope: Namespaces) {
+        let task_actions = self.task_actions();
+        // Usage is asked for in the chosen namespaces if not cluster-wide.
+        self.metrics_fallback(&scope);
+        let kinds = [Gvr::pods(), Gvr::nodes()];
+        let limits = self.limits(&kinds, scope, Reopen::Capacity).await;
+        let Some(live) = &self.live else { return };
+        let [pods, nodes] = &kinds;
+        // Without the right to list pods there is no narrower list to show.
+        let shown = limits.listed(pods).unwrap_or(&limits.asked);
+        let label = Some(shown.label()).filter(|l| l != "all");
         let mgr = live.session.reflectors();
         let view = SharedCapacity::new(self.cfg.theme.clone(), label.clone());
-        let pod_metrics = match scope.covering() {
+        let pod_metrics = match shown.covering() {
             Scope::Namespace(n) => Some(n),
             _ => None,
         };
+        let watch = |gvr: &Gvr| match limits.listed(gvr) {
+            Some(scope) => super::nav::watch(mgr, gvr, scope, false),
+            None => Watch::new(Vec::new()),
+        };
         let args = CapacityArgs {
-            nodes: mgr.subscribe(&Gvr::nodes(), &Scope::Cluster),
-            pods: super::nav::watch(mgr, &Gvr::pods(), &scope, false),
+            nodes: watch(nodes),
+            pods: watch(pods),
+            unlisted: (
+                limits.listed(nodes).is_none(),
+                limits.listed(pods).is_none(),
+            ),
             node_metrics: live.metrics.subscribe(MetricsTarget::Nodes),
             scoped: label.is_some(),
             pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(pod_metrics)),
@@ -174,8 +191,10 @@ impl AppController {
             tx: task_actions,
         };
         let task = TaskGuard(tokio::spawn(capacity_view::run(args)));
-        self.views
-            .push(panel(ViewKind::Panel, "capacity", Some(task)));
+        self.views.push(ViewState {
+            limits: Some(limits),
+            ..panel(ViewKind::Panel, "capacity", Some(task))
+        });
         self.ui(UiCmd::PushCapacity(view));
     }
 

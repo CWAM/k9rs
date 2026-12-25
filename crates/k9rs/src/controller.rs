@@ -783,6 +783,7 @@ impl AppController {
             watcher,
             namespaces: nav::NamespaceCache::default(),
         });
+        self.metrics_fallback(&Scope::AllNamespaces.into());
         self.apply_context_read_only(context_read_only);
         self.send_prefs();
         self.refresh_namespaces();
@@ -954,7 +955,7 @@ impl AppController {
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
             Command::Pulses(ns) => self.open_pulses(ns).await,
-            Command::Capacity(ns) => self.open_capacity(ns),
+            Command::Capacity(ns) => self.open_capacity(ns).await,
             Command::Pipe => self.ask_pipe(),
             Command::Jaq => self.ask_jaq(),
             Command::Logs(logs) => self.open_matching_logs(logs),
@@ -1647,7 +1648,20 @@ impl AppController {
         if let Scope::Namespace(n) = &self.namespace {
             self.favorites.visit(n);
         }
+        self.metrics_fallback(&Scope::AllNamespaces.into());
         self.persist_namespace();
+    }
+
+    /// Where pod usage is asked for when RBAC refuses it cluster-wide: the
+    /// namespaces chosen in `asked`, else the default one and the favourites.
+    fn metrics_fallback(&self, asked: &Namespaces) {
+        let Some(live) = &self.live else { return };
+        live.metrics
+            .set_fallback_namespaces(crate::degraded::candidates(
+                asked,
+                live.session.default_namespace(),
+                &self.favorites.keys(),
+            ));
     }
 
     async fn set_namespace(&mut self, ns: NsArg) {
