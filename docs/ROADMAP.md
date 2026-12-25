@@ -1,6 +1,6 @@
 # k9rs Roadmap
 
-_Last updated: 2026-12-22 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
+_Last updated: 2026-12-25 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
 
 k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
 The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
@@ -20,7 +20,9 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ---
 
-## Status as of 2026-12-22
+## Current status
+
+_As of 2026-12-25._
 
 The app covers browsing, logs, the common actions, shell/attach,
 port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is
@@ -32,7 +34,7 @@ and the kind end-to-end suite and CI are written but have no recorded run.
 A ticked box means the item works in the app. An unticked box with a *Partial*
 note says what exists and what is missing.
 
-- **Phase 0:** done except the CI scale benchmark and parts of `xtask`.
+- **Phase 0:** done except the KWOK benchmark run; nothing in CI has run on GitHub yet.
 - **Phase 1:** import, discovery, commands and filtering done; the rest partial. At 50k pods against the fake API: first rows 105 ms after sync, 603 MiB RSS loaded, 58 FPS scrolling, filter 75 ms mean; not verified on KWOK or against k9s ([performance.md](performance.md)).
 - **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
 - **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
@@ -141,11 +143,12 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
   - fmt, clippy `-D warnings`, nextest, doc tests
   - `cargo-deny` (licences and advisories), `cargo-machete` (unused dependencies)
   - MSRV check and the duplication gate (§6)
-- [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`; `wiremock` variant still to do) plus a `TestBackend` → `insta` snapshot helper.
+- [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`) plus a `TestBackend` → `insta` snapshot helper.
+  - *Note:* a `wiremock` variant was planned and dropped: no test needs it. `tower-test` scripts single requests and `k9rs-fakeapi` already serves real HTTP, watches and upgrades included.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
-  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. Fake-API results at 50k pods are in [performance.md](performance.md); the benchmark is not in CI and KWOK has not been run yet.
-- [ ] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
-  - *Partial:* `ci`, `schema`, `e2e`, `bench`, `demo`, `completions` (bash, zsh, fish, PowerShell, elvish) and `man` done; `completions` and `man` write to `target/dist-assets/` and are release assets. No syntect dump.
+  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. CI guards performance at 20k pods against the fake API (the `scale` job). Fake-API results at 50k pods are in [performance.md](performance.md); KWOK has not been run yet, and neither CI job has a recorded run.
+- [x] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
+  - *Note:* `ci`, `schema`, `e2e`, `bench`, `demo`, `completions` (bash, zsh, fish, PowerShell, elvish) and `man`; `completions` and `man` write to `target/dist-assets/` and are release assets. No dump step was needed: k9rs uses syntect's bundled binary pack (`SyntaxSet::load_defaults_newlines`), loaded on the first detail view, not at startup (about 1 ms to load and 6 ms for the first YAML line in a release build).
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
 **Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.

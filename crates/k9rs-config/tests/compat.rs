@@ -75,9 +75,9 @@ fn aliases_hotkeys_views_plugins() {
     let h = load_file::<HotKeys>(&fx("hotkeys.yaml")).unwrap().value;
     assert!(!h.hot_keys.is_empty());
     let v = load_file::<Views>(&fx("views.yaml")).unwrap().value;
-    assert!(v.get_exact("v1/pods").is_some());
-    assert!(v.get_exact("v1/pod").is_none());
-    assert!(v.get_exact("v1/pods@ns*").is_some());
+    assert!(v.views.contains_key("v1/pods"));
+    assert!(!v.views.contains_key("v1/pod"));
+    assert!(v.views.contains_key("v1/pods@ns*"));
     for cols in v.views.values() {
         for c in &cols.columns {
             let _ = k9rs_config::k9s::files::ColumnSpec::parse(c);

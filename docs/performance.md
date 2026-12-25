@@ -122,7 +122,8 @@ cargo xtask bench --fake --pods 50000     # one size
 cargo xtask bench --fake --guard          # regression guard: 20k pods, generous budgets
 ```
 
-Results go to `target/bench/fake.jsonl` and `target/bench/fake.md`.
+Results go to `target/bench/fake.jsonl` and `target/bench/fake.md`. CI runs the
+guard on Linux (the `scale` job); `cargo xtask ci` does not.
 
 ## Comparison with k9s
 

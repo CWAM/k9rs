@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use k9rs_config::import::{
     Action, ChangeKind, ImportLock, ItemKind, KubeconfigVia, apply_import, diff_since_lock,
-    discover, plan_import, resolve_kubeconfigs,
+    discover, plan_import,
 };
 use k9rs_config::{Env, K9rsConfig, Os};
 use tempfile::TempDir;
@@ -454,27 +454,6 @@ fn writes_stay_inside_k9rs_dirs() {
     let rep = apply_import(&plan, &std::iter::once(idx).collect());
     assert_eq!(rep.failed.len(), 1);
     assert!(!sb.home.join("evil.yaml").exists());
-}
-
-#[test]
-fn resolve_kubeconfig_globs() {
-    let sb = sandbox(Os::Linux);
-    write(&sb.home.join(".kube/config"), KUBECONFIG);
-    write(&sb.home.join(".kube/a.yaml"), KUBECONFIG);
-    write(&sb.home.join(".kube/b.yml"), KUBECONFIG);
-    let got = resolve_kubeconfigs(
-        &sb.env,
-        &[
-            "~/.kube/config".into(),
-            "~/.kube/*.yaml".into(),
-            "~/.kube/nope".into(),
-        ],
-    );
-    let names: Vec<_> = got
-        .iter()
-        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-        .collect();
-    assert_eq!(names, ["config", "a.yaml"]);
 }
 
 #[test]

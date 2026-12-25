@@ -178,11 +178,6 @@ impl TableView {
         self
     }
 
-    /// Change the title after construction.
-    pub fn set_title(&mut self, title: impl Into<String>) {
-        self.title = title.into();
-    }
-
     /// Open with completed pods hidden (`shift-h`).
     #[must_use]
     pub fn with_hide_completed(mut self, hide: bool) -> Self {

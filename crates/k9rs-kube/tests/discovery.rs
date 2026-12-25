@@ -200,7 +200,7 @@ async fn aggregated_discovery_and_resolver() {
 
     let info = d.get(&pods).unwrap();
     assert_eq!(info.kind, "Pod");
-    assert!(info.namespaced && info.watchable() && info.preferred);
+    assert!(info.namespaced && info.preferred);
     assert_eq!(info.short_names, ["po"]);
     assert_eq!(info.categories, ["all"]);
     assert!(!d.get(&Gvr::nodes()).unwrap().namespaced);

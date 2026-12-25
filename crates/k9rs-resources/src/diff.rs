@@ -9,6 +9,7 @@
 //! The gutter follows bat: `+` for added lines, `-` for removed lines and `~`
 //! for both kinds of line inside a block that replaced text.
 
+use k9rs_core::json::to_yaml;
 use serde_json::Value;
 
 /// Annotation that `kubectl apply` writes with the last applied manifest.
@@ -193,10 +194,6 @@ pub fn diff_objects_across(
 /// Line diff of two values rendered as YAML. Old side is `old`, new side is `new`.
 pub fn diff_values(old: &Value, new: &Value) -> Vec<DiffLine> {
     diff_text(&to_yaml(old), &to_yaml(new))
-}
-
-fn to_yaml(v: &Value) -> String {
-    serde_saphyr::to_string(v).unwrap_or_else(|_| v.to_string())
 }
 
 fn diff_text(old: &str, new: &str) -> Vec<DiffLine> {

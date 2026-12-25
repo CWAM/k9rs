@@ -9,6 +9,7 @@
 //! module: [`ContextInfo`] holds names only, and [`Kubeconfigs`] prints only its
 //! source paths and context names.
 
+use k9rs_core::fs::expand_home;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -284,10 +285,9 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn expand_tilde(s: &str) -> String {
-    match (s.strip_prefix("~/"), home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
-        _ => s.to_owned(),
-    }
+    expand_home(s, home_dir().as_deref())
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[cfg(test)]

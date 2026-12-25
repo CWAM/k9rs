@@ -10,7 +10,7 @@ env:
   RUSTFLAGS: -Dwarnings
   # Percentage of duplicated tokens allowed by the jscpd gate. This is a ratchet:
   # it may be lowered, never raised. See CONTRIBUTING.md.
-  JSCPD_THRESHOLD: "0.1"
+  JSCPD_THRESHOLD: "0.05"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -96,6 +96,18 @@ jobs:
         run: dist plan --output-format=json > /dev/null
       - name: release workflow is up to date
         run: dist generate --mode ci --check
+
+  scale:
+    # Regression guard at 20k pods against the fake API (docs/performance.md).
+    # Release build, so it is not part of `cargo xtask ci`.
+    name: scale guard (fake API)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask bench --fake --guard
 
   e2e:
     # Same entrypoint as local runs: `cargo xtask e2e` (kind cluster, fixtures, k9rs-e2e tests).

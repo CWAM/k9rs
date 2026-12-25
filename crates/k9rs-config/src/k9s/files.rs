@@ -385,20 +385,7 @@ pub struct ViewSetting {
     pub sort_column: String,
 }
 
-impl Views {
-    /// Settings for exactly `gvr` (full-key match, never a prefix; ADR-0005 / #4465).
-    pub fn get_exact(&self, gvr: &str) -> Option<&ViewSetting> {
-        self.views.get(gvr)
-    }
-}
-
-/// Split a views key `group/version/resource[@namespace-pattern]`.
-pub fn split_view_key(key: &str) -> (&str, Option<&str>) {
-    match key.split_once('@') {
-        Some((gvr, ns)) => (gvr, Some(ns)),
-        None => (key, None),
-    }
-}
+impl Views {}
 
 /// Horizontal alignment of a column.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -521,14 +508,6 @@ mod tests {
         assert!(c.show);
         assert!(ColumnSpec::parse("").is_err());
         assert!(ColumnSpec::parse(":.x").is_err());
-    }
-
-    #[test]
-    fn view_keys_are_exact() {
-        let v: Views = serde_saphyr::from_str("views:\n  v1/pods:\n    columns: [A]\n").unwrap();
-        assert!(v.get_exact("v1/pods").is_some());
-        assert!(v.get_exact("v1/pod").is_none());
-        assert_eq!(split_view_key("v1/pods@ns*"), ("v1/pods", Some("ns*")));
     }
 
     #[test]

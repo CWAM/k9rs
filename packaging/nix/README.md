@@ -13,5 +13,5 @@ To publish or use it:
 4. To include it in nixpkgs, copy the `packages.default` derivation into a
    `pkgs/by-name/k9/k9rs/package.nix` and open a pull request.
 
-Not built yet: no Nix build has been run for this stub. The C build inputs
-(`cmake`, `perl`) are a guess based on `ring` and `aws-lc-sys`.
+Not built yet: no Nix build has been run for this stub. It assumes the C
+compiler in `stdenv` is all that `ring` and `psm` need.

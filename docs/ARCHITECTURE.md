@@ -16,14 +16,15 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
   k9rs-resources ─► filter, core
   k9rs-helm      ─► core
   k9rs-plugin    ─► config
-  k9rs-core, k9rs-config, k9rs-filter ─► nothing in the workspace
+  k9rs-config    ─► core
+  k9rs-core, k9rs-filter ─► nothing in the workspace
 
   test and tooling: k9rs-testkit, k9rs-fakeapi, k9rs-fakeapi (filter, core), k9rs-e2e (k9rs, kube, core, fakeapi), xtask (config)
 ```
 
 | Crate | What it owns | Rule |
 |---|---|---|
-| `k9rs-core` | Cross-crate contracts | No I/O, no UI. |
+| `k9rs-core` | Cross-crate contracts | No cluster I/O, no UI (`fs` is the one module that touches files). |
 | `k9rs-filter` | Text, label and label-selector matching | Pure. |
 | `k9rs-config` | Config and state formats, paths, k9s import, migrations | No kube. |
 | `k9rs-resources` | Descriptors, rendering, action table, tree, diff | **No kube.** Objects arrive as `serde_json::Value`. |
@@ -184,7 +185,13 @@ actions, which are queued rather than handled recursively.
 | Every built-in key, `keymap.yaml`, presets | `bin::keys` (a remapped key is translated to its default key in `Root`) |
 | `:` commands (parser, help, palette, completion) | `bin::command::COMMANDS` |
 | `:` command grammar | `k9rs::command` |
-| Filter engine | `k9rs_filter::FilterSpec` |
+| Filter engine and smart case | `k9rs_filter::FilterSpec`, `find_literal` |
+| When an event happened | `k9rs_core::event_time` |
+| Raw-object identity, type meta, `str_at`, YAML | `k9rs_core::json` |
+| `~` expansion; replacing a file atomically | `k9rs_core::fs::{expand_home, write_atomic}` |
+| Kubeconfig paths and patterns | `k9rs_kube::Kubeconfigs` |
+| May a pod take a port-forward? | `k9rs_kube::portforward::pod_is_ready` (typed `Pod`; not the `READY` cell) |
+| Read-only and Running check before a session in a pod | `bin::shell::running_pod` |
 | Latest-wins background jobs | `k9rs_tui::jobs` |
 | `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value` |
 | File locations, per-context config path | `k9rs_config::paths` |

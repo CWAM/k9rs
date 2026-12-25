@@ -192,13 +192,13 @@ The first push creates the package. Users install it with an AUR helper:
 Two separate things:
 
 - **The flake in this repo** (`packaging/nix/flake.nix`). Anyone with Nix can
-  run `nix run github:k9rs/k9rs?dir=packaging/nix`. You only keep its hashes
-  right. After tagging:
+  run `nix run github:k9rs/k9rs?dir=packaging/nix`. You only keep its source
+  hash right. After tagging:
   1. Set `version`.
-  2. Build once with `hash = lib.fakeHash;` and `cargoHash = lib.fakeHash;`.
-     Nix fails and prints the real hash (`got: sha256-…`); paste it in, and
-     repeat for the next hash. This "build, copy the hash it wanted" loop is
-     the normal Nix workflow.
+  2. Build once with `hash = pkgs.lib.fakeHash;`. Nix fails and prints the real
+     hash (`got: sha256-…`); paste it in. This "build, copy the hash it wanted"
+     loop is the normal Nix workflow. There is no `cargoHash` here: the flake
+     reads the crates from `Cargo.lock` (`cargoLock.lockFile`).
   3. `nix build ./packaging/nix && ./result/bin/k9rs --version`.
   Nix runs on macOS: install it with the Determinate Systems installer or
   from <https://nixos.org/download>.
@@ -209,8 +209,9 @@ Two separate things:
      commit of its own (`maintainers: add <you>`).
   2. Add `pkgs/by-name/k9/k9rs/package.nix` using
      `rustPlatform.buildRustPackage` (the derivation in our flake is the
-     starting point), fetching the tag with `fetchFromGitHub`. Use the same
-     fake-hash trick for `hash` and `cargoHash`.
+     starting point), fetching the tag with `fetchFromGitHub`. nixpkgs
+     prefers `cargoHash` to `cargoLock.lockFile`, so use the same fake-hash
+     trick for both `hash` and `cargoHash`.
   3. `nix-build -A k9rs` from the nixpkgs checkout, then open the PR with the
      title `k9rs: init at X.Y.Z` and fill in the template.
   After it is merged, a bot (`r-ryantm`) opens update PRs for new releases;

@@ -189,17 +189,6 @@ impl OwnerGraph {
         found.into_iter().map(|n| n.id.clone()).collect()
     }
 
-    /// Ids of objects that declare owners but none of them is in the graph
-    /// (for example a Pod whose ReplicaSet was deleted). They are not reachable
-    /// from any other object's tree, so show them as roots.
-    pub fn orphans(&self) -> Vec<String> {
-        self.nodes
-            .iter()
-            .filter(|n| n.owner_refs > 0 && !n.owned)
-            .map(|n| n.id.clone())
-            .collect()
-    }
-
     /// The tree below the object with id `root_uid` (see [`Self::build`] for ids).
     ///
     /// Returns `None` for an unknown id. A child that is already on the path from
@@ -874,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn orphan_with_missing_owner_is_reported_and_is_its_own_root() {
+    fn orphan_with_missing_owner_is_its_own_root() {
         let pod = owned_by(
             obj("Pod", "lost", Some("shop"), "p9", json!({})),
             "ReplicaSet",
@@ -882,7 +871,6 @@ mod tests {
             "rs-missing",
         );
         let g = build(&[(Gvr::pods(), pod)]);
-        assert_eq!(g.orphans(), ["p9"]);
         let root = g.tree_from("p9").expect("root");
         assert_eq!(root.name, "lost");
         assert!(root.children.is_empty());
@@ -899,7 +887,6 @@ mod tests {
             child_names(&g.tree_from("rs1").expect("root")),
             ["web-7f-a"]
         );
-        assert!(g.orphans().is_empty());
     }
 
     #[test]

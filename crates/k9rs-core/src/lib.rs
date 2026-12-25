@@ -1,6 +1,6 @@
 //! Domain types shared by every k9rs crate.
 //!
-//! This crate performs **no I/O** and has **no UI dependencies**. It defines the
+//! This crate performs **no cluster I/O** (only [`fs`] touches files) and has **no UI dependencies**. It defines the
 //! contracts between the data plane (`k9rs-kube`), the rendering layer
 //! (`k9rs-resources`), the UI (`k9rs-tui`) and the application (`k9rs`):
 //!
@@ -13,6 +13,8 @@
 //! | [`table`] | [`ColumnSpec`], [`Row`], [`Health`], [`Delta`] |
 //! | [`event`] | [`WatchEvent`] raw per-subscription stream, [`ConnState`], [`event_time`] |
 //! | [`related`] | [`Related`] objects shown along with one object by `describe` |
+//! | [`json`] reading raw objects: identity, type meta, YAML |
+//! | [`fs`] home expansion and atomic file replacement |
 //! | [`action`] | [`Action`] terminal-agnostic TEA messages |
 //! | [`error`] | [`Error`] |
 //!
@@ -23,7 +25,9 @@
 pub mod action;
 pub mod error;
 pub mod event;
+pub mod fs;
 pub mod gvr;
+pub mod json;
 pub mod object;
 pub mod quantity;
 pub mod related;

@@ -4,6 +4,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use k9rs_core::Action;
+use k9rs_filter::find_literal;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -13,7 +14,6 @@ use ratatui::widgets::{Paragraph, Wrap};
 use crate::component::{Component, KeyHint};
 use crate::input::MouseInput;
 use crate::keymap::{KeyMatcher, Keymap, Lookup, ids};
-use crate::search::find_all;
 use crate::theme::Theme;
 
 /// Turns one line of text into styled spans (syntax highlighting plugs in here).
@@ -224,7 +224,11 @@ impl DetailView {
             .lines
             .iter()
             .enumerate()
-            .flat_map(|(i, l)| find_all(l, &self.query).into_iter().map(move |r| (i, r)))
+            .flat_map(|(i, l)| {
+                find_literal(l, &self.query)
+                    .into_iter()
+                    .map(move |r| (i, r))
+            })
             .collect();
         self.current = if self.matches.is_empty() {
             None

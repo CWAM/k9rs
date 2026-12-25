@@ -21,11 +21,22 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.9
+# Permissive licences allowed only for the crates that need them.
+exceptions = [
+    # Boost: the Windows clipboard backend of `arboard`.
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+    # The Mozilla root certificates, which are data.
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 # Ratchet to "deny" once the tree is stable (ADR-0008).
 multiple-versions = "warn"
 wildcards = "deny"
+# The test crates are path-only dev-dependencies on purpose: cargo strips those
+# from a published manifest (docs/RELEASING.md).
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

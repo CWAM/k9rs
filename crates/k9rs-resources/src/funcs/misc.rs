@@ -1,6 +1,6 @@
 //! Namespaces, events, CRDs, RBAC and service accounts.
 
-use k9rs_core::{CellValue, Health};
+use k9rs_core::{CellValue, Health, event_time};
 use serde_json::Value;
 
 use super::util::{NA, arr_at, field_str, i64_at, str_at, text};
@@ -17,15 +17,7 @@ fn ns_health(c: &Ctx<'_>) -> HealthReport {
 // ------------------------------------------------------------------ events
 
 fn event_last_seen(c: &Ctx<'_>) -> CellValue {
-    [
-        "/series/lastObservedTime",
-        "/lastTimestamp",
-        "/eventTime",
-        "/metadata/creationTimestamp",
-    ]
-    .iter()
-    .find_map(|p| ts(c.obj.pointer(p)))
-    .map_or(CellValue::Missing, CellValue::Timestamp)
+    event_time(c.obj).map_or(CellValue::Missing, CellValue::Timestamp)
 }
 
 fn event_first_seen(c: &Ctx<'_>) -> CellValue {

@@ -44,14 +44,7 @@ pub struct ApiResourceInfo {
     pub preferred: bool,
 }
 
-impl ApiResourceInfo {
-    /// `true` if the resource can be listed and watched.
-    pub fn watchable(&self) -> bool {
-        ["list", "watch"]
-            .iter()
-            .all(|v| self.verbs.iter().any(|x| x == v))
-    }
-}
+impl ApiResourceInfo {}
 
 /// Emitted when the set of served APIs of `group` (`""` = core) may have changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,16 +150,8 @@ impl Discovery {
                 })
                 .collect(),
         };
-        if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let tmp = path.with_extension("json.tmp");
-        tokio::fs::write(
-            &tmp,
-            serde_json::to_vec(&file).map_err(std::io::Error::other)?,
-        )
-        .await?;
-        tokio::fs::rename(&tmp, path).await
+        let bytes = serde_json::to_vec(&file).map_err(std::io::Error::other)?;
+        crate::util::save_cache(path.to_owned(), bytes).await
     }
 
     fn from_entries(entries: Vec<(Gvr, ApiResourceInfo)>, fetched_at: Option<SystemTime>) -> Self {
