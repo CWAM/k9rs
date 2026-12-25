@@ -146,18 +146,28 @@ type Pollers = Mutex<HashMap<MetricsTarget, Poller>>;
 #[derive(Clone)]
 pub struct MetricsClient {
     client: Client,
-    cfg: MetricsConfig,
+    interval: Arc<watch::Sender<Duration>>,
     pollers: Arc<Pollers>,
 }
 
 impl MetricsClient {
     /// Create a client. Nothing is polled until [`subscribe`](Self::subscribe).
+    #[allow(clippy::needless_pass_by_value)] // a config is handed over
     pub fn new(client: Client, cfg: MetricsConfig) -> Self {
         Self {
             client,
-            cfg,
+            interval: Arc::new(watch::Sender::new(cfg.interval)),
             pollers: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Poll every `interval` from now on, running polls included.
+    pub fn set_interval(&self, interval: Duration) {
+        self.interval.send_if_modified(|old| {
+            let changed = *old != interval;
+            *old = interval;
+            changed
+        });
     }
 
     /// One-shot pod metrics. `Ok(None)` when metrics are unavailable.
@@ -180,7 +190,7 @@ impl MetricsClient {
                 self.client.clone(),
                 target.clone(),
                 tx.clone(),
-                self.cfg.interval,
+                self.interval.subscribe(),
             ));
             Poller { tx, refs: 0, task }
         });
@@ -249,12 +259,23 @@ async fn poll_loop(
     client: Client,
     target: MetricsTarget,
     tx: watch::Sender<MetricsState>,
-    every: Duration,
+    mut every: watch::Receiver<Duration>,
 ) {
-    let mut tick = tokio::time::interval(every);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let timer = |every: Duration| {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick
+    };
+    let mut tick = timer(*every.borrow_and_update());
     loop {
-        tick.tick().await;
+        tokio::select! {
+            _ = tick.tick() => {}
+            // A new interval starts with a poll. A dropped client never changes it.
+            Ok(()) = every.changed() => {
+                tick = timer(*every.borrow_and_update());
+                continue;
+            }
+        }
         let state = match &target {
             MetricsTarget::Pods(ns) => fetch_pods(&client, ns.as_deref())
                 .await

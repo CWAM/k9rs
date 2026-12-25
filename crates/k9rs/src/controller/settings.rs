@@ -40,6 +40,14 @@ impl ControllerConfig {
         self.logger = config.logger.clone();
         self.json_pretty = config.k9rs.logs.json_pretty;
         self.sparklines = config.k9rs.sparklines;
+        self.kubeconfig_files.clone_from(&config.k9rs.kubeconfigs);
+        let refresh = self.source.as_ref().and_then(|s| s.cli.refresh_rate);
+        // k9rs watches, so there is no view to refresh: `--refresh` paces the
+        // one thing that is polled.
+        self.metrics_interval = match refresh.filter(|r| r.is_finite() && *r > 0.0) {
+            Some(secs) => Duration::from_secs_f32(secs.clamp(1.0, 3600.0)),
+            None => Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1))),
+        };
         self.restore_tabs = config.k9rs.restore_tabs;
         self.options = LiveOptions {
             fps: config.k9rs.fps,
@@ -199,7 +207,7 @@ impl AppController {
     }
 
     /// Read `config.yaml`, the companion files and the skin again.
-    pub(super) fn reload_config(&mut self) {
+    pub(super) async fn reload_config(&mut self) {
         let Some(source) = self.cfg.source.clone() else {
             return;
         };
@@ -211,6 +219,7 @@ impl AppController {
             .warnings
             .iter()
             .any(|w| w.message.starts_with("skipped: "));
+        let files = self.cfg.kubeconfig_files.clone();
         if !broken {
             let mut config = loaded.config;
             config.apply_cli(&source.cli);
@@ -236,7 +245,12 @@ impl AppController {
         } else {
             self.act(Action::Status("configuration reloaded".into()));
         }
-        let Some(live) = &self.live else { return };
+        let Some(live) = &self.live else {
+            if files != self.cfg.kubeconfig_files {
+                self.load_kubeconfig_list().await;
+            }
+            return;
+        };
         let (cluster, context) = (live.cluster.clone(), live.context.clone());
         if let Some(dir) = &self.cfg.config_dir {
             let file = crate::theme_setup::context_config(dir, &cluster, &context);
@@ -261,5 +275,12 @@ impl AppController {
         }
         self.switch_pane(home);
         self.reapply_tables(&before);
+        if let Some(live) = &self.live {
+            live.metrics.set_interval(self.cfg.metrics_interval);
+        }
+        // Last: it may reconnect, closing the views just brought up to date.
+        if files != self.cfg.kubeconfig_files {
+            self.load_kubeconfig_list().await;
+        }
     }
 }

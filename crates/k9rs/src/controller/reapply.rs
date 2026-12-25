@@ -7,13 +7,14 @@ use k9rs_core::{Gvr, Scope};
 use k9rs_resources::{DataSource, Registry};
 use k9rs_tui::SortProbe;
 
+use super::gaps::Limits;
 use super::{AppController, ViewState, nav};
 use crate::drill::RowFilter;
 use crate::event_marks;
 use crate::keys;
 use crate::live::{self, LiveArgs, Store, TaskGuard};
 use crate::msg::UiCmd;
-use crate::multi::Namespaces;
+use crate::multi::{self, Namespaces, Source};
 
 /// What it takes to start the live task of a table again.
 pub(super) struct Opened {
@@ -95,6 +96,47 @@ impl AppController {
         Some(TaskGuard(tokio::spawn(live::run(args))))
     }
 
+    /// Start the task that feeds the mixed-kind table `view`, filling `stores`.
+    pub(super) fn mixed_task(
+        &self,
+        view: Gvr,
+        stores: &nav::MixedStores,
+        limits: &Limits,
+    ) -> Option<TaskGuard> {
+        let live = self.live.as_ref()?;
+        let mgr = live.session.reflectors();
+        let sources = stores
+            .iter()
+            .filter_map(|(gvr, store)| Some((gvr, store, limits.listed(gvr)?)))
+            .map(|(gvr, store, listed)| {
+                let desc = self.descriptor(gvr);
+                let namespaces = if self.namespaced(gvr) {
+                    listed.clone()
+                } else {
+                    Scope::Cluster.into()
+                };
+                Source {
+                    metrics: nav::metrics(live, desc.as_deref(), gvr, &namespaces),
+                    gvr: gvr.clone(),
+                    kind: live
+                        .discovery
+                        .get(gvr)
+                        .map_or_else(|| gvr.resource.clone(), |i| i.kind.clone()),
+                    watch: nav::watch(
+                        mgr,
+                        gvr,
+                        &namespaces,
+                        !multi::needs_objects(desc.as_deref()),
+                    ),
+                    desc,
+                    store: Arc::clone(store),
+                }
+            })
+            .collect();
+        let task = tokio::spawn(multi::run_mixed(view, sources, self.actions.clone()));
+        Some(TaskGuard(task))
+    }
+
     /// The configured sort of a table of `data_gvr`.
     pub(super) fn configured_sort(&self, data_gvr: &Gvr) -> Option<(String, bool)> {
         self.cfg.sorts.get(data_gvr).map(|s| {
@@ -106,6 +148,14 @@ impl AppController {
     /// What the open tables are made of now; compare after a reload.
     pub(super) fn table_settings(&self) -> Vec<TableSettings> {
         let settings = |v: &ViewState| {
+            if !v.mixed.is_empty() {
+                let kinds: Vec<_> = v.mixed.iter().map(|(g, _)| self.descriptor(g)).collect();
+                return Some(TableSettings {
+                    view: v.view_gvr.clone(),
+                    columns: format!("{kinds:?}"),
+                    sort: None,
+                });
+            }
             v.opened.as_ref()?;
             let containers = v.containers_of.is_some();
             let desc = if containers {
@@ -148,15 +198,17 @@ impl AppController {
             };
             let v = &self.views[at];
             // Subscribes before the old task lets go, so the watch stays up.
-            let task = v.opened.as_ref().and_then(|opened| {
-                self.spawn_table(
+            let task = match (&v.opened, &v.limits) {
+                (Some(opened), _) => self.spawn_table(
                     v.view_gvr.clone(),
                     v.gvr.clone(),
                     opened,
                     v.containers_of.clone(),
                     Arc::clone(&v.store),
-                )
-            });
+                ),
+                (None, Some(limits)) => self.mixed_task(v.view_gvr.clone(), &v.mixed, limits),
+                (None, None) => None,
+            };
             if let Some(task) = task {
                 self.views[at].task = Some(task);
             }

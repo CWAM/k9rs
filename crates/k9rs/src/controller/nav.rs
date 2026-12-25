@@ -19,9 +19,9 @@ use crate::command;
 use crate::drill::RowFilter;
 use crate::helm_view::{Page, SharedHelm};
 use crate::history::{History, Location, Target};
-use crate::live::{Store, TaskGuard};
+use crate::live::Store;
 use crate::msg::UiCmd;
-use crate::multi::{self, Namespaces, Source, Watch};
+use crate::multi::{Namespaces, Watch};
 use crate::palette::{Palette, Run};
 
 /// The named view that exists without configuration.
@@ -491,47 +491,22 @@ impl AppController {
             kinds: kinds.clone(),
         };
         let limits = self.limits(&kinds, scope.clone(), reopen).await;
-        let Some(live) = &self.live else { return };
+        if self.live.is_none() {
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &Gvr::new("k9rs.local", "v1", "mixed"));
-        let mgr = live.session.reflectors();
-        let mut stores = Vec::new();
-        let sources: Vec<Source> = kinds
+        let stores: MixedStores = kinds
             .iter()
-            .filter_map(|gvr| Some((gvr, limits.listed(gvr)?)))
-            .map(|(gvr, listed)| {
-                let desc = self.descriptor(gvr);
-                let namespaces = if self.namespaced(gvr) {
-                    listed.clone()
-                } else {
-                    Scope::Cluster.into()
-                };
-                let store = Arc::new(Mutex::new(Store::new()));
-                stores.push((gvr.clone(), store.clone()));
-                Source {
-                    metrics: metrics(live, desc.as_deref(), gvr, &namespaces),
-                    gvr: gvr.clone(),
-                    kind: live
-                        .discovery
-                        .get(gvr)
-                        .map_or_else(|| gvr.resource.clone(), |i| i.kind.clone()),
-                    watch: watch(
-                        mgr,
-                        gvr,
-                        &namespaces,
-                        !multi::needs_objects(desc.as_deref()),
-                    ),
-                    desc,
-                    store,
-                }
-            })
+            .filter(|gvr| limits.listed(gvr).is_some())
+            .map(|gvr| (gvr.clone(), Arc::new(Mutex::new(Store::new()))))
             .collect();
-        let task = tokio::spawn(multi::run_mixed(vg.clone(), sources, self.actions.clone()));
+        let task = self.mixed_task(vg.clone(), &stores, &limits);
         let mut view = super::extras::blank(ViewKind::Table, vg.clone());
         view.special = Special::Mixed;
         view.mixed = stores;
-        view.task = Some(TaskGuard(task));
+        view.task = task;
         view.limits = Some(limits.clone());
         self.views.push(view);
         let shown = match &scope {

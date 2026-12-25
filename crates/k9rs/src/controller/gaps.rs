@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use k9rs_core::{Action, ColumnSpec, Gvr, Scope};
-use k9rs_kube::{ConnectOptions, TerminalGate};
+use k9rs_kube::{ConnectOptions, Kubeconfigs, TerminalGate};
 use k9rs_tui::ConfirmDialog;
 use k9rs_tui::chrome::Rbac;
 use serde_json::Value;
@@ -444,6 +444,7 @@ impl AppController {
 
     /// Tell the controller when the kubeconfig files change.
     pub fn watch_kubeconfigs(&mut self, tx: tokio::sync::mpsc::UnboundedSender<CtlMsg>) {
+        self.watch_tx = Some(tx.clone());
         let inputs = self.cfg.kubeconfigs.inputs();
         let changed = move || tx.send(CtlMsg::KubeconfigChanged).is_ok();
         match kubeconfig_watch::watch(inputs, kubeconfig_watch::DEBOUNCE, changed) {
@@ -484,13 +485,35 @@ impl AppController {
 
     /// Read the kubeconfigs again and act on what changed.
     pub(super) async fn reload_kubeconfigs(&mut self) {
-        let new = match self.cfg.kubeconfigs.reload() {
-            Ok(n) => n,
-            Err(e) => {
-                self.err(format!("kubeconfig changed but cannot be read: {e}"));
-                return;
-            }
+        match self.cfg.kubeconfigs.reload() {
+            Ok(new) => self.adopt_kubeconfigs(new).await,
+            Err(e) => self.err(format!("kubeconfig changed but cannot be read: {e}")),
+        }
+    }
+
+    /// `k9rs.kubeconfigs` names other files now: read and watch those.
+    pub(super) async fn load_kubeconfig_list(&mut self) {
+        let files = &self.cfg.kubeconfig_files;
+        let new = if files.is_empty() {
+            Kubeconfigs::from_env()
+        } else {
+            Kubeconfigs::load(files)
         };
+        match new {
+            Ok(new) if !new.is_empty() => {
+                self.adopt_kubeconfigs(new).await;
+                if let Some(tx) = self.watch_tx.clone() {
+                    self.watch_kubeconfigs(tx.clone());
+                    self.watch_config(tx);
+                }
+            }
+            Ok(_) => self.err("k9rs.kubeconfigs: no contexts in these files"),
+            Err(e) => self.err(format!("k9rs.kubeconfigs: {e}")),
+        }
+    }
+
+    /// Put `new` in the place of the loaded kubeconfigs and act on what differs.
+    async fn adopt_kubeconfigs(&mut self, new: Kubeconfigs) {
         let old = self.cfg.kubeconfigs.clone();
         self.forget_peers();
         // A file caught between truncation and writing reads as empty.
@@ -501,10 +524,11 @@ impl AppController {
         let same_contexts = old.contexts() == new.contexts();
         let before = current.as_ref().and_then(|c| old.fingerprint(c));
         let after = current.as_ref().and_then(|c| new.fingerprint(c));
+        // Kept even when nothing differs: it may come from other files.
+        self.cfg.kubeconfigs = Arc::new(new);
         if same_contexts && before == after && current.is_some() {
             return;
         }
-        self.cfg.kubeconfigs = Arc::new(new);
         if !same_contexts {
             if self
                 .views

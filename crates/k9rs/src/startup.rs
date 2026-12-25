@@ -192,12 +192,6 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
     let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
-    // k9rs watches, so there is no view to refresh: `--refresh` paces the one
-    // thing that is polled.
-    ccfg.metrics_interval = match cli.refresh.filter(|r| r.is_finite() && *r > 0.0) {
-        Some(secs) => std::time::Duration::from_secs_f32(secs.clamp(1.0, 3600.0)),
-        None => std::time::Duration::from_secs(u64::from(config.k9rs.metrics_interval_secs.max(1))),
-    };
 
     let themes = ThemeSource {
         config_dir: config_dir.clone(),
@@ -213,13 +207,14 @@ pub async fn run(cli: Cli) -> Result<()> {
         forwards_path: ccfg.state_path.clone(),
         ..ExecSettings::default()
     });
-    problems.extend(ccfg.apply_config(&config, loaded.path.as_deref()));
-    problems.extend(key_problems.iter().cloned());
-    ccfg.key_problems = key_problems;
+    // Before `apply_config`, which looks at what the command line overrides.
     ccfg.source = Some(ConfigSource {
         env: env.clone(),
         cli: overrides,
     });
+    problems.extend(ccfg.apply_config(&config, loaded.path.as_deref()));
+    problems.extend(key_problems.iter().cloned());
+    ccfg.key_problems = key_problems;
     let context = cli
         .context
         .clone()

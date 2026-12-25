@@ -129,7 +129,7 @@ The keys of `config.yaml` (`k9s:`) and of the per-context file:
 | `liveViewAutoRefresh` | YAML and describe views fetch their object again every `refreshRate` seconds |
 | `refreshRate` | Only paces that refresh: k9rs watches instead of polling (`--refresh` sets the metrics interval) |
 | `ui.crumbsless`, `ui.logo` and context `logo` (ASCII art, up to 7 lines), `ui.invert`, `ui.defaultsToFullScreen`, `ui.useFullGVRTitle` | Used. `invert` flips the HSL lightness (k9s uses Oklch) of a skin's RGB colours and of black, white and grey; other named or numbered terminal colours, which the built-in theme mostly uses, stay |
-| `ui.reactive` | `config.yaml`, the companion files, skins and per-context configs are watched while running. Columns, sort, keys and preset, mouse, frame rate and `noExitOnCtrlC` apply at once (detail and log views already open keep their scrolling keys); the kubeconfig list and the metrics interval need a restart |
+| `ui.reactive` | `config.yaml`, the companion files, skins and per-context configs are watched while running. Columns and sort (mixed-kind views included), keys and preset, mouse, frame rate, `noExitOnCtrlC`, the metrics interval and the `k9rs.kubeconfigs` list apply at once. Detail and log views already open keep what they were opened with, scrolling keys included: reopen them |
 | `gpuVendors`, `disablePodCounting` | Used |
 | context `view.active` | The view opened when `state.yaml` remembers none; `-c` wins at start |
 | `ui.splashless`, `ui.noIcons`, `skipLatestRevCheck` | Nothing to switch off: k9rs has no splash screen, draws no emoji icons and never checks for releases. Setting them `false` adds none of these |

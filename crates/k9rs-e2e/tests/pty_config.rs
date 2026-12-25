@@ -358,3 +358,27 @@ fn a_reactive_config_reshapes_open_tables_and_rebinds_keys() {
     s.term.send(":ns\r");
     s.term.expect("kube-system");
 }
+
+#[test]
+fn a_reactive_config_reshapes_an_open_mixed_table() {
+    let mut dir = None;
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
+        dir = Some(home.join("config/k9rs"));
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":pods,deploy\r");
+    s.term.expect("KIND");
+    s.term.expect("Running");
+    // Pods without a STATUS column of their own have nothing to show there.
+    std::fs::write(
+        dir.expect("home").join("views.yaml"),
+        "views:\n  v1/pods:\n    columns:\n    - NAME\n    - AGE\n",
+    )
+    .expect("views");
+    s.term.expect_gone("Running");
+    s.term.expect("crashloop");
+}

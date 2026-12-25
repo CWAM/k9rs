@@ -97,6 +97,9 @@ pub struct ControllerConfig {
     pub registry: Registry,
     /// Metrics poll interval.
     pub metrics_interval: std::time::Duration,
+    /// The kubeconfig files `config.yaml` or the command line name (empty:
+    /// the environment's).
+    pub kubeconfig_files: Vec<String>,
     /// Connection timeout.
     pub connect: ConnectOptions,
     /// `logger:` settings (tail, buffer, window, wrapping, …).
@@ -163,6 +166,7 @@ impl ControllerConfig {
             aliases: BTreeMap::new(),
             registry: Registry::builtin(),
             metrics_interval: std::time::Duration::from_secs(10),
+            kubeconfig_files: Vec::new(),
             connect: ConnectOptions::default(),
             logger: Logger::default(),
             json_pretty: true,
@@ -357,6 +361,8 @@ pub struct AppController {
     context_logo: String,
     /// Watches the config files (`ui.reactive`).
     config_watcher: Option<KubeconfigWatcher>,
+    /// Where the file watchers report, to start them again on new files.
+    watch_tx: Option<tokio::sync::mpsc::UnboundedSender<CtlMsg>>,
     /// Refreshes the open YAML or describe view (`liveViewAutoRefresh`).
     live_refresh: Option<tokio::time::Interval>,
     /// When credentials were last re-requested.
@@ -424,6 +430,7 @@ impl AppController {
             context_view: String::new(),
             context_logo: String::new(),
             config_watcher: None,
+            watch_tx: None,
             live_refresh: None,
             marks: watch::Sender::new(Arc::default()),
         }
@@ -524,7 +531,7 @@ impl AppController {
                 self.start().await;
             }
             CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
-            CtlMsg::ConfigChanged => self.reload_config(),
+            CtlMsg::ConfigChanged => self.reload_config().await,
             CtlMsg::Command(c) => {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
                 self.command(&c).await;

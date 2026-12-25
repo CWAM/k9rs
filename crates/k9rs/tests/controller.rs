@@ -221,3 +221,54 @@ async fn unknown_resource_reports_error_without_panicking() {
     .await;
     assert!(msg.contains("nonesuch"));
 }
+
+fn kubeconfig_with(context: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\ncurrent-context: {context}\n\
+         clusters: [{{name: c, cluster: {{server: 'http://127.0.0.1:1'}}}}]\n\
+         users: [{{name: u, user: {{}}}}]\n\
+         contexts: [{{name: {context}, context: {{cluster: c, user: u}}}}]\n"
+    )
+}
+
+#[tokio::test]
+async fn a_changed_kubeconfig_list_is_read_without_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/k9rs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (one, two) = (home.path().join("one"), home.path().join("two"));
+    std::fs::write(&one, kubeconfig_with("first")).unwrap();
+    std::fs::write(&two, kubeconfig_with("second")).unwrap();
+
+    let (client, handle) = mock_client();
+    let _server = server(handle);
+    let (ui_tx, _ui_rx) = unbounded_channel();
+    let (act_tx, mut act_rx) = unbounded_channel();
+    let mut cfg = ControllerConfig::new(Kubeconfigs::load(&[&one]).unwrap());
+    cfg.kubeconfig_files = vec![one.display().to_string()];
+    cfg.config_dir = Some(dir.clone());
+    cfg.source = Some(k9rs::controller::ConfigSource {
+        env: k9rs_config::Env::new(k9rs_config::Os::Linux, home.path()),
+        cli: k9rs_config::CliOverrides::default(),
+    });
+    let mut ctl = AppController::new(cfg, ui_tx, act_tx);
+    ctl.attach(ClusterSession::from_client(client), false)
+        .await
+        .unwrap();
+
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            "k9rs:\n  kubeconfigs: ['{}', '{}']\n  metricsIntervalSecs: 30\n",
+            one.display(),
+            two.display()
+        ),
+    )
+    .unwrap();
+    ctl.handle(CtlMsg::ConfigChanged).await;
+    until(&mut act_rx, |a| match a {
+        Action::Status(s) if s == "kubeconfig changed: contexts updated" => Some(()),
+        _ => None,
+    })
+    .await;
+}

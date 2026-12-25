@@ -274,3 +274,25 @@ async fn dedicated_subscribe_reports_reconnecting_on_error() {
         Some(WatchEvent::Status(ConnState::Reconnecting { attempt: 1 }))
     );
 }
+
+#[tokio::test]
+async fn a_new_metrics_interval_reaches_a_running_poll() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| Reply::ok(pod_metrics()));
+    // So slow that only a new interval brings a second answer.
+    let m = MetricsClient::new(
+        client,
+        MetricsConfig {
+            interval: Duration::from_secs(3600),
+        },
+    );
+    let mut sub = m.subscribe(MetricsTarget::Pods(None));
+    sub.rx.changed().await.unwrap();
+    m.set_interval(Duration::from_millis(20));
+    for _ in 0..2 {
+        tokio::time::timeout(Duration::from_secs(5), sub.rx.changed())
+            .await
+            .expect("polled")
+            .unwrap();
+    }
+}
