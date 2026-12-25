@@ -813,12 +813,12 @@ mod tests {
         layout(&mut s, LayoutOp::NewTab, "second");
         let out = screen(&mut s);
         assert!(
-            out.contains(" 1 pods  ") && out.contains(" 2 second "),
+            out.contains(" 1 pods  ") && out.contains(" 2 second"),
             "{out}"
         );
         assert!(!out.contains("web"), "the other tab is not drawn: {out}");
         s.toggle_crumbs();
-        assert!(!screen(&mut s).contains(" 2 second "));
+        assert!(!screen(&mut s).contains(" 2 second"));
     }
 
     #[test]
@@ -833,11 +833,12 @@ mod tests {
         s.handle_action(&key('x'));
         s.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
         assert!(screen(&mut s).contains("web"));
+        assert!(s.title().contains("/x"), "{}", s.title());
         // A click in the left pane focuses it.
         s.handle_mouse(&MouseInput::Click { col: 5, row: 6 });
         assert_eq!(s.title(), "pods");
         s.handle_mouse(&MouseInput::Click { col: 80, row: 6 });
-        assert_eq!(s.title(), "second");
+        assert!(s.title().starts_with("second"));
     }
 
     #[test]
