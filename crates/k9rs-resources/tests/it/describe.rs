@@ -4,7 +4,7 @@ use k9rs_core::{Gvr, Related, Timestamp};
 use k9rs_resources::describe::describe;
 use serde_json::{Value, json};
 
-const FIXTURES: &str = include_str!("fixtures/describe.yaml");
+const FIXTURES: &str = include_str!("../fixtures/describe.yaml");
 
 fn now() -> Timestamp {
     "2026-01-02T12:00:00Z".parse().expect("timestamp")

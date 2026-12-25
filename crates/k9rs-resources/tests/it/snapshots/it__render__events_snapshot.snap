@@ -1,5 +1,5 @@
 ---
-source: crates/k9rs-resources/tests/render.rs
+source: crates/k9rs-resources/tests/it/render.rs
 expression: "render_kind(&Gvr::events(), &ev, true)"
 ---
 --- default/web.1 [Ok]

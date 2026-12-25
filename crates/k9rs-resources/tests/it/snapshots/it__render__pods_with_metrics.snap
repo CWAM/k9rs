@@ -1,5 +1,5 @@
 ---
-source: crates/k9rs-resources/tests/render.rs
+source: crates/k9rs-resources/tests/it/render.rs
 expression: out
 ---
 --- default/web-running [Ok]

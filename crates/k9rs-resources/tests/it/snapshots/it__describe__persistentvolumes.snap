@@ -1,5 +1,5 @@
 ---
-source: crates/k9rs-resources/tests/describe.rs
+source: crates/k9rs-resources/tests/it/describe.rs
 expression: text
 ---
 Name:            pv-1

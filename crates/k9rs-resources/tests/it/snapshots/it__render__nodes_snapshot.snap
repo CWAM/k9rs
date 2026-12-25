@@ -1,5 +1,5 @@
 ---
-source: crates/k9rs-resources/tests/render.rs
+source: crates/k9rs-resources/tests/it/render.rs
 expression: "table(d, &nodes, &RenderCtx { all_namespaces: true, metrics: Some(&m) })"
 ---
 --- node-1 [Ok]
