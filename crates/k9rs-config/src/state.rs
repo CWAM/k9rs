@@ -68,12 +68,50 @@ pub struct ContextState {
     /// Favourite namespaces (keys `1`..`9`), most recently added first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<String>,
+    /// Tabs and split panes (`k9rs.restore_tabs`); empty for a single view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<SavedTab>,
+    /// Index of the tab that was active.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub active_tab: usize,
     /// Port-forwards to remember.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub port_forwards: Vec<SavedForwardConfig>,
     /// Keys this version does not know, kept when rewriting.
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// A remembered tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SavedTab {
+    /// `stacked` for panes above each other; empty for side by side.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub split: String,
+    /// Index of the focused pane.
+    pub focus: usize,
+    /// The panes.
+    pub panes: Vec<SavedPane>,
+}
+
+/// What one pane showed.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SavedPane {
+    /// The command that opens the view.
+    pub view: String,
+    /// Its namespace (`all`, `ns` or `ns1,ns2`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub namespace: String,
+    /// Its `/` filter.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub filter: String,
 }
 
 /// A remembered port-forward. Mirrors `k9rs_kube::portforward::SavedForward`

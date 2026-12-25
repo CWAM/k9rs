@@ -220,7 +220,7 @@ impl AppController {
 
     /// Show `loc`: close the views above it if it is on the stack (keeping its
     /// cursor), else open it again.
-    async fn go(&mut self, loc: Location) {
+    pub(super) async fn go(&mut self, loc: Location) {
         if self.live.is_none() {
             return;
         }
@@ -545,7 +545,7 @@ impl AppController {
             title: limits.title(shown),
         });
         if let Some(f) = text_filter {
-            self.act(Action::SetFilter(f));
+            self.ui(UiCmd::SetFilter(f));
         }
         self.send_header(Rbac::Unknown);
         if let Some(ctx) = self.view_ctx() {

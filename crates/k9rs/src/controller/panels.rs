@@ -103,6 +103,7 @@ impl AppController {
     }
 
     pub(super) async fn open_pulses_in(&mut self, scope: Namespaces) {
+        let task_actions = self.task_actions();
         let kinds = [Gvr::pods(), Gvr::deployments(), Gvr::core("v1", "events")];
         let scope_label = scope.label();
         let limits = self.limits(&kinds, scope, Reopen::Pulses).await;
@@ -135,7 +136,7 @@ impl AppController {
             denied,
             interval: self.cfg.metrics_interval,
             view: view.clone(),
-            tx: self.actions.clone(),
+            tx: task_actions,
         };
         let task = TaskGuard(tokio::spawn(pulses::run(args)));
         self.views.push(ViewState {
@@ -147,6 +148,7 @@ impl AppController {
 
     /// `:capacity [ns|all]`: the pods of the current namespaces, or of `ns`.
     pub(super) fn open_capacity(&mut self, ns: Option<NsArg>) {
+        let task_actions = self.task_actions();
         let Some(live) = &self.live else {
             self.err("not connected; use :ctx to pick a context");
             return;
@@ -169,7 +171,7 @@ impl AppController {
             scoped: label.is_some(),
             pod_metrics: live.metrics.subscribe(MetricsTarget::Pods(pod_metrics)),
             view: view.clone(),
-            tx: self.actions.clone(),
+            tx: task_actions,
         };
         let task = TaskGuard(tokio::spawn(capacity_view::run(args)));
         self.views
@@ -179,6 +181,7 @@ impl AppController {
 
     /// `:logs`: follow every pod the command selects.
     pub(super) fn open_matching_logs(&mut self, cmd: LogsCmd) {
+        let task_actions = self.task_actions();
         let Some(live) = &self.live else {
             self.err("not connected; use :ctx to pick a context");
             return;
@@ -221,7 +224,7 @@ impl AppController {
             logs::Window::from_config(&self.cfg.logger),
             &self.cfg.theme,
             self.cfg.json_pretty,
-            self.actions.clone(),
+            task_actions,
         );
         let mut view = panel(ViewKind::Log, "logs", None);
         view.log = Some(session);

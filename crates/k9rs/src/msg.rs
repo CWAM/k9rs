@@ -2,7 +2,8 @@
 
 use k9rs_core::{Gvr, Key, ObjectKey};
 use k9rs_tui::chrome::Rbac;
-use k9rs_tui::{Dialog, DialogValue, KeyHint, Selection};
+use k9rs_tui::layout::Layout;
+use k9rs_tui::{Dialog, DialogValue, KeyHint, LayoutOp, PaneId, Selection};
 
 use crate::keys::Press;
 
@@ -34,6 +35,15 @@ pub enum CtlMsg {
     ConfigChanged,
     /// A `:command` from the prompt.
     Command(String),
+    /// The tabs and panes changed. Everything sent after this is about the
+    /// focused pane; panes no longer listed are gone.
+    Layout {
+        /// The new arrangement.
+        layout: Layout,
+        /// A pane that was just made, and the command to open in it (`None`:
+        /// the view the user came from).
+        open: Option<(PaneId, Option<String>)>,
+    },
     /// A hot key of `hotkeys.yaml`.
     Hotkey {
         /// The command, variables filled in.
@@ -129,6 +139,19 @@ pub enum CtlMsg {
 /// Controller → UI. Applied by [`crate::root::Root`] before it handles its next action.
 #[derive(Debug)]
 pub enum UiCmd {
+    /// The view commands that follow are for this pane, focused or not.
+    Target(PaneId),
+    /// Change the tabs and panes, as the key for it would.
+    Layout {
+        /// What to do.
+        op: LayoutOp,
+        /// The command to run in the new pane.
+        then: Option<String>,
+    },
+    /// Replace the tabs and panes (restored, or closed by the controller).
+    SetLayout(Layout),
+    /// Filter the table just pushed.
+    SetFilter(String),
     /// How the TUI looks (changes with the context and the config file).
     Prefs(crate::prefs::Prefs),
     /// The configured sort of an open table changed.

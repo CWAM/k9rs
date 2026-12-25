@@ -79,6 +79,23 @@ const GLOBAL: Fixed = &[
     ("context.pinned_7", &["alt-7"]),
     ("context.pinned_8", &["alt-8"]),
     ("context.pinned_9", &["alt-9"]),
+    ("tab.new", &["ctrl-t"]),
+    ("tab.close", &["ctrl-q"]),
+    ("tab.next", &["}"]),
+    ("tab.prev", &["{"]),
+    ("tab.go_1", &["f1"]),
+    ("tab.go_2", &["f2"]),
+    ("tab.go_3", &["f3"]),
+    ("tab.go_4", &["f4"]),
+    ("tab.go_5", &["f5"]),
+    ("tab.go_6", &["f6"]),
+    ("tab.go_7", &["f7"]),
+    ("tab.go_8", &["f8"]),
+    ("tab.go_9", &["f9"]),
+    ("pane.split_vertical", &["alt-v"]),
+    ("pane.split_horizontal", &["alt-h"]),
+    ("pane.focus_next", &["alt-o"]),
+    ("pane.close", &["alt-q"]),
 ];
 
 const TABLE: Fixed = &[
@@ -821,6 +838,7 @@ impl Keys {
         let mut keys: Vec<String> = self
             .entries
             .iter()
+            .filter(|e| !soft(e))
             .filter(|e| match e.scope {
                 Scope::Global | Scope::Table => true,
                 // Text view trie keys were never free either.
@@ -841,7 +859,7 @@ impl Keys {
         let mut keys: Vec<String> = self
             .entries
             .iter()
-            .filter(|e| e.scope != Scope::Panels)
+            .filter(|e| e.scope != Scope::Panels && !soft(e))
             .flat_map(|e| &e.keys)
             .map(ToString::to_string)
             .collect();
@@ -854,6 +872,12 @@ impl Keys {
     pub fn actions(&self) -> impl Iterator<Item = (Scope, &'static str)> + '_ {
         self.entries.iter().map(|e| (e.scope, e.id))
     }
+}
+
+/// Keys that do nothing until there is something for them to do (tab `n`), so
+/// hot keys and plugins may still be put on them.
+fn soft(e: &Entry) -> bool {
+    e.id.starts_with("tab.go_") && !e.changed()
 }
 
 /// A key as the documentation writes it: `shift-f`, not `F`.
@@ -1048,6 +1072,36 @@ mod tests {
                 let p = keys.press(Scope::Table, "pods", k(key));
                 assert_eq!(p, Press::plain(k(key)), "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn tab_and_pane_keys_are_free_in_every_view_and_preset() {
+        for preset in [Preset::K9s, Preset::Vim, Preset::Emacs] {
+            let keys = Keys::new(preset);
+            let ours = keys
+                .entries
+                .iter()
+                .filter(|e| e.id.starts_with("tab.") || e.id.starts_with("pane."));
+            for a in ours {
+                assert!(!a.keys.is_empty(), "{}", a.id);
+                for b in keys.entries.iter().filter(|b| b.id != a.id) {
+                    let clash = a
+                        .keys
+                        .iter()
+                        .any(|s| b.keys.iter().any(|t| t.keys().first() == s.keys().first()));
+                    assert!(!clash, "{preset:?}: {} and {} ({})", a.id, b.id, b.scope.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unused_tab_numbers_stay_free_for_hot_keys() {
+        let keys = Keys::default();
+        for list in [keys.all_view_keys(), keys.builtin_keys()] {
+            assert!(!list.iter().any(|k| k.eq_ignore_ascii_case("f1")), "{list:?}");
+            assert!(list.iter().any(|k| k.eq_ignore_ascii_case("ctrl-t")), "{list:?}");
         }
     }
 

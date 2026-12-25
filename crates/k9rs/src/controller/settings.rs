@@ -40,6 +40,7 @@ impl ControllerConfig {
         self.logger = config.logger.clone();
         self.json_pretty = config.k9rs.logs.json_pretty;
         self.sparklines = config.k9rs.sparklines;
+        self.restore_tabs = config.k9rs.restore_tabs;
         self.options = LiveOptions {
             fps: config.k9rs.fps,
             mouse: config.ui.enable_mouse,
@@ -98,8 +99,18 @@ impl AppController {
         }
     }
 
-    /// Fetch the object of the open YAML or describe view again.
+    /// Fetch the objects of the YAML and describe views on screen again.
     pub(super) async fn refresh_live_detail(&mut self) {
+        let home = self.current_pane();
+        for id in self.visible_panes() {
+            if self.switch_pane(id) {
+                self.refresh_top_detail().await;
+            }
+        }
+        self.switch_pane(home);
+    }
+
+    async fn refresh_top_detail(&mut self) {
         let Some(live) = &self.live else { return };
         let Some(top) = self.views.last() else { return };
         let Some(detail) = &top.detail else { return };
@@ -232,11 +243,23 @@ impl AppController {
             let file = file.unwrap_or_default();
             self.context_logo = file.logo;
         }
-        let before = self.table_settings();
+        let home = self.current_pane();
+        let others = self.other_panes();
+        let mut before = self.table_settings();
+        for id in &others {
+            self.switch_pane(*id);
+            before.extend(self.table_settings());
+        }
+        self.switch_pane(home);
         self.load_user_files(&cluster, &context);
         self.apply_skin(&context);
         self.send_prefs();
         self.send_options();
+        for id in others {
+            self.switch_pane(id);
+            self.reapply_tables(&before);
+        }
+        self.switch_pane(home);
         self.reapply_tables(&before);
     }
 }

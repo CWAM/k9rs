@@ -26,11 +26,29 @@
 
 use std::collections::BTreeMap;
 
+use k9rs_tui::{LayoutOp, Split};
+
 /// What a built-in command does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
     /// Leave k9rs.
     Quit,
+    /// New tab, or go to a tab.
+    Tab,
+    /// Close the tab.
+    TabClose,
+    /// Next tab.
+    TabNext,
+    /// Previous tab.
+    TabPrev,
+    /// Split into panes stacked on top of each other.
+    Split,
+    /// Split into panes side by side.
+    VSplit,
+    /// Close the pane.
+    Close,
+    /// Focus the next pane.
+    Focus,
     /// Problems in the configuration files.
     Warnings,
     /// Switch read-only mode.
@@ -170,6 +188,29 @@ pub const COMMANDS: &[CommandSpec] = &[
         "custom resource definitions",
     ),
     spec(Verb::Helm, &["helm"], "[ns]", "helm releases"),
+    spec(
+        Verb::Tab,
+        &["tab"],
+        "[command|number]",
+        "open a tab (of this view or a command), or go to one",
+    ),
+    spec(Verb::TabClose, &["tabclose"], "", "close the tab"),
+    spec(Verb::TabNext, &["tabnext", "tabn"], "", "next tab"),
+    spec(Verb::TabPrev, &["tabprev", "tabp"], "", "previous tab"),
+    spec(
+        Verb::Split,
+        &["split"],
+        "[command]",
+        "split into panes above each other",
+    ),
+    spec(
+        Verb::VSplit,
+        &["vsplit"],
+        "[command]",
+        "split into panes side by side",
+    ),
+    spec(Verb::Close, &["close"], "", "close the pane"),
+    spec(Verb::Focus, &["focus"], "", "focus the next pane"),
     spec(Verb::Xray, &["xray"], "<kind> [ns]", "relationship tree").needs_args(),
     spec(
         Verb::Diff,
@@ -388,6 +429,13 @@ pub enum ReadOnlyArg {
 pub enum Command {
     /// `:q`, `:quit`, `:q!`.
     Quit,
+    /// `:tab`, `:split`, `:close` and friends.
+    Layout {
+        /// What to change.
+        op: LayoutOp,
+        /// The command to run in the new pane, as typed.
+        then: Option<String>,
+    },
     /// `:warnings`: problems in the configuration files.
     Warnings,
     /// `:readonly [on|off]`, `:ro`.
@@ -491,6 +539,26 @@ fn parse_logs(args: &str) -> Command {
         return usage();
     }
     Command::Logs(cmd)
+}
+
+/// The commands about tabs and panes; `None` for any other verb.
+fn parse_layout(verb: Verb, args: &str) -> Option<Command> {
+    let then = Some(args.trim_start_matches(':').to_owned()).filter(|a| !a.is_empty());
+    let (op, then) = match verb {
+        Verb::Tab => match then.as_deref().and_then(|a| a.parse().ok()) {
+            Some(n) => (LayoutOp::GoTab(n), None),
+            None => (LayoutOp::NewTab, then),
+        },
+        Verb::Split => (LayoutOp::Split(Split::Stacked), then),
+        Verb::VSplit => (LayoutOp::Split(Split::SideBySide), then),
+        Verb::TabClose => (LayoutOp::CloseTab, None),
+        Verb::TabNext => (LayoutOp::NextTab, None),
+        Verb::TabPrev => (LayoutOp::PrevTab, None),
+        Verb::Close => (LayoutOp::ClosePane, None),
+        Verb::Focus => (LayoutOp::FocusNext, None),
+        _ => return None,
+    };
+    Some(Command::Layout { op, then })
 }
 
 /// One side of a `:diff`.
@@ -633,6 +701,9 @@ pub fn parse(input: &str) -> Option<Command> {
     }
     if first.is_empty() || first.starts_with('/') {
         return None;
+    }
+    if let Some(layout) = verb.and_then(|v| parse_layout(v, args.trim())) {
+        return Some(layout);
     }
     let (rest, filter) = split_line(args);
     let ns_arg = NsArg::parse;
@@ -975,6 +1046,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn layout_commands() {
+        let layout = |op, then: Option<&str>| {
+            Some(Command::Layout {
+                op,
+                then: then.map(str::to_owned),
+            })
+        };
+        assert_eq!(parse(":tab"), layout(LayoutOp::NewTab, None));
+        assert_eq!(parse("tab 2"), layout(LayoutOp::GoTab(2), None));
+        assert_eq!(
+            parse("tab :pods kube-system /web x"),
+            layout(LayoutOp::NewTab, Some("pods kube-system /web x"))
+        );
+        assert_eq!(
+            parse("vsplit svc"),
+            layout(LayoutOp::Split(Split::SideBySide), Some("svc"))
+        );
+        assert_eq!(parse("close"), layout(LayoutOp::ClosePane, None));
     }
 
     #[test]
