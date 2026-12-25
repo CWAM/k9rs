@@ -25,6 +25,23 @@ pub enum RowFilter {
     },
 }
 
+impl RowFilter {
+    /// For a list whose rows carry metadata only: the part that can be tested
+    /// on them, and the field selector the API server has to apply.
+    pub fn split_server_fields(&self) -> (Self, &str) {
+        match self {
+            Self::Selectors { labels, fields } if !fields.is_empty() => (
+                Self::Selectors {
+                    labels: labels.clone(),
+                    fields: String::new(),
+                },
+                fields,
+            ),
+            other => (other.clone(), ""),
+        }
+    }
+}
+
 /// Where Enter leads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Drill {

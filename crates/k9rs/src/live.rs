@@ -467,15 +467,26 @@ fn first_by<K>(
 /// Run until the subscription closes (or the task is aborted).
 pub async fn run(mut a: LiveArgs) {
     // Rows come from the server's Table for kinds without a descriptor, and
-    // for those whose columns need bodies that are not downloaded.
-    let table_mode = a
-        .desc
-        .as_ref()
-        .is_none_or(|d| d.source() == DataSource::ServerTable);
+    // for those whose columns need bodies that are not downloaded. So do those
+    // of a field selector on fields that are not downloaded either: the server
+    // applies it to the list.
+    let source = a.desc.as_ref().map(|d| d.source());
+    let (local, server_fields) = a.filter.split_server_fields();
+    let table_mode = match source {
+        None | Some(DataSource::ServerTable) => true,
+        Some(DataSource::Metadata) => !server_fields.is_empty(),
+        Some(DataSource::Full) => false,
+    };
+    // Whole objects are tested here, fields and all.
+    let (local, server_fields) = if table_mode {
+        (local, server_fields.to_owned())
+    } else {
+        (a.filter.clone(), String::new())
+    };
     let server_columns = a.desc.is_none();
     let mut table_desc: Option<Arc<Descriptor>> = None;
     if server_columns {
-        match fetch_tables(&a.client, &a.data_gvr, &a.list).await {
+        match fetch_tables(&a.client, &a.data_gvr, &a.list, &server_fields).await {
             Ok(t) => {
                 table_desc = Some(Arc::new(Descriptor::from_table_columns(
                     a.data_gvr.clone(),
@@ -554,11 +565,11 @@ pub async fn run(mut a: LiveArgs) {
             o.pointer("/metadata/name").and_then(Value::as_str) == Some(name)
                 && o.pointer("/metadata/namespace").and_then(Value::as_str) == Some(ns)
         }
-        None => row_matches(&a.filter, o),
+        None => row_matches(&local, o),
     };
     // Parses only when there is something to test.
     let shown = |o: &PackedObject| {
-        (a.containers_of.is_none() && a.filter == RowFilter::None) || passes(&o.value())
+        (a.containers_of.is_none() && local == RowFilter::None) || passes(&o.value())
     };
 
     loop {
@@ -655,14 +666,14 @@ pub async fn run(mut a: LiveArgs) {
                     if table_dirty && last_fetch.elapsed() >= TABLE_REFETCH {
                         table_dirty = false;
                         last_fetch = Instant::now();
-                        match fetch_tables(&a.client, &a.data_gvr, &a.list).await {
+                        match fetch_tables(&a.client, &a.data_gvr, &a.list, &server_fields).await {
                             Ok(t) => {
                                 let bound = (!server_columns)
                                     .then(|| desc.with_server_cells(&t.column_definitions));
                                 let desc = bound.as_ref().unwrap_or(&desc);
                                 let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
                                 let rows: Vec<Arc<Row>> = t.rows.iter()
-                                    .filter(|row| a.filter == RowFilter::None || passes(&row.object))
+                                    .filter(|row| local == RowFilter::None || passes(&row.object))
                                     .filter_map(|row| desc.render_table_row(row, &rc))
                                     .map(|row| Arc::new(r.present(row)))
                                     .collect();

@@ -13,7 +13,7 @@ pub async fn pod_names(
     namespace: &str,
     selector: &str,
 ) -> Result<Vec<String>, String> {
-    let v = fetch::fetch_table(client, &Gvr::pods(), Some(namespace), Some(selector))
+    let v = fetch::fetch_table(client, &Gvr::pods(), Some(namespace), Some(selector), None)
         .await
         .map_err(|e| e.to_string())?;
     let rows = v.get("rows").and_then(Value::as_array);
@@ -38,9 +38,15 @@ fn ns_of(scope: &Scope) -> Option<&str> {
     }
 }
 
-/// List `gvr` in `scope` as a server-side `Table` (printer columns).
-pub async fn fetch_table(client: &Client, gvr: &Gvr, scope: &Scope) -> Result<ServerTable, String> {
-    let v = fetch::fetch_table(client, gvr, ns_of(scope), None)
+/// List `gvr` in `scope` as a server-side `Table` (printer columns), restricted
+/// by the server to the field selector `fields` (empty = all).
+pub async fn fetch_table(
+    client: &Client,
+    gvr: &Gvr,
+    scope: &Scope,
+    fields: &str,
+) -> Result<ServerTable, String> {
+    let v = fetch::fetch_table(client, gvr, ns_of(scope), None, Some(fields))
         .await
         .map_err(|e| e.to_string())?;
     serde_json::from_value(v).map_err(|e| format!("bad Table response: {e}"))
@@ -52,8 +58,9 @@ pub async fn fetch_tables(
     client: &Client,
     gvr: &Gvr,
     scopes: &[Scope],
+    fields: &str,
 ) -> Result<ServerTable, String> {
-    let lists = scopes.iter().map(|s| fetch_table(client, gvr, s));
+    let lists = scopes.iter().map(|s| fetch_table(client, gvr, s, fields));
     let mut table: Option<ServerTable> = None;
     let mut error = None;
     for listed in futures::future::join_all(lists).await {

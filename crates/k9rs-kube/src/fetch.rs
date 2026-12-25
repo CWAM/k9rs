@@ -123,7 +123,8 @@ pub async fn get_object(
 
 /// List `gvr` as a server-side `meta.k8s.io/v1 Table` (`includeObject=Metadata`),
 /// returned as raw JSON; `k9rs-resources` deserialises it (`ServerTable`).
-/// `selector` is a label selector.
+/// `selector` is a label selector, `fields` a field selector (the server
+/// refuses fields it does not index).
 ///
 /// # Errors
 /// API errors and unparsable responses.
@@ -132,10 +133,14 @@ pub async fn fetch_table(
     gvr: &Gvr,
     namespace: Option<&str>,
     selector: Option<&str>,
+    fields: Option<&str>,
 ) -> Result<Value> {
     let mut query = vec![("includeObject", "Metadata")];
     if let Some(sel) = selector.filter(|s| !s.is_empty()) {
         query.push(("labelSelector", sel));
+    }
+    if let Some(sel) = fields.filter(|s| !s.is_empty()) {
+        query.push(("fieldSelector", sel));
     }
     let path = collection_path(gvr, namespace);
     get_json(client, &path, &query, Some(TABLE_ACCEPT)).await
@@ -367,7 +372,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(obj["metadata"]["name"], "web");
-        let t = fetch_table(&client, &Gvr::nodes(), None, Some("a=b,c"))
+        let t = fetch_table(&client, &Gvr::nodes(), None, Some("a=b,c"), None)
             .await
             .unwrap();
         assert!(t["rows"].is_array());

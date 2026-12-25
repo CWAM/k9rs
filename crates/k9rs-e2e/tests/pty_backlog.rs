@@ -381,3 +381,25 @@ fn syncing_the_context_does_not_reload_the_session() {
     std::fs::write(s.kubeconfig(), rotated).expect("write");
     s.term.expect("credentials reloaded");
 }
+
+/// A kind without a descriptor: its rows carry metadata only, so the field
+/// selector goes to the API server.
+#[test]
+fn a_custom_jump_sends_its_field_selector() {
+    let files = &[(
+        "jumps.yaml",
+        "jumps:\n  apps/v1/deployments:\n    targetGVR: demo.k9rs.dev/v1/widgets\n    targetNamespace: all\n    fieldSelector: spec.size=3\n",
+    )];
+    let Some(mut s) = with_config(files, &[]) else {
+        return;
+    };
+    s.term.send(":deploy\r");
+    s.term.expect("UP-TO-DATE");
+    s.term.send("/web\r");
+    s.term.expect("2/2");
+    s.term.send("\r");
+    s.term.expect("spec.size=3");
+    s.term.expect("sprocket");
+    s.term.expect_gone("UP-TO-DATE");
+    assert!(!s.term.screen().contains(" cog "), "{}", s.term.screen());
+}
