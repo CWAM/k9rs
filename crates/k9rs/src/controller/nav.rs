@@ -490,7 +490,8 @@ impl AppController {
             title: title.clone(),
             kinds: kinds.clone(),
         };
-        let limits = self.limits(&kinds, scope.clone(), reopen).await;
+        let mut limits = self.limits(&kinds, scope.clone(), reopen).await;
+        limits.marked = self.marks_events();
         if self.live.is_none() {
             return;
         }

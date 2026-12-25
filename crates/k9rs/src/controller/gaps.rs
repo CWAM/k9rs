@@ -50,6 +50,8 @@ pub(super) struct Limits {
     /// What to tell the user, when something is left out.
     pub note: Option<String>,
     pub reopen: Reopen,
+    /// A mixed table with the `EV` column.
+    pub marked: bool,
 }
 
 impl Limits {
@@ -354,6 +356,7 @@ impl AppController {
             self.err(note.clone());
         }
         Limits {
+            marked: false,
             asked,
             kinds,
             note,

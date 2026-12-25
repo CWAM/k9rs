@@ -620,6 +620,23 @@ const IMPLEMENTED: &[&str] = &[
 ];
 
 /// The `gvr_string` plugin scopes match against.
+/// A key taken over by an `override: true` plugin: on every row (`None`), or in
+/// a mixed view on the rows of one kind.
+pub type Override = (Option<String>, Key);
+
+/// Does one of `overrides` take `key` on the row `selected` of the view `view`?
+pub fn overridden(
+    overrides: &[Override],
+    view: &Gvr,
+    selected: Option<&ObjectKey>,
+    key: Key,
+) -> bool {
+    let kind = selected.and_then(|k| crate::multi::row_kind(view, k));
+    overrides
+        .iter()
+        .any(|(of, k)| *k == key && of.as_deref().is_none_or(|of| kind == Some(of)))
+}
+
 fn scope_gvr(ctx: &ViewCtx) -> String {
     if ctx.pod.is_some() {
         k9rs_resources::Registry::containers_gvr().to_string()
@@ -739,8 +756,9 @@ impl ActionService {
     }
 
     /// The keys of the `override: true` plugins of `ctx`'s view.
-    pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Key> {
+    pub fn override_keys(&self, ctx: &ViewCtx) -> Vec<Override> {
         let mut keys = Vec::new();
+        let mixed = !ctx.peers.is_empty();
         for ctx in ctx.kinds() {
             if ctx.action_descriptor().is_none() {
                 continue;
@@ -748,13 +766,15 @@ impl ActionService {
             let gvr = scope_gvr(ctx);
             let mut sc = ctx.scope_ctx();
             sc.gvr_string = &gvr;
+            let kind = mixed.then(|| ctx.gvr.to_string());
             keys.extend(
                 self.rt
                     .plugins
                     .plugins_for(&sc, ctx.read_only)
                     .into_iter()
                     .filter(|e| e.plugin.override_)
-                    .filter_map(|e| single_key(e.shortcut.as_str())),
+                    .filter_map(|e| single_key(e.shortcut.as_str()))
+                    .map(|key| (kind.clone(), key)),
             );
         }
         keys.dedup();

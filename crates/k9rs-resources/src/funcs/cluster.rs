@@ -272,6 +272,7 @@ mod tests {
             pod_count: None,
             health: OK.get_or_init(HealthReport::ok),
             cells: None,
+            resources: None,
         }
     }
 

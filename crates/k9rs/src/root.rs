@@ -40,7 +40,7 @@ use ratatui::text::Span;
 use ratatui::widgets::{Clear, Paragraph};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::actions;
+use crate::actions::{self, Override};
 use crate::clipboard::{Clipboard, Method};
 use crate::diff_view::Gutter;
 use crate::hotkeys::{self, Hotkeys};
@@ -89,7 +89,7 @@ struct ViewMeta {
     /// Live detail views: where later content (and what to copy) comes from.
     feed: Option<DetailFeed>,
     /// Keys taken over by `override: true` plugins.
-    overrides: Vec<Key>,
+    overrides: Vec<Override>,
     /// Saved filters of a table's kind.
     saved: Vec<String>,
 }
@@ -832,10 +832,7 @@ impl Root {
             .filter(|p| p.key == k)
             .unwrap_or_else(|| Press::plain(k));
         let selection = self.shell.selection().unwrap_or_default();
-        let overridden = press.plugins
-            && self
-                .top()
-                .is_some_and(|v| v.overrides.contains(&normalize(k)));
+        let overridden = press.plugins && self.overridden(k, &selection);
         let plain = !k.ctrl && !k.alt && !overridden;
         let intent = match k.code {
             KeyCode::Char('y') if plain && press.allows("yaml") => Some(Intent::Yaml),
@@ -924,9 +921,17 @@ impl Root {
             return Some(vec![Action::Render]);
         }
         // Plugin overrides of keys the table binds itself (sort, movement).
-        let top = self.top()?;
-        let overridden = top.kind == Kind::Table && top.overrides.contains(&normalize(k));
-        overridden.then(|| self.unhandled_key(k))
+        let selection = self.shell.selection().unwrap_or_default();
+        let taken = self.top()?.kind == Kind::Table && self.overridden(k, &selection);
+        taken.then(|| self.unhandled_key(k))
+    }
+
+    /// Is `k` a plugin's on the selected row of the top view?
+    fn overridden(&self, k: Key, selection: &Selection) -> bool {
+        self.top_gvr().zip(self.top()).is_some_and(|(view, meta)| {
+            let selected = selection.key.as_ref();
+            actions::overridden(&meta.overrides, view, selected, normalize(k))
+        })
     }
 
     /// Does `c` mean *cordon* (not copy) on the selected row?

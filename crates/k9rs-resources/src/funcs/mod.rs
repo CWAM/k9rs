@@ -14,7 +14,7 @@ mod common;
 mod misc;
 mod net;
 mod node;
-mod pod;
+pub(crate) mod pod;
 mod storage;
 mod workload;
 
@@ -95,6 +95,9 @@ pub struct Ctx<'a> {
     pub health: &'a HealthReport,
     /// Server-side Table cells for this row (generic fallback only).
     pub cells: Option<&'a [Value]>,
+    /// The pod's requests and limits, when `obj` no longer holds them (a
+    /// metrics poll over [`crate::MetricsBase`]).
+    pub(crate) resources: Option<pod::Res>,
 }
 
 /// A computed cell function.

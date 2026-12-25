@@ -115,7 +115,14 @@ impl AppController {
                 } else {
                     Scope::Cluster.into()
                 };
+                let warnings = live.discovery.get(gvr).filter(|_| limits.marked);
+                let warnings = warnings.map(|info| {
+                    let client = live.session.client();
+                    let actions = self.actions.clone();
+                    event_marks::watch(client, &info.kind, &namespaces.scopes(), actions)
+                });
                 Source {
+                    warnings,
                     metrics: nav::metrics(live, desc.as_deref(), gvr, &namespaces),
                     gvr: gvr.clone(),
                     kind: live

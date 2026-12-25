@@ -389,6 +389,7 @@ fn health_for(gvr: &Gvr, obj: &Value) -> Health {
         pod_count: None,
         health: &report,
         cells: None,
+        resources: None,
     };
     func(&ctx).health
 }

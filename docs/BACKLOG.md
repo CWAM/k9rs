@@ -17,7 +17,6 @@ may have been fixed in passing; check before working on it.
 
 ## Not yet built
 
-- **Mixed-kind views:** no `EV` (warning) column; an `override: true` plugin of one kind takes its key from the rows of the others too.
 - **XRay:** a custom resource that owns nothing is found only under a root of its own API group; nodes cannot be marked, port-forward and debug from a node are untested, and the tree footer lists its action keys even when read-only or RBAC refuses them.
 - **Port-forward:** the port annotations are not read on services; the dialog forwards one port at a time (or all annotated ones); no resize test.
 - **`:logs`:** no previous-instance form.

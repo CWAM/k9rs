@@ -204,3 +204,59 @@ fn editing_a_metadata_watched_mixed_row_opens_the_whole_object() {
         std::fs::read_to_string(&seen).is_ok_and(|t| t.contains("\ndata:"))
     });
 }
+
+#[test]
+fn a_mixed_view_marks_rows_with_warnings() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":pods,deploy\r");
+    s.term.expect("Deployment");
+    s.term.expect_gone(" EV ");
+    s.term.send("W");
+    s.term.expect(" EV ");
+    s.term
+        .wait_until(WAIT, |screen| {
+            let marked = |name: &str| screen.lines().any(|l| l.contains(name) && l.contains('⚠'));
+            marked("crashloop") && !marked("db-0")
+        })
+        .expect("only the warned pod is marked");
+    s.term.send("W");
+    s.term.expect_gone(" EV ");
+    s.term.expect("Deployment");
+}
+
+#[test]
+fn an_overriding_plugin_takes_its_key_from_its_own_kind_only() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let dir = home.join("config/k9rs");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("plugins.yaml"),
+            "plugins:\n  mine:\n    shortCut: Shift-A\n    override: true\n    scopes: [services]\n    \
+             background: true\n    command: echo\n    args: [age-key-taken]\n",
+        )
+        .expect("plugins");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":deploy,svc\r");
+    s.term.expect("Service");
+    s.term.send("/web Deployment\r");
+    wait_for_row(&s, "Deployment");
+    s.term.send("A"); // still sorts by age on a deployment
+    s.term
+        .wait_until(WAIT, |screen| {
+            screen.contains("AGE↑") || screen.contains("AGE↓")
+        })
+        .expect("sorted by age");
+    assert!(!s.term.screen().contains("age-key-taken"));
+    s.term.send("\x1b");
+    s.term.expect_gone("/web Deployment");
+    s.term.send("/web Service\r");
+    wait_for_row(&s, "Service");
+    s.term.send("A");
+    s.term.expect("age-key-taken");
+}

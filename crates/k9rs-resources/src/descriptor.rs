@@ -9,6 +9,7 @@ use k9rs_core::{
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::funcs::pod;
 use crate::funcs::{self, CellFn, Ctx, HealthFn, HealthReport};
 use crate::jsonpath::{Path, PathError};
 use crate::metrics::MetricsSet;
@@ -297,6 +298,18 @@ struct Plan {
     health: Option<HealthFn>,
 }
 
+/// The fields of a pod or node that its metric columns read, taken once while
+/// the object is parsed, so that a metrics poll need not parse it again.
+#[derive(Debug, Clone)]
+pub struct MetricsBase(Base);
+
+#[derive(Debug, Clone)]
+enum Base {
+    Pod(pod::Res),
+    /// A node's `status.capacity` and `status.allocatable`.
+    Node(Box<Value>),
+}
+
 /// Declarative description of one resource kind. See ADR-0002.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -562,7 +575,17 @@ impl Descriptor {
         let Some(key) = ObjectKey::from_value(&self.gvr, obj) else {
             return Vec::new();
         };
-        let (metrics, pod_count) = self.metrics_for(&key, obj, rc);
+        self.metric_cells(&key, obj, None, rc)
+    }
+
+    fn metric_cells(
+        &self,
+        key: &ObjectKey,
+        obj: &Value,
+        resources: Option<pod::Res>,
+        rc: &RenderCtx<'_>,
+    ) -> Vec<(usize, CellValue)> {
+        let (metrics, pod_count) = self.metrics_for(key, obj, rc);
         let health = HealthReport::default();
         let ctx = Ctx {
             obj,
@@ -570,12 +593,59 @@ impl Descriptor {
             pod_count,
             health: &health,
             cells: None,
+            resources,
         };
         self.visible(rc.all_namespaces)
             .enumerate()
             .filter(|(_, c)| self.columns[c.def].metrics)
             .map(|(i, c)| (i, self.eval_col(c, &ctx)))
             .collect()
+    }
+
+    /// What [`Self::render_metrics_from`] needs of `obj`. `None` if this is
+    /// not a pod or node table, or a metric column reads the object in a way
+    /// only the whole object can answer.
+    pub fn metrics_base(&self, obj: &Value) -> Option<MetricsBase> {
+        let plan = self.plan.as_ref()?;
+        let computed = plan
+            .cols
+            .iter()
+            .filter(|c| self.columns[c.def].metrics)
+            .all(|c| matches!(c.eval, Eval::Func(_)));
+        if !computed || !self.gvr.group.is_empty() {
+            return None;
+        }
+        match self.gvr.resource.as_str() {
+            "pods" => Some(MetricsBase(Base::Pod(pod::pod_resources(obj)))),
+            "nodes" => {
+                let mut status = serde_json::Map::new();
+                for field in ["capacity", "allocatable"] {
+                    if let Some(v) = obj.pointer(&format!("/status/{field}")) {
+                        status.insert(field.to_owned(), v.clone());
+                    }
+                }
+                let slim = serde_json::json!({ "status": status });
+                Some(MetricsBase(Base::Node(Box::new(slim))))
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::render_metrics`] of the object `namespace`/`name`, from what
+    /// [`Self::metrics_base`] kept of it.
+    pub fn render_metrics_from(
+        &self,
+        namespace: Option<&str>,
+        name: &str,
+        base: &MetricsBase,
+        rc: &RenderCtx<'_>,
+    ) -> Vec<(usize, CellValue)> {
+        let key = ObjectKey::new(self.gvr.clone(), namespace.map(str::to_owned), name);
+        let (obj, resources) = match &base.0 {
+            Base::Pod(r) => (&Value::Null, Some(*r)),
+            Base::Node(slim) => (&**slim, None),
+        };
+        self.metric_cells(&key, obj, resources, rc)
     }
 
     /// Only the cell of column `index` of [`Self::column_specs`], in a row
@@ -594,6 +664,7 @@ impl Descriptor {
             pod_count,
             health: &none,
             cells: None,
+            resources: None,
         };
         let report = plan.health.map_or_else(HealthReport::default, |f| f(&ctx));
         ctx.health = &report;
@@ -637,6 +708,7 @@ impl Descriptor {
             pod_count,
             health: &none,
             cells,
+            resources: None,
         };
         let report = plan.health.map_or_else(HealthReport::default, |f| f(&ctx));
         ctx.health = &report;
@@ -796,4 +868,40 @@ pub fn cell_matches_kind(cell: &CellValue, kind: ColumnKind) -> bool {
             | (CellValue::Percent(_), ColumnKind::Percent)
             | (CellValue::Bool(_), ColumnKind::Bool)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use k9rs_core::{Gvr, ObjectKey};
+    use serde_json::json;
+
+    use super::RenderCtx;
+    use crate::{MetricsSample, MetricsSet, Registry};
+
+    #[test]
+    fn usage_computed_from_the_kept_fields_matches_the_whole_object() {
+        let reg = Registry::builtin();
+        let pod = json!({"metadata": {"name": "p", "namespace": "n"}, "spec": {
+            "initContainers": [{"name": "s", "restartPolicy": "Always",
+                "resources": {"requests": {"cpu": "10m"}}}],
+            "containers": [{"name": "a", "resources": {
+                "requests": {"cpu": "100m", "memory": "1Mi"}, "limits": {"memory": "4Mi"}}}]}});
+        let node = json!({"metadata": {"name": "p"}, "status": {
+            "allocatable": {"cpu": "2", "memory": "1Gi", "nvidia.com/gpu": "1"},
+            "capacity": {"nvidia.com/gpu": "2"}}});
+        for (gvr, obj, ns) in [(Gvr::pods(), pod, Some("n")), (Gvr::nodes(), node, None)] {
+            let d = reg.get(&gvr).expect("descriptor");
+            let mut m = MetricsSet::new();
+            let key = ObjectKey::new(gvr.clone(), ns.map(str::to_owned), "p");
+            m.insert_object(key, MetricsSample::parse("50m", "2Mi"));
+            let rc = RenderCtx {
+                all_namespaces: true,
+                metrics: Some(&m),
+            };
+            let base = d.metrics_base(&obj).expect("kept");
+            let whole = d.render_metrics(&obj, &rc);
+            assert!(!whole.is_empty());
+            assert_eq!(d.render_metrics_from(ns, "p", &base, &rc), whole);
+        }
+    }
 }

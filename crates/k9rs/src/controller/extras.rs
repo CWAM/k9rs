@@ -364,14 +364,14 @@ impl AppController {
             }
             return true;
         }
-        if plain_table
+        if (plain_table || top.special == Special::Mixed)
             && press.allows("table.warnings")
             && !key.ctrl
             && !key.alt
             && key.code == KeyCode::Char('W')
             && matches!(top.kind, ViewKind::Table)
         {
-            self.toggle_event_marks(sel);
+            self.toggle_event_marks(sel).await;
             return true;
         }
         false
@@ -385,16 +385,17 @@ impl AppController {
 
     /// `shift-w`: show or hide the `EV` column, by opening the table again with
     /// the same filter and cursor.
-    fn toggle_event_marks(&mut self, sel: &Selection) {
+    async fn toggle_event_marks(&mut self, sel: &Selection) {
         let Some(top) = self.views.last() else { return };
         let Some(loc) = top.loc.clone() else { return };
-        let Target::Table {
-            gvr,
-            rows,
-            containers_of: None,
-        } = loc.target
-        else {
-            return;
+        let table = match loc.target {
+            Target::Table {
+                gvr,
+                rows,
+                containers_of: None,
+            } => Ok((gvr, rows)),
+            Target::Mixed { title, kinds } => Err((title, kinds)),
+            _ => return,
         };
         let on = !self.marks_events();
         self.event_marks = Some(on);
@@ -405,7 +406,10 @@ impl AppController {
             .map(|k| (k.namespace.clone(), k.name.clone()));
         self.restore = Some((sel.filter.clone(), selected));
         self.replace_top();
-        self.open_table(gvr, loc.scope, rows, None, None);
+        match table {
+            Ok((gvr, rows)) => self.open_table(gvr, loc.scope, rows, None, None),
+            Err((title, kinds)) => self.open_mixed_again(title, kinds, loc.scope).await,
+        }
         self.act(k9rs_core::Action::Status(
             if on {
                 "warning marks on"

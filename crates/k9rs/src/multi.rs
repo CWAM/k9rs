@@ -10,11 +10,12 @@ use k9rs_core::{
     Row, Scope, Timestamp,
 };
 use k9rs_kube::{MetricsSubscription, SharedEvent, SharedSubscription};
-use k9rs_resources::{Descriptor, MetricsSet, RenderCtx};
+use k9rs_resources::{Descriptor, MetricsBase, MetricsSet, RenderCtx};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::command::NsArg;
+use crate::event_marks::{self, EventColumn, EventMarks, Marked};
 use crate::live::{FLUSH, Store, StoreKey, TaskGuard, metrics_changed, metrics_denied, packed_key};
 
 /// Which namespaces a view lists.
@@ -236,6 +237,8 @@ pub struct Source {
     pub store: Arc<Mutex<Store>>,
     /// Usage polls of this kind; empty for kinds without metrics.
     pub metrics: Vec<MetricsSubscription>,
+    /// Its objects with recent warnings; `None` without the `EV` column.
+    pub warnings: Option<EventMarks>,
 }
 
 /// Whether the rows of a kind need whole objects in a mixed table; without a
@@ -290,6 +293,8 @@ struct Renderer {
     desc: Option<Arc<Descriptor>>,
     /// The table has the usage columns.
     usage: bool,
+    /// The `EV` column, if the table has it, and what to mark in it.
+    events: Option<EventColumn>,
     metrics: Option<MetricsSet>,
 }
 
@@ -333,12 +338,39 @@ impl Renderer {
             || (Health::Unknown, Labels::default()),
             |(_, r)| (r.health, r.labels),
         );
-        Some(Row {
+        let mut row = Row {
             key: ObjectKey::new(Arc::clone(&self.row_gvr), ns, name),
             cells,
             health,
             labels,
-        })
+        };
+        if let Some(events) = &self.events {
+            events.fill(&mut row);
+        }
+        Some(row)
+    }
+
+    /// `row` of the object `at` with the usage of the last poll, computed
+    /// from `base`.
+    fn patched(&self, at: &StoreKey, row: &Row, base: &MetricsBase) -> Option<Row> {
+        let desc = self.desc.as_deref()?;
+        let rc = RenderCtx {
+            all_namespaces: true,
+            metrics: self.metrics.as_ref(),
+        };
+        let cells = desc.render_metrics_from(at.0.as_deref(), &at.1, base, &rc);
+        let columns = desc.column_specs(true);
+        let mut row = row.clone();
+        for (i, name) in USAGE.iter().enumerate() {
+            let value = cells
+                .iter()
+                .find(|(c, _)| columns.get(*c).is_some_and(|c| c.name == *name))
+                .map_or(CellValue::Missing, |(_, v)| v.clone());
+            // The usage columns sit before `AGE`, the last one.
+            let cell = row.cells.len().checked_sub(1 + USAGE.len() - i)?;
+            *row.cells.get_mut(cell)? = value;
+        }
+        Some(row)
     }
 
     fn key(&self, (ns, name): &StoreKey) -> ObjectKey {
@@ -356,8 +388,9 @@ struct Pending {
     /// The metrics changed: any row may have.
     usage: bool,
     /// The rows last sent (kinds with metrics only), to send what a poll
-    /// changed and no more.
-    sent: HashMap<StoreKey, Row>,
+    /// changed and no more; with what their usage is computed from, so that a
+    /// poll parses nothing.
+    sent: HashMap<StoreKey, (Row, Option<MetricsBase>)>,
 }
 
 struct Kind {
@@ -406,6 +439,18 @@ impl Kind {
         }
     }
 
+    /// Take over new warning marks: the rows whose mark flips are due again.
+    fn mark(&mut self, marked: Marked) {
+        let Some(column) = &mut self.renderer.events else {
+            return;
+        };
+        let st = self.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let flipped = column.marked.symmetric_difference(&marked);
+        let flipped = flipped.filter(|k| st.contains_key(*k)).cloned();
+        self.pending.upserts.extend(flipped);
+        column.marked = marked;
+    }
+
     /// Move what changed into `upserts` and `deletes`.
     fn flush(&mut self, upserts: &mut Vec<Arc<Row>>, deletes: &mut Vec<ObjectKey>) {
         let p = &mut self.pending;
@@ -419,20 +464,35 @@ impl Kind {
                 changed.map(|o| (o.clone(), true)).collect();
             if usage {
                 let rest = st.iter().filter(|(k, _)| !p.upserts.contains(*k));
-                objs.extend(rest.map(|(_, o)| (o.clone(), false)));
+                for (at, o) in rest {
+                    let kept = p.sent.get_mut(at);
+                    let Some((row, base)) = kept.and_then(|(r, b)| Some((r, b.as_ref()?))) else {
+                        objs.push((o.clone(), false));
+                        continue;
+                    };
+                    if let Some(new) = self.renderer.patched(at, row, base)
+                        && new != *row
+                    {
+                        row.clone_from(&new);
+                        upserts.push(Arc::new(new));
+                    }
+                }
             }
             objs
         };
         for (o, changed) in objs {
-            let Some(row) = self.renderer.row(&o.value()) else {
+            let obj = o.value();
+            let Some(row) = self.renderer.row(&obj) else {
                 continue;
             };
             if self.polled {
                 let at = (row.key.namespace.clone(), row.key.name.clone());
-                if !changed && p.sent.get(&at) == Some(&row) {
+                if !changed && p.sent.get(&at).is_some_and(|(r, _)| *r == row) {
                     continue;
                 }
-                p.sent.insert(at, row.clone());
+                let desc = self.renderer.desc.as_deref();
+                let base = desc.and_then(|d| d.metrics_base(&obj));
+                p.sent.insert(at, (row.clone(), base));
             }
             upserts.push(Arc::new(row));
         }
@@ -458,7 +518,13 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
             .filter(|s| !s.metrics.is_empty())
             .filter_map(|s| s.desc.as_deref()),
     );
-    let _ = tx.send(Action::SetColumns(view.clone(), columns(&usage)));
+    let mut cols = columns(&usage);
+    let events = sources
+        .iter()
+        .any(|s| s.warnings.is_some())
+        .then(|| EventColumn::add(&mut cols));
+    let _ = tx.send(Action::SetColumns(view.clone(), cols));
+    let mut marks = stream::SelectAll::new();
     let mut kinds = Vec::new();
     let mut streams = Vec::new();
     let mut polls = stream::SelectAll::new();
@@ -471,6 +537,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 kind: s.kind,
                 desc: s.desc,
                 usage: !usage.is_empty(),
+                events: events.clone(),
                 metrics: None,
             },
             store: s.store,
@@ -485,6 +552,16 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                     Some(((set, metrics_denied(&m, &r)), (m, r)))
                 })
                 .map(move |set| (i, set))
+                .boxed(),
+            );
+        }
+        if s.warnings.is_some() {
+            marks.push(
+                stream::unfold(s.warnings, |mut w| async move {
+                    let marked = event_marks::changed(&mut w).await;
+                    Some((marked, w))
+                })
+                .map(move |marked| (i, marked))
                 .boxed(),
             );
         }
@@ -517,6 +594,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 synced |= matches!(ev, SharedEvent::InitDone);
                 kinds[i].apply(ev);
             }
+            Some((i, marked)) = marks.next() => kinds[i].mark(marked),
             Some((i, (set, denied))) = polls.next() => {
                 if let Some(why) = denied
                     && !std::mem::replace(&mut told_denied, true)
@@ -588,6 +666,7 @@ mod tests {
                 kind: kind.into(),
                 desc: None,
                 usage: false,
+                events: None,
                 metrics: None,
             };
             r.row(&value("web")).expect("row")
@@ -598,6 +677,35 @@ mod tests {
         assert_eq!(row_ref(Some(&view), &dep.key), "apps/v1/deployments|n/web");
         let plain = ObjectKey::new(view.clone(), Some("n".into()), "web");
         assert_eq!(row_ref(Some(&view), &plain), "n/web");
+    }
+
+    #[test]
+    fn a_poll_patches_a_row_as_a_full_render_would() {
+        let pods = k9rs_resources::Registry::builtin()
+            .get(&Gvr::pods())
+            .cloned()
+            .map(Arc::new);
+        let obj = json!({"metadata": {"name": "a", "namespace": "n"},
+            "spec": {"containers": [{"name": "c"}]}});
+        let mut r = Renderer {
+            row_gvr: Arc::new(Gvr::pods()),
+            gvr: Gvr::pods(),
+            kind: "Pod".into(),
+            desc: pods,
+            usage: true,
+            events: None,
+            metrics: None,
+        };
+        let before = r.row(&obj).expect("row");
+        let base = r.desc.as_ref().and_then(|d| d.metrics_base(&obj));
+        let mut set = MetricsSet::new();
+        let (key, c) = k9rs_resources::pod_usage(Some("n".into()), "a", [("c", "7m", "1Mi")]);
+        set.insert_pod_containers(key, c);
+        r.metrics = Some(set);
+        let at = (Some("n".to_owned()), "a".to_owned());
+        let patched = r.patched(&at, &before, &base.expect("kept"));
+        assert_ne!(patched.as_ref(), Some(&before));
+        assert_eq!(patched, r.row(&obj));
     }
 
     /// The next table change.
@@ -624,6 +732,7 @@ mod tests {
                 watch: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
                 store: Arc::default(),
                 metrics: Vec::new(),
+                warnings: None,
             });
         }
         let (tx, mut rx) = unbounded_channel();

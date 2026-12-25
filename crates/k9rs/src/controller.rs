@@ -633,7 +633,7 @@ impl AppController {
             }
         } else if let Some(ctx) = self.view_ctx() {
             let namespace = if press.builtin {
-                self.namespace_key(&ctx, key)
+                self.namespace_key(&ctx, key, &selection)
             } else {
                 None
             };
@@ -1656,7 +1656,7 @@ impl AppController {
 
     /// Is `key` one of the namespace keys (`0` all, `1`..`9` favourites) on a
     /// namespaced resource table?
-    fn namespace_key(&self, ctx: &ViewCtx, key: Key) -> Option<NsArg> {
+    fn namespace_key(&self, ctx: &ViewCtx, key: Key, selection: &Selection) -> Option<NsArg> {
         let top = self.views.last()?;
         let releases = matches!(
             top.extra,
@@ -1667,7 +1667,12 @@ impl AppController {
         );
         let mixed = top.special == Special::Mixed;
         let namespaced = mixed || (ctx.plain || releases) && self.namespaced(&top.gvr);
-        if !namespaced || key.ctrl || key.alt || self.svc.override_keys(ctx).contains(&key) {
+        let taken = || {
+            let overrides = self.svc.override_keys(ctx);
+            let selected = selection.key.as_ref();
+            crate::actions::overridden(&overrides, &ctx.view_gvr, selected, key)
+        };
+        if !namespaced || key.ctrl || key.alt || taken() {
             return None;
         }
         let KeyCode::Char(c) = key.code else {

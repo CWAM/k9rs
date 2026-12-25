@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use k9rs_core::{Action, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
 use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
 use k9rs_resources::{
-    DataSource, Descriptor, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
+    DataSource, Descriptor, MetricsBase, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
 };
 use k9rs_tui::SortProbe;
 use kube::Client;
@@ -259,7 +259,12 @@ struct Renderer {
     /// The CPU sparkline column, after `PF` and `EV` are in place.
     trend: Option<Trend>,
     resource: String,
+    /// Keep what a metrics poll needs of each object ([`RowCache`]).
+    keep_base: bool,
 }
+
+/// A row and, for [`RowCache`], what its usage columns are computed from.
+type Rendered = (Arc<Row>, Option<MetricsBase>);
 
 impl Renderer {
     fn present(&self, row: Row) -> Row {
@@ -280,9 +285,12 @@ impl Renderer {
         row
     }
 
-    fn render_into(&self, out: &mut Vec<Arc<Row>>, obj: &Value, rc: &RenderCtx<'_>) {
+    fn render_into(&self, out: &mut Vec<Rendered>, obj: &Value, rc: &RenderCtx<'_>) {
         let mut push = |o: &Value| {
-            out.extend(self.desc.render(o, rc).map(|r| Arc::new(self.present(r))));
+            out.extend(self.desc.render(o, rc).map(|r| {
+                let base = self.keep_base.then(|| self.desc.metrics_base(o)).flatten();
+                (Arc::new(self.present(r)), base)
+            }));
         };
         if self.containers {
             Registry::container_objects(obj).iter().for_each(&mut push);
@@ -292,7 +300,7 @@ impl Renderer {
     }
 
     /// Render `objs`, splitting large sets over the available cores.
-    fn rows(&self, objs: &[Arc<PackedObject>], metrics: Option<&MetricsSet>) -> Vec<Arc<Row>> {
+    fn rows(&self, objs: &[Arc<PackedObject>], metrics: Option<&MetricsSet>) -> Vec<Rendered> {
         let rc = RenderCtx {
             all_namespaces: self.all_ns,
             metrics,
@@ -307,7 +315,8 @@ impl Renderer {
     }
 
     /// The rows of `objs` whose displayed usage differs from what `cache`
-    /// holds, with only the metric cells recomputed.
+    /// holds, with only the metric cells recomputed. An object is parsed only
+    /// if the cache could not keep what its usage columns read.
     fn metric_updates(
         &self,
         objs: &[Arc<PackedObject>],
@@ -328,13 +337,16 @@ impl Renderer {
             part.iter()
                 .filter_map(|o| {
                     let key = packed_key(o);
-                    let row = known.get(&key)?;
-                    let mut cells: Vec<_> = self
-                        .desc
-                        .render_metrics(&o.value(), &rc)
-                        .into_iter()
-                        .map(|(i, v)| (column(i), v))
-                        .collect();
+                    let (row, base) = known.get(&key)?;
+                    let usage = match base {
+                        Some(base) => {
+                            self.desc
+                                .render_metrics_from(o.namespace(), o.name(), base, &rc)
+                        }
+                        None => self.desc.render_metrics(&o.value(), &rc),
+                    };
+                    let mut cells: Vec<_> =
+                        usage.into_iter().map(|(i, v)| (column(i), v)).collect();
                     if let Some(trend) = &self.trend {
                         cells.push((trend.at(), trend.cell(&key)));
                     }
@@ -346,7 +358,7 @@ impl Renderer {
         changed
             .into_iter()
             .filter_map(|(key, cells)| {
-                let row = cache.get_mut(&key)?;
+                let (row, _) = cache.get_mut(&key)?;
                 let mut new = Row::clone(row);
                 for (i, v) in cells {
                     if let Some(cell) = new.cells.get_mut(i) {
@@ -388,15 +400,20 @@ fn on_all_cores<'a, T: Send>(
 }
 
 /// The rows last sent, kept so that a metrics poll only patches them.
-type RowCache = HashMap<StoreKey, Arc<Row>>;
+type RowCache = HashMap<StoreKey, Rendered>;
 
-fn remember(cache: &mut Option<RowCache>, rows: &[Arc<Row>]) {
-    if let Some(cache) = cache {
-        cache.extend(
-            rows.iter()
-                .map(|r| ((r.key.namespace.clone(), r.key.name.clone()), Arc::clone(r))),
-        );
-    }
+/// Keep `rendered` in `cache`, if there is one, and return the rows.
+fn remember(cache: &mut Option<RowCache>, rendered: Vec<Rendered>) -> Vec<Arc<Row>> {
+    rendered
+        .into_iter()
+        .map(|(row, base)| {
+            if let Some(cache) = cache {
+                let key = (row.key.namespace.clone(), row.key.name.clone());
+                cache.insert(key, (Arc::clone(&row), base));
+            }
+            row
+        })
+        .collect()
 }
 
 impl Renderer {
@@ -539,6 +556,7 @@ pub async fn run(mut a: LiveArgs) {
             Some((_, pod)) => pf::container_resource(pod),
             None => a.data_gvr.resource.clone(),
         },
+        keep_base: false,
     };
 
     let mut init_buf: Vec<Arc<PackedObject>> = Vec::new();
@@ -557,6 +575,7 @@ pub async fn run(mut a: LiveArgs) {
     let mut painted = false;
     let mut cache: Option<RowCache> =
         (!a.metrics.is_empty() && a.pods.is_none() && !r.containers).then(HashMap::new);
+    r.keep_base = cache.is_some();
     let mut tick = tokio::time::interval(FLUSH);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -717,7 +736,7 @@ pub async fn run(mut a: LiveArgs) {
                         if first_paint {
                             let sort = a.sort.lock().unwrap_or_else(PoisonError::into_inner).clone();
                             let first = r.first_screen(&all, sort.as_ref(), m);
-                            send(Delta::Reset(r.rows(&first, m)));
+                            send(Delta::Reset(remember(&mut None, r.rows(&first, m))));
                         }
                         // Off the runtime's workers: blocking one here can hold
                         // back the timer that draws the frame just sent.
@@ -736,7 +755,7 @@ pub async fn run(mut a: LiveArgs) {
                     if let Some(cache) = &mut cache {
                         cache.clear();
                     }
-                    remember(&mut cache, &rows);
+                    let rows = remember(&mut cache, rows);
                     if reset || r.containers {
                         send(Delta::Reset(rows));
                     } else {
@@ -748,10 +767,9 @@ pub async fn run(mut a: LiveArgs) {
                             cache.remove(k);
                         }
                     }
-                    let mut rows = r.rows(&changed, m);
-                    remember(&mut cache, &rows);
+                    let mut rows = remember(&mut cache, r.rows(&changed, m));
                     // After the changed rows are cached, so they compare equal.
-                    // Off the runtime's workers: this parses every object.
+                    // Off the runtime's workers: every row is looked at.
                     if metrics_dirty && let Some(mut known) = cache.take() {
                         let (renderer, metrics) = (r.clone(), metrics_now.clone());
                         let objs = all.clone();
@@ -911,6 +929,7 @@ mod tests {
             events: None,
             trend: None,
             resource: "pods".into(),
+            keep_base: true,
         };
         // Names ascend while ages descend: the newest pods are the last names.
         let objs: Vec<Arc<PackedObject>> = (0..FIRST_PAINT * 3)
@@ -1011,6 +1030,7 @@ mod tests {
             events: None,
             trend: None,
             resource: "pods".into(),
+            keep_base: true,
         };
         let usage = |a: &str, b: &str| {
             let mut set = MetricsSet::new();
@@ -1023,7 +1043,10 @@ mod tests {
         let objs = [shared_pod("a", "ns"), shared_pod("b", "ns")];
         let (before, after) = (usage("1m", "1m"), usage("1m", "7m"));
         let mut cache = Some(RowCache::new());
-        remember(&mut cache, &renderer.rows(&objs, Some(&before)));
+        remember(&mut cache, renderer.rows(&objs, Some(&before)));
+        let rows = |objs: &[Arc<PackedObject>], m: Option<&MetricsSet>| {
+            remember(&mut None, renderer.rows(objs, m))
+        };
         let mut cache = cache.expect("cache");
         assert!(
             renderer
@@ -1031,9 +1054,9 @@ mod tests {
                 .is_empty()
         );
         let patched = renderer.metric_updates(&objs, Some(&after), &mut cache);
-        assert_eq!(patched, renderer.rows(&objs[1..], Some(&after)));
+        assert_eq!(patched, rows(&objs[1..], Some(&after)));
         // Metrics going away blanks the cells again.
         let blank = renderer.metric_updates(&objs, None, &mut cache);
-        assert_eq!(blank, renderer.rows(&objs, None));
+        assert_eq!(blank, rows(&objs, None));
     }
 }

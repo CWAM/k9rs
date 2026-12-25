@@ -1,5 +1,6 @@
 //! Messages between the UI root and the controller.
 
+use crate::actions::Override;
 use k9rs_core::{Gvr, Key, ObjectKey};
 use k9rs_tui::chrome::Rbac;
 use k9rs_tui::layout::Layout;
@@ -250,7 +251,7 @@ pub enum UiCmd {
         /// The view's unique GVR.
         view: Gvr,
         /// The plugin shortcuts.
-        keys: Vec<Key>,
+        keys: Vec<Override>,
     },
     /// An action is being prepared (`true`) or is no longer (`false`). While it
     /// is, keys are dropped so they cannot hit the table behind a coming dialog.

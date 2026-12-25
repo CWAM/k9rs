@@ -261,8 +261,8 @@ fn pod_qos(c: &Ctx<'_>) -> CellValue {
 
 // --------------------------------------------------------------- resources
 
-#[derive(Default)]
-struct Res {
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Res {
     req_cpu: Quantity,
     req_mem: Quantity,
     req_gpu: Quantity,
@@ -304,7 +304,12 @@ fn add_container(r: &mut Res, c: &Value) {
 
 /// Requests/limits for the row's object: one container, or a pod
 /// (sidecar init containers + containers, as k9s `gatherPodMX`).
-fn resources_of(obj: &Value) -> Res {
+fn resources_of(c: &Ctx<'_>) -> Res {
+    c.resources.unwrap_or_else(|| pod_resources(c.obj))
+}
+
+/// [`resources_of`] read from the object itself.
+pub(crate) fn pod_resources(obj: &Value) -> Res {
     let mut r = Res::default();
     if let Some(c) = obj.get("container") {
         add_container(&mut r, c);
@@ -333,7 +338,7 @@ fn mem_usage(c: &Ctx<'_>) -> CellValue {
 }
 
 fn cpu_req_lim(c: &Ctx<'_>) -> CellValue {
-    let r = resources_of(c.obj);
+    let r = resources_of(c);
     text(format!(
         "{}:{}",
         r.req_cpu.format_cpu_k9s(),
@@ -342,7 +347,7 @@ fn cpu_req_lim(c: &Ctx<'_>) -> CellValue {
 }
 
 fn mem_req_lim(c: &Ctx<'_>) -> CellValue {
-    let r = resources_of(c.obj);
+    let r = resources_of(c);
     text(format!(
         "{}:{}",
         r.req_mem.format_mem_k9s(),
@@ -351,12 +356,12 @@ fn mem_req_lim(c: &Ctx<'_>) -> CellValue {
 }
 
 fn gpu_req_lim(c: &Ctx<'_>) -> CellValue {
-    let r = resources_of(c.obj);
+    let r = resources_of(c);
     text(format!("{}:{}", r.req_gpu.as_bytes(), r.lim_gpu.as_bytes()))
 }
 
 fn eph_req_lim(c: &Ctx<'_>) -> CellValue {
-    let r = resources_of(c.obj);
+    let r = resources_of(c);
     text(format!(
         "{}:{}",
         r.req_eph.format_mem_k9s(),
@@ -370,19 +375,19 @@ fn pct(used: Option<Quantity>, denom: Quantity) -> CellValue {
 }
 
 fn cpu_pct_req(c: &Ctx<'_>) -> CellValue {
-    pct(c.metrics.map(|m| m.cpu), resources_of(c.obj).req_cpu)
+    pct(c.metrics.map(|m| m.cpu), resources_of(c).req_cpu)
 }
 
 fn cpu_pct_lim(c: &Ctx<'_>) -> CellValue {
-    pct(c.metrics.map(|m| m.cpu), resources_of(c.obj).lim_cpu)
+    pct(c.metrics.map(|m| m.cpu), resources_of(c).lim_cpu)
 }
 
 fn mem_pct_req(c: &Ctx<'_>) -> CellValue {
-    pct(c.metrics.map(|m| m.memory), resources_of(c.obj).req_mem)
+    pct(c.metrics.map(|m| m.memory), resources_of(c).req_mem)
 }
 
 fn mem_pct_lim(c: &Ctx<'_>) -> CellValue {
-    pct(c.metrics.map(|m| m.memory), resources_of(c.obj).lim_mem)
+    pct(c.metrics.map(|m| m.memory), resources_of(c).lim_mem)
 }
 
 // ------------------------------------------------------------------ health
