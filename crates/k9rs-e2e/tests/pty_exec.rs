@@ -303,22 +303,21 @@ fn sigterm_during_a_node_shell_deletes_its_pod() {
     });
 }
 
-#[test]
-fn ctrl_c_at_a_credential_prompt_ends_the_plugin_not_k9rs() {
+/// Connect to a context whose credential plugin runs `script`, press ctrl-c at
+/// its prompt and check that k9rs is back and usable.
+fn ctrl_c_at_the_prompt_of(script: &str) {
     let Some(mut s) = Session::start_ready() else {
         return;
     };
     let text = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
-    let text = text
-        .replace(
-            "users:\n",
-            "users:\n- name: asks\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
-             command: sh\n      args: [\"-c\", \"echo ENTER-TOKEN >&2; read x\"]\n      interactiveMode: Always\n",
-        )
-        .replace(
-            "contexts:\n",
-            "contexts:\n- name: locked\n  context:\n    cluster: k9rs-fake\n    user: asks\n",
-        );
+    let user = format!(
+        "users:\n- name: asks\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
+         command: sh\n      args: [\"-c\", \"{script}\"]\n      interactiveMode: Always\n"
+    );
+    let text = text.replace("users:\n", &user).replace(
+        "contexts:\n",
+        "contexts:\n- name: locked\n  context:\n    cluster: k9rs-fake\n    user: asks\n",
+    );
     std::fs::write(s.kubeconfig(), text).expect("write kubeconfig");
     // The file is noticed after a short quiet period.
     std::thread::sleep(Duration::from_secs(2));
@@ -329,4 +328,42 @@ fn ctrl_c_at_a_credential_prompt_ends_the_plugin_not_k9rs() {
     // Still running and usable.
     s.term.send(":ctx k9rs-fake\r");
     s.term.expect("crashloop");
+}
+
+#[test]
+fn ctrl_c_at_a_credential_prompt_ends_the_plugin_not_k9rs() {
+    ctrl_c_at_the_prompt_of("echo ENTER-TOKEN >&2; read x");
+}
+
+/// The plugin, and what it started, ignore ctrl-c: k9rs ends them.
+#[test]
+fn ctrl_c_ends_a_credential_plugin_that_ignores_it() {
+    ctrl_c_at_the_prompt_of("trap '' INT; echo ENTER-TOKEN >&2; sleep 60; true");
+}
+
+#[test]
+fn ctrl_c_in_a_foreground_plugin_returns_to_k9rs() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let dir = home.join("config/k9rs");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(
+            dir.join("plugins.yaml"),
+            "plugins:\n  wait:\n    shortCut: Ctrl-T\n    description: waits\n    \
+             scopes: [pods]\n    command: sh\n    args: [-c, \"echo WAITING; sleep 60\"]\n",
+        )
+        .expect("plugins");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send("\x14"); // ctrl-t
+    s.term.expect("WAITING");
+    s.term.send("\x03");
+    s.term.expect("Press Enter to return");
+    s.term.send("\r");
+    // Back on the table, and still taking keys.
+    s.term.expect("crashloop");
+    s.term.send(":svc\r");
+    s.term.expect("services(default)");
 }

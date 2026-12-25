@@ -24,6 +24,10 @@ and the footer and `?` show the keys in effect.
 | `[` / `]` | back / forward in the view history, per context (as k9s): tables, YAML, describe, logs, Helm pages, `:diff` and `:logs` |
 | `alt-1` … `alt-9` | switch to a pinned context (`:pin`); remappable as `context.pinned_N` |
 
+While another program has the terminal (a shell, an editor, a foreground plugin,
+a credential prompt), `ctrl-c` is for that program and k9rs stays. A credential
+plugin still running a second later is interrupted again, then killed.
+
 ## Tables
 
 | Key | Does |
