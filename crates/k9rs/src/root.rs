@@ -723,7 +723,19 @@ impl Root {
                     intent,
                 }
             }
-            (Some(_), None) => return Vec::new(),
+            (Some(intent), None) => {
+                let what = match intent {
+                    Intent::Yaml => "YAML",
+                    Intent::Describe => "Describe",
+                    Intent::Logs => "Logs",
+                    Intent::PreviousLogs => "Previous logs",
+                    Intent::Decode => "Decode",
+                    Intent::Events => "Events",
+                    Intent::Drill => "Open",
+                    Intent::Copy => "Copy",
+                };
+                return vec![Action::Status(crate::actions::no_row(what))];
+            }
             (None, _) => CtlMsg::Key { press, selection },
         };
         let _ = self.ctl.send(msg);
@@ -783,7 +795,7 @@ impl Root {
     fn copy_name(&mut self, selection: &Selection) -> Vec<Action> {
         match &selection.key {
             Some(k) => self.copy(&format!("{:?}", k.name), &k.name),
-            None => Vec::new(),
+            None => vec![Action::Status(crate::actions::no_row("Copy"))],
         }
     }
 

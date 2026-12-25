@@ -21,6 +21,19 @@ fn holds(s: &Session, group: &str, resource: &str, name: &str) -> bool {
     list.iter().any(|o| o["metadata"]["name"] == name)
 }
 
+/// Wait for a row of `kind` named `web`. The title alone shows before the rows
+/// of a slow view do, and a key pressed then has nothing to act on.
+fn wait_for_row(s: &Session, kind: &str) {
+    s.term
+        .wait_until(WAIT, |screen| {
+            screen.lines().any(|l| {
+                let mut words = l.split_whitespace();
+                words.any(|w| w == "web") && words.next() == Some(kind)
+            })
+        })
+        .expect("the row");
+}
+
 #[test]
 fn rows_of_a_mixed_view_scale_edit_and_delete_by_their_own_kind() {
     let Some(mut s) = Session::start_ready() else {
@@ -33,6 +46,8 @@ fn rows_of_a_mixed_view_scale_edit_and_delete_by_their_own_kind() {
     s.term.expect("<s> scale");
     s.term.send("/web\r");
     s.term.expect_gone("kube-dns");
+    wait_for_row(&s, "Deployment");
+    wait_for_row(&s, "Service");
     // Both rows marked: one confirmation, one request per kind.
     s.term.send("kk j ");
     s.term.send("\x04");
@@ -80,7 +95,7 @@ fn a_mixed_row_scales_opens_a_shell_and_runs_the_plugins_of_its_kind() {
     s.term.expect("peek-inside");
     s.term.send("/web Deployment\r");
     // Let the filter land before acting on the row it leaves.
-    s.term.expect("deploy,svc(default) /web Deployment");
+    wait_for_row(&s, "Deployment");
     s.term.send("s");
     s.term.expect("Scale deployment default/web");
     s.term.send("\x7f5\r");
@@ -106,6 +121,28 @@ fn a_mixed_row_scales_opens_a_shell_and_runs_the_plugins_of_its_kind() {
     s.term.expect(SHELL_PROMPT.trim_end());
     s.term.send("exit\r");
     s.term.expect("exited");
+}
+
+/// A key that acts on a row must not be dropped without a word when there is
+/// none: rows may still be on their way when it is pressed.
+#[test]
+fn a_key_that_needs_a_row_says_so_when_none_is_selected() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    // Services first: scaling is only offered by the second kind.
+    for view in [":svc,deploy\r", ":deploy\r"] {
+        s.term.send(view);
+        s.term.expect("<s> scale");
+        s.term.send("/nothing-is-called-this\r");
+        s.term.expect_gone("web ");
+        s.term.send("s");
+        s.term.expect("Scale: no row is selected");
+        s.term.send("y");
+        s.term.expect("YAML: no row is selected");
+        s.term.send("\x1b");
+        s.term.expect_gone("/nothing-is-called-this");
+    }
 }
 
 #[test]
@@ -134,7 +171,10 @@ fn pod_and_node_rows_show_usage_and_deleted_rows_go() {
         .expect("usage of both kinds");
     s.term.send("/crash\r");
     s.term.expect_gone("pending-pod");
-    s.term.send("\x04y");
+    // Keys typed ahead of a confirmation are not taken as its answer.
+    s.term.send("\x04");
+    s.term.expect("Delete pod default/crashloop");
+    s.term.send("y");
     s.term.expect_gone("CrashLoopBackOff");
 }
 
