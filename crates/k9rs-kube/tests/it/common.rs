@@ -1,5 +1,5 @@
 //! Shared helpers for integration tests.
-#![allow(dead_code, missing_docs)]
+#![allow(missing_docs)]
 
 use std::time::Duration;
 

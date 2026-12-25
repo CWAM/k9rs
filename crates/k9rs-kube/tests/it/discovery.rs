@@ -1,6 +1,5 @@
 //! Discovery, resolver, cache and change-watch tests.
 #![allow(clippy::pedantic, clippy::too_many_arguments)]
-mod common;
 
 use std::time::Duration;
 

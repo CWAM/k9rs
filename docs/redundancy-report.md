@@ -101,7 +101,6 @@ synced before the rename and their temporary names are unique per write.
 | Inspection accessors used only by tests (`is_wrapped`, `current_match`, `visible_names`, `subscriber_count`, `active_pollers`, `decode_count`, …) | Tests observe state through them. |
 | The clones under the stricter settings | Below the gate. |
 | `#[allow(dead_code)]` on the view task guard in `controller.rs` | The field is held for its `Drop`. |
-| `#![allow(dead_code)]` in `k9rs-kube/tests/common` | Each test binary uses a subset of the helpers. |
 
 ## Next pass
 

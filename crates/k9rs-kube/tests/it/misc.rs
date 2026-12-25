@@ -1,6 +1,5 @@
 //! Metrics, RBAC and session tests.
 #![allow(clippy::pedantic)]
-mod common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

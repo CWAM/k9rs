@@ -1,11 +1,10 @@
 //! Offline tests of the shared watch manager against the fake API server.
 #![allow(clippy::pedantic)]
-mod common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{is_init_done, names, pod, recv_until};
+use crate::common::{is_init_done, names, pod, recv_until};
 use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
 use k9rs_kube::{ReflectorConfig, ReflectorManager};
 use k9rs_testkit::fake_api::{FakeServer, Reply, bookmark, mock_client, watch_event};
