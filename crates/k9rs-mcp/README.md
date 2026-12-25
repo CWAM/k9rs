@@ -2,7 +2,8 @@
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server that lets an
 AI assistant inspect a Kubernetes cluster through the same data plane as k9rs.
-It speaks MCP over stdio. It is **read-only unless you say otherwise**.
+It speaks MCP over stdio or Streamable HTTP. It is **read-only unless you say
+otherwise**.
 
 ```sh
 cargo install --path crates/k9rs-mcp
@@ -13,19 +14,23 @@ k9rs-mcp --context my-dev-cluster
 
 MCP is a small protocol that lets an AI app (the *client*: Claude Desktop,
 Claude Code, others) call tools that a separate program (the *server*: this
-binary) provides. With the stdio transport there is no network port:
+binary) provides: *tools* the model calls and *resources* (documents addressed
+by URI) the client can attach to a conversation. With the default stdio
+transport there is no network port:
 
 1. The client starts `k9rs-mcp` as a child process, with the command and
    arguments from its config, and talks to it over stdin and stdout. Each
    line is one JSON-RPC 2.0 message. Logs and the audit trail go to stderr,
    so they never mix with the protocol.
 2. **Handshake.** The client sends `initialize`; the server answers with its
-   name, version and capabilities (tools only), plus short instructions for
-   the model.
+   name, version and capabilities (tools and resources), plus short
+   instructions for the model.
 3. **Discovery.** The client sends `tools/list`. The server returns each tool's
    name, a one-line description and a JSON Schema of its arguments
    (`src/tools.rs`). The client shows these to the model. Without
    `--allow-write` the mutating tools are not in the list at all.
+   `resources/list` and `resources/templates/list` do the same for
+   [resources](#resources).
 4. **Calls.** When the model decides a tool helps, the client sends
    `tools/call` with the name and arguments, for example
    `{"name":"get_logs","arguments":{"pod":"web-1","tail_lines":200}}`.
@@ -34,13 +39,16 @@ binary) provides. With the stdio transport there is no network port:
    Secrets (`src/sanitize.rs`), trims the result to `--max-response-bytes`,
    and returns it as text. Errors (RBAC denied, not found, timeout) come back
    as tool errors the model can read and react to.
-5. The client closes stdin when the chat ends, and the server exits.
+5. A `resources/read` goes through the same code as the matching tool.
+6. The client closes stdin when the chat ends, and the server exits.
 
 The model never talks to the cluster directly and never sees your
 kubeconfig: it only sees tool descriptions and tool results. The
 [`rmcp`](https://crates.io/crates/rmcp) crate does the JSON-RPC framing;
-`src/server.rs` implements its `ServerHandler` (handshake, list, dispatch) and
-`src/read.rs` / `src/write.rs` hold the tools.
+`src/server.rs` implements its `ServerHandler` (handshake, list, dispatch),
+`src/read.rs` / `src/write.rs` hold the tools, `src/resources.rs` maps URIs to
+them and `src/http.rs` is the [HTTP transport](#http-transport), which carries
+the same messages as `POST` requests instead of lines.
 
 To watch the messages yourself, run the MCP Inspector:
 `npx @modelcontextprotocol/inspector k9rs-mcp --kubeconfig target/e2e/kubeconfig --context kind-k9rs-e2e`
@@ -71,6 +79,59 @@ claude mcp add kubernetes -- k9rs-mcp --context my-dev-cluster
 Name the context explicitly. Without `--context` the server takes the
 kubeconfig's current context, which may not be the one you expect.
 
+## HTTP transport
+
+```sh
+# A token you choose, kept in a file only you can read:
+(umask 077 && openssl rand -hex 32 > ~/.config/k9rs-mcp.token)
+k9rs-mcp --context my-dev-cluster --http 127.0.0.1:8080 \
+  --http-token-file ~/.config/k9rs-mcp.token
+```
+
+The endpoint is `http://127.0.0.1:8080/mcp` (MCP Streamable HTTP, stateless:
+no session ids, each `POST` is answered with JSON, `GET` is not offered).
+Without `--http-token-file` a random 256-bit token is generated at start and
+printed to stderr once; it changes on every restart. Port `0` picks a free
+port, printed at start.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http kubernetes http://127.0.0.1:8080/mcp \
+  --header "Authorization: Bearer $(cat ~/.config/k9rs-mcp.token)"
+```
+
+or in `.mcp.json` (with the token in an environment variable, not in the file):
+
+```json
+{
+  "mcpServers": {
+    "kubernetes": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": { "Authorization": "Bearer ${K9RS_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Security model. With stdio only the program that started the server can talk to
+it; a port can be reached by others, so:
+
+* **Loopback only.** Any other address is refused unless
+  `--http-allow-remote` is given.
+* **Bearer token** on every request, compared in constant time. Whoever has it
+  has everything this server offers, with your RBAC rights. Other local users
+  can reach a loopback port, so the token is what keeps them out: keep the file
+  private, and mind that a printed token stays in terminal scrollback and logs.
+* **`Origin`** must be absent (non-browser clients) or a `localhost`,
+  `127.0.0.1` or `[::1]` page, and on a loopback bind **`Host`** must be a
+  loopback name too. Together they stop web pages and DNS rebinding from
+  reaching the server through your browser. No CORS headers are sent.
+* **No TLS.** With `--http-allow-remote` the token and everything read cross the
+  network in clear text, and `Host` is no longer checked. Put a TLS-terminating
+  proxy or an SSH tunnel in front; prefer a tunnel to a loopback bind.
+
 ## Options
 
 | Flag | Default | Meaning |
@@ -82,6 +143,9 @@ kubeconfig's current context, which may not be the one you expect.
 | `--connect-timeout <s>` | 10 | Connecting and API discovery. |
 | `--request-timeout <s>` | 30 | One tool call. |
 | `--max-response-bytes <n>` | 100000 | Longer results are cut and marked. |
+| `--http <addr>` | off (stdio) | Serve [Streamable HTTP](#http-transport) on this IP and port. |
+| `--http-token-file <path>` | generated | Bearer token, at least 16 characters. |
+| `--http-allow-remote` | off | Let `--http` use a non-loopback address. |
 
 ## Tools
 
@@ -91,6 +155,7 @@ kubeconfig's current context, which may not be the one you expect.
 | `list_resources` | `kind`, `namespace?`, `label_selector?`, `field_selector?`, `limit?`, `format?` (table, json), `wide?` |
 | `get_resource` | `kind`, `name`, `namespace?`, `format?` (yaml, json), `reveal_secrets?` |
 | `describe` | `kind`, `name`, `namespace?` |
+| `explain` | `kind`, `field?` (dot path) |
 | `get_events` | `namespace?`, `involved_object?` (`name` or `Kind/name`), `limit?` |
 | `get_logs` | `pod`, `container?`, `namespace?`, `tail_lines?`, `since_seconds?`, `previous?` |
 | `top_pods` | `namespace?`, `sort_by?` (cpu, memory), `limit?` |
@@ -109,6 +174,23 @@ kubeconfig's current context, which may not be the one you expect.
 `apps/v1/deployments`, CRD short names. In `list_resources`, `get_events` and
 `top_pods` an omitted namespace means **all namespaces**; elsewhere it means the
 context's namespace.
+
+## Resources
+
+Read-only, addressed by URI. `<context>` is the server's own context,
+percent-encoded (`/` is `%2F`); any other context is refused.
+
+| URI | Content |
+|---|---|
+| `k8s://<context>/api-resources` | The resource types the cluster serves (JSON). |
+| `k8s://<context>/<namespace>/<resource>` | Objects of one type, as `list_resources` shows them (JSON, first 100). `_` = all namespaces. |
+| `k8s://<context>/<namespace>/<resource>/<name>` | One object (YAML), as `get_resource` returns it. `_` for cluster-scoped types. |
+
+`<resource>` is anything `kind` accepts; `api-resources` lists the canonical
+names (`pods`, `deployments.apps`). `resources/list` returns only the two entry
+points, `api-resources` and `k8s://<context>/_/namespaces`; the last two rows
+are offered as resource templates. Secret values are **always** redacted here,
+even with `--allow-secrets`, and `--max-response-bytes` applies.
 
 ## Safety model
 

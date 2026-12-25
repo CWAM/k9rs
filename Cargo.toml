@@ -44,6 +44,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 tokio-util = "0.7"
 tower = "0.5"
 futures = "0.3"
+getrandom = "0.4"
 
 # mcp
 rmcp = { version = "3.16", default-features = false, features = ["server", "transport-io"] }
@@ -62,6 +63,7 @@ schemars = "1.2"
 regex = "1.13"
 sha2 = "0.10"
 similar = "2"
+subtle = "2"
 tar = { version = "0.4", default-features = false }
 nucleo-matcher = "0.3"
 indexmap = "2"
