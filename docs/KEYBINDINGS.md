@@ -363,7 +363,7 @@ and k9rs says so.
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:explain [<kind>[.field.path]]` | browse the schema of a kind (see [Explain](#explain)) |
 | `:capacity [ns\|all]`, `:cap` | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
-| `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined |
+| `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined. With `-p` (`--previous`), as `kubectl logs -p`: the previous instance of every restarted container of the matching pods, once |
 | `:jaq` | filter JSON log lines with a `jaq` expression (in a log view, as `E`) |
 | `:readonly [on\|off]`, `:ro` | switch read-only mode (turning it off asks first) |
 | `:warnings` | problems in the configuration files, with line and column; `Enter` shows the line |

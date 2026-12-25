@@ -21,7 +21,7 @@ use futures::{AsyncBufReadExt, StreamExt};
 use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
 use kube::ResourceExt;
-use kube::api::{Api, LogParams};
+use kube::api::{Api, ListParams, LogParams};
 use kube::runtime::{WatchStreamExt, watcher};
 use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
@@ -256,6 +256,87 @@ impl LogStreamer {
     }
 }
 
+impl PodQuery {
+    /// Is `pod` in one of the namespaces and named as asked?
+    fn wants(&self, pod: &Pod) -> bool {
+        let ns = pod.namespace().unwrap_or_default();
+        (self.namespaces.is_empty() || self.namespaces.contains(&ns))
+            && self
+                .name
+                .as_ref()
+                .is_none_or(|r| r.is_match(&pod.name_any()))
+    }
+}
+
+/// The containers of `pod` that have a previous instance to read.
+fn restarted_containers(pod: &Pod) -> Vec<String> {
+    let Some(status) = &pod.status else {
+        return Vec::new();
+    };
+    [
+        &status.init_container_statuses,
+        &status.container_statuses,
+        &status.ephemeral_container_statuses,
+    ]
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter(|c| c.restart_count > 0)
+    .map(|c| c.name.clone())
+    .collect()
+}
+
+/// Previous instances are finite: the pods are listed once, and only the
+/// containers that restarted are read.
+async fn run_previous(
+    client: kube::Client,
+    pods: Api<Pod>,
+    query: PodQuery,
+    opts: LogOptions,
+    tx: mpsc::Sender<LogEvent>,
+) {
+    let mut params = ListParams::default();
+    if !query.selector.is_empty() {
+        params = params.labels(&query.selector);
+    }
+    let list = match pods.list(&params).await {
+        Ok(list) => list,
+        Err(e) => {
+            let _ = tx.send(LogEvent::Error(format!("list pods: {e}"))).await;
+            return;
+        }
+    };
+    let mut streams: JoinSet<()> = JoinSet::new();
+    for pod in list.items.iter().filter(|p| query.wants(p)) {
+        let (namespace, name) = (pod.namespace().unwrap_or_default(), pod.name_any());
+        let shown = match query.namespaces.len() {
+            1 => name.clone(),
+            _ => format!("{namespace}/{name}"),
+        };
+        for container in restarted_containers(pod) {
+            let target = LogTarget {
+                namespace: namespace.clone(),
+                pod: name.clone(),
+                container: Some(container),
+                all_containers: false,
+            };
+            let task = run_target(
+                client.clone(),
+                target,
+                shown.clone(),
+                opts.clone(),
+                tx.clone(),
+            );
+            streams.spawn(task);
+        }
+    }
+    if streams.is_empty() {
+        let none = "no previous logs: no matching container has restarted";
+        let _ = tx.send(LogEvent::Error(none.to_owned())).await;
+    }
+    while streams.join_next().await.is_some() {}
+}
+
 /// The watch loop behind [`LogStreamer::spawn_matching`]. Owns the per-pod
 /// tasks in a [`JoinSet`], so aborting this task aborts them too.
 async fn run_selector(
@@ -272,18 +353,13 @@ async fn run_selector(
         Some(ns) => Api::namespaced(client.clone(), ns),
         None => Api::all(client.clone()),
     };
+    if opts.previous {
+        return run_previous(client, pods, query, opts, tx).await;
+    }
     let mut wc = watcher::Config::default();
     if !query.selector.is_empty() {
         wc = wc.labels(&query.selector);
     }
-    let wanted = |pod: &Pod| {
-        let ns = pod.namespace().unwrap_or_default();
-        (query.namespaces.is_empty() || query.namespaces.contains(&ns))
-            && query
-                .name
-                .as_ref()
-                .is_none_or(|r| r.is_match(&pod.name_any()))
-    };
     let mut events = Box::pin(watcher(pods, wc).default_backoff());
     let mut streams: JoinSet<()> = JoinSet::new();
     let mut started: HashSet<(String, String)> = HashSet::new();
@@ -300,7 +376,7 @@ async fn run_selector(
             }
             Ok(ref e @ (watcher::Event::InitApply(ref pod) | watcher::Event::Apply(ref pod))) => {
                 complete = matches!(e, watcher::Event::Apply(_));
-                if wanted(pod) {
+                if query.wants(pod) {
                     let key = (pod.namespace().unwrap_or_default(), pod.name_any());
                     listed.insert(key.clone());
                     if started.insert(key.clone()) {

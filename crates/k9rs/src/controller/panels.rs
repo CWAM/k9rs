@@ -203,13 +203,16 @@ impl AppController {
         if let Some(name) = &cmd.name {
             title = format!("{title} /{name}");
         }
+        if cmd.previous {
+            title.push_str(" (previous)");
+        }
         let request = LogRequest {
             title,
             namespace: place,
             name: "logs".to_owned(),
             targets: Vec::new(),
             selector: Some(cmd.selector),
-            previous: false,
+            previous: cmd.previous,
             with_pod: true,
             show_source: true,
             matching: Some(Matching {

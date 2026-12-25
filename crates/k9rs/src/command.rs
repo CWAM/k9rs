@@ -6,7 +6,7 @@
 //! panel    := ("pulses" | "pu") [namespace] | ("capacity" | "cap") [namespace] | "pipe"
 //! special  := "q" | "quit" | "q!" | "help" | "aliases" | "crd" | "history" | "ctx" [name] | "ns" [nss]
 //! xray     := "xray" resource [namespace]
-//! logs     := "logs" ["-l" selector] ["/" regex] [nss | "-n" nss | "-A"]
+//! logs     := "logs" ["-p"] ["-l" selector] ["/" regex] [nss | "-n" nss | "-A"]
 //! diff     := "diff" resource "/" name side [side] ["-n" namespace]
 //! side     := namespace | "@" context
 //! arg      := "-l" selector | key=value | "-n" nss | "-A" | "@" context | nss
@@ -288,7 +288,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(
         Verb::Logs,
         &["logs"],
-        "-l <sel> | /<regex> [ns]",
+        "[-p] -l <sel> | /<regex> [ns]",
         "logs of several pods",
     )
     .needs_args(),
@@ -499,11 +499,13 @@ pub struct LogsCmd {
     pub selector: String,
     /// `/regex` the pod name must match.
     pub name: Option<String>,
+    /// `-p`: the previous instances of restarted containers.
+    pub previous: bool,
     /// Namespace override.
     pub namespace: Option<NsArg>,
 }
 
-const LOGS_USAGE: &str = "usage: :logs -l <selector> | /<regex> [namespace|-A]";
+const LOGS_USAGE: &str = "usage: :logs [-p] -l <selector> | /<regex> [namespace|-A]";
 
 /// The arguments of `:logs`. The regex is one word starting with `/`.
 fn parse_logs(args: &str) -> Command {
@@ -512,6 +514,7 @@ fn parse_logs(args: &str) -> Command {
     let mut words = args.split_whitespace();
     while let Some(word) = words.next() {
         match word {
+            "-p" | "--previous" => cmd.previous = true,
             "-l" => match words.next() {
                 Some(s) => s.clone_into(&mut cmd.selector),
                 None => return usage(),
@@ -804,9 +807,18 @@ mod tests {
             Some(Command::Logs(LogsCmd {
                 selector: selector.into(),
                 name: name.map(str::to_owned),
+                previous: false,
                 namespace,
             }))
         };
+        assert_eq!(
+            parse(":logs -p /web"),
+            Some(Command::Logs(LogsCmd {
+                name: Some("web".into()),
+                previous: true,
+                ..LogsCmd::default()
+            }))
+        );
         assert_eq!(parse("logs -l app=web"), logs("app=web", None, None));
         assert_eq!(
             parse(":logs /^web-.*x kube-system"),

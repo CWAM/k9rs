@@ -550,7 +550,7 @@ impl LogSession {
         let opts = options(logger, self.request.previous, window);
         let request = &self.request;
         let stream = match (&request.selector, &request.matching) {
-            (Some(selector), Some(m)) if !request.previous => {
+            (Some(selector), Some(m)) => {
                 let query = PodQuery {
                     namespaces: m.namespaces.clone(),
                     selector: selector.clone(),

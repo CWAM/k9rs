@@ -119,3 +119,18 @@ fn a_jaq_expression_filters_json_lines_and_a_bad_one_is_reported() {
     // The working expression stays in force.
     s.term.expect("ERR 502");
 }
+
+#[test]
+fn logs_dash_p_reads_the_previous_instance_of_restarted_containers() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":logs -p /crashloop\r");
+    s.term.expect("(previous)");
+    s.term.expect("previous, ");
+    s.term.expect("crashloop/");
+    s.term.send("\x1b");
+    s.term.expect("db-0");
+    s.term.send(":logs -p /^db-\r");
+    s.term.expect("no previous logs");
+}

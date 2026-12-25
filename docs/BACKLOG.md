@@ -16,7 +16,6 @@ may have been fixed in passing; check before working on it.
 
 ## Not yet built
 
-- **`:logs`:** no previous-instance form.
 - **`jaq` in logs:** jaq cannot be interrupted inside one evaluation: the thread of a switched-off expression runs on until that line is done, holding a core and its memory.
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
 - **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
