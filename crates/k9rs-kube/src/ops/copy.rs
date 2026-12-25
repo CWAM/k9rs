@@ -2,8 +2,10 @@
 //! (k9s ask #658). The container needs a `tar` binary, as with `kubectl cp`.
 //!
 //! What comes out of a container is untrusted: see [`extract`] for the path
-//! rules. Only regular files and directories are copied; symlinks, hard links
-//! and special files are skipped and reported in [`CopyStats::skipped`].
+//! rules. Regular files, directories and symlinks are copied (a symlink as a
+//! symlink, as `tar` does); hard links and special files are skipped and
+//! reported in [`CopyStats::skipped`], as are downloaded symlinks that would
+//! lead out of the copy.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -42,7 +44,9 @@ pub struct CopyStats {
     pub files: u64,
     /// Bytes of file content copied.
     pub bytes: u64,
-    /// Entries left out (symlinks, devices, …).
+    /// Symlinks copied.
+    pub links: u64,
+    /// Entries left out (devices, links leading out of the copy, …).
     pub skipped: Vec<String>,
 }
 
@@ -107,12 +111,58 @@ fn crosses_symlink(root: &Path, path: &Path) -> bool {
         .any(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()))
 }
 
+/// May a symlink `depth` directories below the destination point at `to`
+/// without leading out of it? `..` is only accepted at the start: after a name
+/// that is itself a link, it would not go where it reads.
+fn stays_inside(to: &Path, depth: usize) -> bool {
+    let (mut up, mut down) = (0, false);
+    for c in to.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if !down => up += 1,
+            Component::Normal(_) => down = true,
+            _ => return false,
+        }
+    }
+    up <= depth
+}
+
+/// Make `at` a symlink to `to`, replacing a file or link but not a directory.
+/// `false` if it could not be one.
+fn make_link(root: &Path, at: &Path, to: &Path) -> Result<bool, CopyError> {
+    let Some(parent) = at.parent() else {
+        return Ok(false);
+    };
+    // Where `..` leads from is only known if no parent is itself a link.
+    if parent.starts_with(root) && crosses_symlink(root, parent) {
+        return Ok(false);
+    }
+    fs::create_dir_all(parent).map_err(local(parent))?;
+    match fs::symlink_metadata(at) {
+        Ok(m) if m.is_dir() => return Ok(false),
+        Ok(_) => fs::remove_file(at).map_err(local(at))?,
+        Err(_) => {}
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(to, at).map_err(local(at))?;
+        Ok(true)
+    }
+    // Windows links need privileges and a known target type.
+    #[cfg(not(unix))]
+    {
+        let _ = to;
+        Ok(false)
+    }
+}
+
 /// Unpack `archive`, whose entries must all be `name` or below it, to `dest`
 /// (which takes `name`'s place).
 ///
 /// Absolute paths, `..`, and entries outside `name` abort the extraction.
-/// Nothing is written through a symlink, links in the archive are not created,
-/// and a file appears under its name only once it is complete.
+/// Nothing is written through a symlink, and a file appears under its name only
+/// once it is complete. Symlinks are made after everything else, and only if
+/// they are relative and stay inside `dest`.
 pub fn extract(
     archive: impl Read,
     name: &str,
@@ -122,6 +172,7 @@ pub fn extract(
     let bad = |e: io::Error| CopyError::Remote(format!("broken archive: {e}"));
     let mut stats = CopyStats::default();
     let mut seen = false;
+    let mut links = Vec::new();
     let mut archive = tar::Archive::new(archive);
     for entry in archive.entries().map_err(bad)? {
         let mut entry = entry.map_err(bad)?;
@@ -137,6 +188,19 @@ pub fn extract(
         let mut target = dest.to_path_buf();
         target.extend(rest);
         let kind = entry.header().entry_type();
+        if kind.is_symlink() {
+            let to = entry
+                .link_name()
+                .map_err(bad)?
+                .map(std::borrow::Cow::into_owned);
+            match to {
+                Some(to) if !rest.is_empty() && stays_inside(&to, rest.len() - 1) => {
+                    links.push((path, target, to));
+                }
+                _ => stats.skipped.push(path.display().to_string()),
+            }
+            continue;
+        }
         if !(kind.is_dir() || kind.is_file()) {
             stats.skipped.push(path.display().to_string());
             continue;
@@ -189,6 +253,13 @@ pub fn extract(
     if !seen {
         return Err(CopyError::Remote(format!("{name}: nothing was received")));
     }
+    for (path, at, to) in links {
+        if make_link(dest, &at, &to)? {
+            stats.links += 1;
+        } else {
+            stats.skipped.push(path.display().to_string());
+        }
+    }
     // Drain the padding so the sender is not cut off.
     io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(bad)?;
     Ok(stats)
@@ -225,7 +296,8 @@ impl<W: Write> Write for Padded<W> {
 }
 
 /// Pack the file or directory `source` as the entry `name`, padded to a whole
-/// tar record. Symlinks and special files are skipped.
+/// tar record. Symlinks below `source` go as symlinks; special files are
+/// skipped.
 pub fn pack(
     out: impl Write,
     source: &Path,
@@ -272,6 +344,11 @@ pub fn pack(
             tar.append_data(&mut header, &entry, body).map_err(sent)?;
             stats.files += 1;
             stats.bytes += len;
+        } else if meta.is_symlink() {
+            let to = fs::read_link(&path).map_err(local(&path))?;
+            header.set_size(0);
+            tar.append_link(&mut header, &entry, to).map_err(sent)?;
+            stats.links += 1;
         } else {
             stats.skipped.push(path.display().to_string());
         }
@@ -726,7 +803,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn links_are_skipped_and_local_links_not_followed() {
+    fn links_leading_out_are_skipped_and_local_links_not_followed() {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("d");
@@ -757,6 +834,46 @@ mod tests {
             fs::metadata(&f).unwrap().permissions().mode() & 0o7777,
             0o755
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_copied_and_those_leading_out_are_not_made() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("a")).unwrap();
+        fs::write(src.join("a/f"), b"hello").unwrap();
+        for (at, to) in [
+            ("near", "a/f"),
+            ("a/up", "../a/f"),
+            ("dir", "a"),
+            ("dangling", "nothing"),
+            ("absolute", "/etc/passwd"),
+            ("out", "../x"),
+            ("a/out", "../../x"),
+            // Lexically inside, but `dir/..` is wherever `dir` leads.
+            ("sly", "dir/../.."),
+        ] {
+            symlink(to, src.join(at)).unwrap();
+        }
+        let mut archive = Vec::new();
+        let packed = pack(&mut archive, &src, "n", &AtomicU64::new(0)).unwrap();
+        assert_eq!((packed.files, packed.links), (1, 8));
+        let dest = tmp.path().join("copy");
+        let got = extract(&archive[..], "n", &dest, &AtomicU64::new(0)).unwrap();
+        assert_eq!((got.files, got.links), (1, 4), "{got:?}");
+        assert_eq!(got.skipped.len(), 4, "{got:?}");
+        for (at, to) in [("near", "a/f"), ("a/up", "../a/f"), ("dangling", "nothing")] {
+            assert_eq!(fs::read_link(dest.join(at)).unwrap(), Path::new(to), "{at}");
+        }
+        assert_eq!(fs::read(dest.join("dir/f")).unwrap(), b"hello");
+        for at in ["absolute", "out", "a/out", "sly"] {
+            assert!(fs::symlink_metadata(dest.join(at)).is_err(), "{at}");
+        }
+        // A second copy over the first replaces the links.
+        let again = extract(&archive[..], "n", &dest, &AtomicU64::new(0)).unwrap();
+        assert_eq!(again.links, 4);
     }
 
     #[test]

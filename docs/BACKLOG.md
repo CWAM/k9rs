@@ -17,7 +17,7 @@ may have been fixed in passing; check before working on it.
 ## Not yet built
 
 - **Windows shell input** *(unverified: never built or run on Windows)*: keys are read as console events and turned into VT sequences.
-- **File copy:** symlinks are skipped; no real-cluster test of `tar` variants (GNU, busybox).
+- **File copy:** no real-cluster test of `tar` variants (GNU, busybox).
 - **Roadmap gaps not listed elsewhere:**
   - Phase 0: CI scale benchmark, syntect asset dump, wiremock testkit variant.
 - **Phase 1 leftovers:**

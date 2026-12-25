@@ -246,8 +246,12 @@ pub async fn run(env: &CopyEnv, io: &Io, t: Transfer) {
                             0 => String::new(),
                             n => format!("; skipped {n} link(s) or special file(s)"),
                         };
+                        let links = match s.links {
+                            0 => String::new(),
+                            n => format!(" and {n} link(s)"),
+                        };
                         io.status(format!(
-                            "copied {} file(s), {}: {what}{skipped}",
+                            "copied {} file(s){links}, {}: {what}{skipped}",
                             s.files,
                             bytes(s.bytes)
                         ));

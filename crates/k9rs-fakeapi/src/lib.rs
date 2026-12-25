@@ -206,6 +206,16 @@ impl FakeApi {
         files::lock(&self.files).put(container, path, data.into());
     }
 
+    /// Put a symlink to `to` into a container (`ns/pod/container`).
+    pub fn put_link(&self, container: &str, path: &str, to: &str) {
+        files::lock(&self.files).link(container, path, to);
+    }
+
+    /// What a symlink of a container points at.
+    pub fn link(&self, container: &str, path: &str) -> Option<String> {
+        files::lock(&self.files).link_target(container, path)
+    }
+
     /// A file of a container (`ns/pod/container`).
     pub fn file(&self, container: &str, path: &str) -> Option<Vec<u8>> {
         files::lock(&self.files).get(container, path)

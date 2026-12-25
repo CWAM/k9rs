@@ -369,7 +369,7 @@ and k9rs says so.
 | `:warnings` | problems in the configuration files, with line and column; `Enter` shows the line |
 | `:create [kind]` | template in `$EDITOR`, then server-side apply ✎ (quit unchanged to cancel) |
 | `:apply <file>` | server-side apply a (multi-document) manifest ✎ |
-| `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; needs `tar` in the container ✎ |
+| `:cp [ns/]pod[:container]:/path <local>`, or reversed | copy files; symlinks stay symlinks (a downloaded one that would lead out of the copy is skipped); needs `tar` in the container ✎ |
 | `:q` | quit |
 
 `tab` completes and the palette (`ctrl-p`) offers every command; one that needs

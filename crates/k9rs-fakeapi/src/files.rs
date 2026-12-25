@@ -1,7 +1,8 @@
 //! A pretend container filesystem behind `exec` of `tar`, `test -d`, `mkdir`,
 //! `mv`, `cp` and `rm`.
 //!
-//! Only regular files are stored; a directory exists when a file is below it.
+//! Regular files and symlinks are stored; a directory exists when something is
+//! below it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -10,8 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// Files of all containers, keyed by `(namespace/pod/container, absolute path)`.
 #[derive(Debug, Default)]
 pub(crate) struct Fs {
-    files: BTreeMap<(String, String), Vec<u8>>,
+    files: BTreeMap<(String, String), Node>,
     pub(crate) without_tar: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Node {
+    File(Vec<u8>),
+    Link(String),
 }
 
 pub(crate) type SharedFs = Arc<Mutex<Fs>>;
@@ -27,11 +34,29 @@ fn join(dir: &str, name: &str) -> String {
 
 impl Fs {
     pub(crate) fn put(&mut self, container: &str, path: &str, data: Vec<u8>) {
-        self.files.insert((container.into(), path.into()), data);
+        self.set(container, path, Node::File(data));
+    }
+
+    pub(crate) fn link(&mut self, container: &str, path: &str, to: &str) {
+        self.set(container, path, Node::Link(to.into()));
+    }
+
+    fn set(&mut self, container: &str, path: &str, node: Node) {
+        self.files.insert((container.into(), path.into()), node);
+    }
+
+    pub(crate) fn link_target(&self, container: &str, path: &str) -> Option<String> {
+        match self.files.get(&(container.into(), path.into()))? {
+            Node::Link(to) => Some(to.clone()),
+            Node::File(_) => None,
+        }
     }
 
     pub(crate) fn get(&self, container: &str, path: &str) -> Option<Vec<u8>> {
-        self.files.get(&(container.into(), path.into())).cloned()
+        match self.files.get(&(container.into(), path.into()))? {
+            Node::File(data) => Some(data.clone()),
+            Node::Link(_) => None,
+        }
     }
 
     pub(crate) fn is_dir(&self, container: &str, path: &str) -> bool {
@@ -55,7 +80,7 @@ impl Fs {
     /// `from`.
     pub(crate) fn transfer(&mut self, container: &str, from: &str, to: &str, keep: bool) -> bool {
         let below = format!("{from}/");
-        let moved: Vec<(String, Vec<u8>)> = self
+        let moved: Vec<(String, Node)> = self
             .files
             .iter()
             .filter(|((c, p), _)| c == container && (p == from || p.starts_with(&below)))
@@ -65,7 +90,7 @@ impl Fs {
             if !keep {
                 self.files.remove(&(container.into(), path.clone()));
             }
-            self.put(
+            self.set(
                 container,
                 &format!("{to}{}", &path[from.len()..]),
                 data.clone(),
@@ -107,10 +132,19 @@ impl Fs {
                 continue;
             }
             let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
             header.set_mode(0o644);
-            tar.append_data(&mut header, entry, data.as_slice())
-                .map_err(|e| e.to_string())?;
+            match data {
+                Node::File(data) => {
+                    header.set_size(data.len() as u64);
+                    tar.append_data(&mut header, entry, data.as_slice())
+                }
+                Node::Link(to) => {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    tar.append_link(&mut header, entry, to)
+                }
+            }
+            .map_err(|e| e.to_string())?;
             found = true;
         }
         if !found {
@@ -126,11 +160,18 @@ impl Fs {
         let mut archive = tar::Archive::new(data);
         for entry in archive.entries().map_err(|e| format!("tar: {e}"))? {
             let mut entry = entry.map_err(|e| format!("tar: {e}"))?;
-            if !entry.header().entry_type().is_file() {
+            let kind = entry.header().entry_type();
+            if !(kind.is_file() || kind.is_symlink()) {
                 continue;
             }
             let path = entry.path().map_err(|e| format!("tar: {e}"))?;
             let path = join(dir, &path.to_string_lossy());
+            if kind.is_symlink() {
+                let to = entry.link_name().map_err(|e| format!("tar: {e}"))?;
+                let to = to.map(|t| t.to_string_lossy().into_owned());
+                self.link(container, &path, &to.unwrap_or_default());
+                continue;
+            }
             let mut body = Vec::new();
             let read = entry.read_to_end(&mut body);
             // A truncated entry leaves a partial file, as with real `tar`.

@@ -65,6 +65,32 @@ async fn files_go_up_and_down() {
     assert!(matches!(none, Err(CopyError::NoTar(_))), "{none:?}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn symlinks_go_both_ways_as_symlinks() {
+    let (api, client) = start().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("src");
+    std::fs::create_dir(&src).expect("dir");
+    std::fs::write(src.join("f"), "data").expect("write");
+    std::os::unix::fs::symlink("f", src.join("l")).expect("link");
+    let up = upload(&client, &target(), &src, "/tmp/up", Arc::default())
+        .await
+        .expect("upload");
+    assert_eq!((up.files, up.links), (1, 1));
+    assert_eq!(api.link(FS, "/tmp/up/l").as_deref(), Some("f"));
+
+    api.put_link(FS, "/tmp/up/etc", "/etc");
+    let back = tmp.path().join("back");
+    let down = download(&client, &target(), "/tmp/up", &back, Arc::default())
+        .await
+        .expect("download");
+    assert_eq!((down.files, down.links), (1, 1));
+    assert_eq!(down.skipped, ["up/etc"]);
+    let link = std::fs::read_link(back.join("l")).expect("a link");
+    assert_eq!(link, std::path::Path::new("f"));
+}
+
 #[tokio::test]
 async fn a_cancelled_upload_leaves_the_old_file_and_no_temporary_one() {
     let (api, client) = start().await;
