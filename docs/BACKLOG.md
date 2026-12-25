@@ -6,7 +6,6 @@ may have been fixed in passing; check before working on it.
 
 ## Bugs and unreachable features
 
-- **Exec:**
 - **Custom jumps:** kinds without a built-in descriptor are matched on object metadata only, and an API server field selector is not sent.
 - **`ui.reactive`:** a changed kubeconfig list (`k9rs.kubeconfigs`) or metrics interval needs a restart; mixed-kind views and open detail and log views keep what they were opened with.
 - **`apiServerTimeout`** is applied to each request's response headers, not to reading a large body.
