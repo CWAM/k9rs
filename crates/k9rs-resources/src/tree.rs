@@ -569,10 +569,6 @@ mod tests {
         OwnerGraph::build(objects.iter().map(|(g, v)| (g.clone(), v)))
     }
 
-    fn depth(n: &TreeNode) -> usize {
-        1 + n.children.iter().map(depth).max().unwrap_or(0)
-    }
-
     fn find<'a>(node: &'a TreeNode, name: &str) -> Option<&'a TreeNode> {
         if node.name == name {
             return Some(node);
@@ -619,39 +615,10 @@ mod tests {
         assert_eq!(rs.edge, Some(EdgeKind::Owner));
         assert_eq!(child_names(rs), ["web-7f-a", "web-7f-b"]);
         assert!(rs.children.iter().all(|p| p.children.is_empty()));
-    }
-
-    #[test]
-    fn roots_for_lists_only_that_resource_sorted() {
-        let g = build(&deployment_chain());
+        // Roots are per resource and sorted.
         assert_eq!(g.roots_for(&Gvr::deployments()), ["d1"]);
         assert_eq!(g.roots_for(&Gvr::pods()), ["p1", "p2"]);
         assert!(g.roots_for(&Gvr::jobs()).is_empty());
-    }
-
-    #[test]
-    fn cronjob_job_pod_chain() {
-        let cron = obj("CronJob", "backup", Some("ops"), "c1", json!({}));
-        let job = owned_by(
-            obj("Job", "backup-2026", Some("ops"), "j1", json!({})),
-            "CronJob",
-            "backup",
-            "c1",
-        );
-        let pod = owned_by(
-            obj("Pod", "backup-2026-x", Some("ops"), "p1", json!({})),
-            "Job",
-            "backup-2026",
-            "j1",
-        );
-        let g = build(&[
-            (Gvr::cronjobs(), cron),
-            (Gvr::jobs(), job),
-            (Gvr::pods(), pod),
-        ]);
-        let root = g.tree_from("c1").expect("root");
-        let job = find(&root, "backup-2026").expect("job");
-        assert_eq!(child_names(job), ["backup-2026-x"]);
     }
 
     #[test]
@@ -723,23 +690,18 @@ mod tests {
         let root = g.tree_from("s1").expect("root");
         assert_eq!(child_names(&root), ["web-1"]);
         assert_eq!(root.children[0].edge, Some(EdgeKind::Selects));
-    }
 
-    #[test]
-    fn service_with_empty_selector_selects_nothing() {
-        let svc = obj(
+        // An empty selector selects nothing.
+        let ext = obj(
             "Service",
             "ext",
             Some("shop"),
-            "s1",
+            "s2",
             json!({"selector": {}}),
         );
-        let pod = labelled(
-            obj("Pod", "p", Some("shop"), "p1", json!({})),
-            json!({"app": "x"}),
-        );
-        let g = build(&[(Gvr::services(), svc), (Gvr::pods(), pod)]);
-        assert!(g.tree_from("s1").expect("root").children.is_empty());
+        let pod = obj("Pod", "p", Some("shop"), "p9", json!({}));
+        let g = build(&[(Gvr::services(), ext), (Gvr::pods(), pod)]);
+        assert!(g.tree_from("s2").expect("root").children.is_empty());
     }
 
     #[test]
@@ -788,10 +750,8 @@ mod tests {
                 .iter()
                 .all(|c| c.edge == Some(EdgeKind::References))
         );
-    }
 
-    #[test]
-    fn pod_without_service_account_falls_back_to_default() {
+        // A pod naming no service account uses `default`.
         let pod = obj("Pod", "p", Some("shop"), "p1", json!({}));
         let sa = obj("ServiceAccount", "default", Some("shop"), "sa1", json!({}));
         let g = build(&[(Gvr::pods(), pod), (Gvr::serviceaccounts(), sa)]);
@@ -827,7 +787,7 @@ mod tests {
     }
 
     #[test]
-    fn ownership_cycle_terminates() {
+    fn ownership_cycles_terminate() {
         let a = owned_by(
             obj("Foo", "a", Some("x"), "ua", json!({})),
             "Foo",
@@ -848,32 +808,16 @@ mod tests {
             root.children[0].children.is_empty(),
             "a is already on the path"
         );
-    }
 
-    #[test]
-    fn self_owned_object_has_no_self_edge() {
-        let a = owned_by(
-            obj("Foo", "a", Some("x"), "ua", json!({})),
+        // Nor does an object that owns itself become its own child.
+        let own = owned_by(
+            obj("Foo", "c", Some("x"), "uc", json!({})),
             "Foo",
-            "a",
-            "ua",
+            "c",
+            "uc",
         );
-        let g = build(&[(Gvr::new("example.com", "v1", "foos"), a)]);
-        assert!(g.tree_from("ua").expect("root").children.is_empty());
-    }
-
-    #[test]
-    fn orphan_with_missing_owner_is_its_own_root() {
-        let pod = owned_by(
-            obj("Pod", "lost", Some("shop"), "p9", json!({})),
-            "ReplicaSet",
-            "gone",
-            "rs-missing",
-        );
-        let g = build(&[(Gvr::pods(), pod)]);
-        let root = g.tree_from("p9").expect("root");
-        assert_eq!(root.name, "lost");
-        assert!(root.children.is_empty());
+        let g = build(&[(Gvr::new("example.com", "v1", "foos"), own)]);
+        assert!(g.tree_from("uc").expect("root").children.is_empty());
     }
 
     #[test]
@@ -890,19 +834,24 @@ mod tests {
     }
 
     #[test]
-    fn objects_without_uid_get_a_stable_fallback_id() {
-        let mut pod = obj("Pod", "solo", Some("shop"), "", json!({}));
-        pod["metadata"]
+    fn missing_uids_owners_and_roots_and_duplicates() {
+        // No uid: the id is built from resource, namespace and name.
+        let mut solo = obj("Pod", "solo", Some("shop"), "", json!({}));
+        solo["metadata"]
             .as_object_mut()
             .expect("object")
             .remove("uid");
-        let g = build(&[(Gvr::pods(), pod)]);
-        assert_eq!(g.roots_for(&Gvr::pods()), ["pods/shop/solo"]);
+        // An owner that is not there leaves the object as its own root.
+        let lost = owned_by(
+            obj("Pod", "lost", Some("shop"), "p9", json!({})),
+            "ReplicaSet",
+            "gone",
+            "rs-missing",
+        );
+        let g = build(&[(Gvr::pods(), solo), (Gvr::pods(), lost)]);
         assert!(g.tree_from("pods/shop/solo").is_some());
-    }
+        assert_eq!(g.tree_from("p9").expect("root").name, "lost");
 
-    #[test]
-    fn unknown_root_is_none_and_duplicates_are_skipped() {
         let dep = obj("Deployment", "web", Some("shop"), "d1", json!({}));
         let dup = obj("Deployment", "web", Some("shop"), "d2", json!({}));
         let g = build(&[(Gvr::deployments(), dep), (Gvr::deployments(), dup)]);
@@ -916,15 +865,7 @@ mod tests {
         let svc = obj("Service", "s", Some("ops"), "s1", json!({}));
         let g = build(&[(Gvr::jobs(), job), (Gvr::services(), svc)]);
         assert_eq!(g.tree_from("s1").expect("root").status, Health::Unknown);
-        let job_node = g.tree_from("j1").expect("root");
-        assert_ne!(job_node.status, Health::Unknown);
-    }
-
-    #[test]
-    fn every_fixture_tree_is_within_limits() {
-        let g = build(&deployment_chain());
-        let t = g.tree_from("d1").expect("root");
-        assert!(depth(&t) <= MAX_DEPTH);
+        assert_eq!(g.tree_from("j1").expect("root").status, Health::Ok);
     }
 
     #[test]

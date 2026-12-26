@@ -357,10 +357,6 @@ mod tests {
             .map(|(p, _)| p.join("."))
             .collect();
         assert_eq!(found, ["spec.parts.name"]);
-    }
-
-    #[test]
-    fn other_kinds_are_not_found() {
         let doc = Arc::new(json!({"components": {"schemas": {}}}));
         assert!(Schema::for_kind(doc, "", "v1", "Pod").is_none());
     }

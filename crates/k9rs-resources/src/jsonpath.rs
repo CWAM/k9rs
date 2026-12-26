@@ -182,27 +182,23 @@ mod tests {
     }
 
     #[test]
-    fn fields_and_index() {
-        assert_eq!(one(".metadata.name"), Some(json!("p")));
-        assert_eq!(one("$.metadata.name"), Some(json!("p")));
-        assert_eq!(one("{.metadata.name}"), Some(json!("p")));
-        assert_eq!(one("metadata.name"), Some(json!("p")));
-        assert_eq!(one(".spec.containers[1].image"), Some(json!("i2")));
-        assert_eq!(one(".spec.containers[9].image"), None);
-        assert_eq!(one(".nope.deeper"), None);
-    }
-
-    #[test]
-    fn quoted_keys() {
-        assert_eq!(
-            one(".metadata.labels['app.kubernetes.io/name']"),
-            Some(json!("web"))
-        );
-        assert_eq!(one(r#".metadata.labels["tier"]"#), Some(json!("fe")));
-    }
-
-    #[test]
-    fn wildcards() {
+    fn fields_indexes_quoted_keys_and_wildcards() {
+        for (expr, want) in [
+            (".metadata.name", Some(json!("p"))),
+            ("$.metadata.name", Some(json!("p"))),
+            ("{.metadata.name}", Some(json!("p"))),
+            ("metadata.name", Some(json!("p"))),
+            (".spec.containers[1].image", Some(json!("i2"))),
+            (".spec.containers[9].image", None),
+            (".nope.deeper", None),
+            (
+                ".metadata.labels['app.kubernetes.io/name']",
+                Some(json!("web")),
+            ),
+            (r#".metadata.labels["tier"]"#, Some(json!("fe"))),
+        ] {
+            assert_eq!(one(expr), want, "{expr}");
+        }
         let p = Path::parse(".spec.containers[*].name").unwrap();
         assert!(p.is_multi());
         let o = obj();
