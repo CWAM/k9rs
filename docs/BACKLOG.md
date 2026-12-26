@@ -24,6 +24,14 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
+## App correctness (left from the final audit)
+
+- **Awaits still inline in the controller loop:** `:ctx` (connect and discovery) and the refresh of discovery and permissions. A slow API server delays other messages for as long as those take.
+- **A quiet watch after an error** counts as live again after 20 s of silence (`ReflectorConfig::recovery_quiet`). A server that takes longer than that to fail a request would show "live" between attempts.
+- **Node-shell pods** are not deleted when a panic ends the process; their deadline removes them.
+- **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
+- **`:cp` and `~` on Windows** *(unverified)*: `cp.rs` reads only `HOME`, the other two home lookups differ (ARC-8).
+
 ## Release readiness
 
 - **Repository home:** every URL says `github.com/k9rs/k9rs`; pick the real owner first ([PUBLISHING.md](PUBLISHING.md) section 0).

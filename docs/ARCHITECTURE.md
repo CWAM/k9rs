@@ -140,7 +140,7 @@ type; the conversion happens only in `k9rs-kube` and, via RFC 3339 strings, in
 ```
 
 Control flows the other way through `k9rs::msg`: `Root` turns keys into
-`CtlMsg` (`Command`, `Select{key,intent}`, `Depth`) and the `AppController`
+`CtlMsg` (`Command`, `Select{key,intent}`, `Closed`, `On`) and the `AppController`
 answers with `UiCmd` (push table/detail, header, completions) plus data actions.
 
 * **Controller** (`AppController`): owns the `ClusterSession`, `Discovery`
@@ -150,8 +150,12 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   when the descriptor `uses_metrics()`.
 * **Views** get a unique GVR (`k9rs.view/<id>/<resource>`) so two pod tables on the
   stack never receive each other's deltas. The controller keeps a parallel
-  stack (`Depth` messages from `Root` drop popped views, which aborts their
-  watch tasks).
+  stack and the two name views by `ViewId`: `UiCmd::Tag` precedes every push,
+  `CtlMsg::Closed` reports popped views (which aborts their tasks) and a key
+  pressed in a view arrives as `CtlMsg::On`. A push onto, or new text for, a
+  view that is gone is dropped. What a key asks the API server for is fetched
+  in a task (`controller::fetches`) and shown only if its view is still on
+  top, so the loop keeps taking messages.
 * **Commands** (`:pods kube-system -l app=x /re @ctx`, `:ctx`, `:ns`, `:aliases`,
   `:crd`, `:q`) are parsed once, in `k9rs::command`.
 * **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by
