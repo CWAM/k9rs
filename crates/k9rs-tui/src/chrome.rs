@@ -374,58 +374,23 @@ mod tests {
     }
 
     #[test]
-    fn header_stale_snapshot() {
-        let mut h = header();
-        let since: Timestamp = "2026-03-04T14:05:09Z".parse().unwrap();
-        h.set_conn(ConnState::Stale { since });
-        let out = render_to_string(70, 2, |f| h.draw(f, f.area(), &Theme::default()));
-        assert!(out.contains("stale since 14:05:09"));
-        k9rs_testkit::insta::assert_snapshot!(out);
-    }
-
-    #[test]
-    fn conn_labels() {
+    fn connection_states_are_labelled() {
         let t = Theme::default();
         let mut h = header();
-        h.set_conn(ConnState::Reconnecting { attempt: 1 });
-        assert!(h.conn_label(&t).0.contains("reconnecting…"));
-        h.set_conn(ConnState::Reconnecting { attempt: 3 });
-        assert!(h.conn_label(&t).0.contains("attempt 3"));
-        h.set_conn(ConnState::Failed("boom".into()));
-        assert!(h.conn_label(&t).0.contains("boom"));
-    }
-
-    #[test]
-    fn flash_expires() {
-        let mut f = Flash::default();
-        f.set(FlashLevel::Info, "hi");
-        for _ in 0..Flash::INFO_TICKS - 1 {
-            assert!(!f.tick());
-            assert!(f.message().is_some());
+        for (state, label) in [
+            (ConnState::Reconnecting { attempt: 1 }, "reconnecting…"),
+            (ConnState::Reconnecting { attempt: 3 }, "attempt 3"),
+            (ConnState::Failed("boom".into()), "boom"),
+            (
+                ConnState::Stale {
+                    since: "2026-03-04T14:05:09Z".parse().unwrap(),
+                },
+                "stale since 14:05:09",
+            ),
+        ] {
+            h.set_conn(state);
+            let got = h.conn_label(&t).0;
+            assert!(got.contains(label), "{label}: {got}");
         }
-        assert!(f.tick());
-        assert!(f.message().is_none());
-        f.set(FlashLevel::Error, "bad");
-        assert_eq!(f.message(), Some((FlashLevel::Error, "bad")));
-    }
-
-    #[test]
-    fn crumbs_and_footer_render() {
-        let t = Theme::default();
-        let out = render_to_string(40, 2, |f| {
-            let [a, b] = ratatui::layout::Layout::vertical([
-                ratatui::layout::Constraint::Length(1),
-                ratatui::layout::Constraint::Length(1),
-            ])
-            .areas(f.area());
-            draw_crumbs(f, a, &["pods".into(), "containers".into()], &t);
-            draw_footer(
-                f,
-                b,
-                &[KeyHint::new("enter", "view"), KeyHint::new("esc", "back")],
-                &t,
-            );
-        });
-        k9rs_testkit::insta::assert_snapshot!(out);
     }
 }

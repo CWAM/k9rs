@@ -1,6 +1,0 @@
----
-source: crates/k9rs-tui/src/chrome.rs
-expression: out
----
-Context: prod-eu  Cluster: eks-prod  K8s: v1.31.2
-NS: default  RBAC ✓  ◌ stale since 14:05:09

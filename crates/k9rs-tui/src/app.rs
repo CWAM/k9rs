@@ -341,6 +341,9 @@ mod tests {
         assert!(app.ignore_ctrl_c && app.mouse);
         options.fps = 20;
         assert!(!app.tune(options));
+        // Out-of-range rates are clamped, not divided by zero.
+        assert_eq!(frame_interval(0), Duration::from_secs(1));
+        assert_eq!(frame_interval(u16::MAX), frame_interval(120));
     }
 
     #[test]
@@ -378,12 +381,5 @@ mod tests {
         assert!(!app.is_dirty());
         app.update(&Action::Resize(20, 4));
         assert!(app.is_dirty());
-    }
-
-    #[test]
-    fn the_fps_setting_sets_the_frame_interval() {
-        assert_eq!(frame_interval(10), Duration::from_millis(100));
-        assert_eq!(frame_interval(0), Duration::from_secs(1));
-        assert_eq!(frame_interval(u16::MAX), frame_interval(120));
     }
 }

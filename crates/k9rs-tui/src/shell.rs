@@ -682,6 +682,8 @@ mod tests {
             Arc::new(Keymap::detail()),
         )));
         assert_eq!(s.depth(), 2);
+        // The crumbs show the whole trail.
+        assert!(screen(&mut s).contains(" pods   yaml"));
         s.handle_action(&Action::Key(Key::new(KeyCode::Esc)));
         assert_eq!(s.depth(), 1); // second Esc pops
         s.handle_action(&Action::Key(Key::new(KeyCode::Esc)));
@@ -707,14 +709,17 @@ mod tests {
     }
 
     #[test]
-    fn flash_status_and_error_expire() {
+    fn a_flashed_error_expires_after_its_ticks() {
         let mut s = shell();
         s.handle_action(&Action::Error("boom".into()));
-        assert!(render_to_string(80, 12, |f| s.draw(f, f.area())).contains("boom"));
-        for _ in 0..Flash::ERROR_TICKS {
+        let shown =
+            |s: &mut Shell| render_to_string(80, 12, |f| s.draw(f, f.area())).contains("boom");
+        for _ in 1..Flash::ERROR_TICKS {
             s.handle_action(&Action::Tick);
         }
-        assert!(!render_to_string(80, 12, |f| s.draw(f, f.area())).contains("boom"));
+        assert!(shown(&mut s));
+        s.handle_action(&Action::Tick);
+        assert!(!shown(&mut s));
     }
 
     #[test]
@@ -746,6 +751,8 @@ mod tests {
         let full = screen(ChromeOptions::default());
         assert!(full.contains(crate::chrome::LOGO[0]), "{full}");
         assert!(full.contains("Context: kind-dev"));
+        // The view's title: once in the crumbs, once in the frame's top edge.
+        assert_eq!(full.matches("pods(kube-system)").count(), 2, "{full}");
         let logoless = screen(ChromeOptions {
             logoless: true,
             ..ChromeOptions::default()
@@ -758,15 +765,6 @@ mod tests {
         });
         assert!(!headless.contains("Context:"));
         assert!(headless.contains("pods(kube-system)"));
-    }
-
-    #[test]
-    fn frame_and_crumbs_show_the_controller_title() {
-        let mut s = wide_shell(ChromeOptions::default());
-        let out = render_to_string(100, 8, |f| s.draw(f, f.area()));
-        // Once in the crumbs, once in the frame's top edge.
-        assert_eq!(out.matches("pods(kube-system)").count(), 2, "{out}");
-        k9rs_testkit::insta::assert_snapshot!(out);
     }
 
     #[test]

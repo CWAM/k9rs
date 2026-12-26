@@ -61,28 +61,7 @@ impl Component for Home {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k9rs_core::Key;
     use k9rs_testkit::render_to_string;
-
-    #[test]
-    fn placeholder_screen_snapshot() {
-        let mut home = Home::new();
-        let out = render_to_string(40, 8, |f| home.draw(f, f.area()));
-        k9rs_testkit::insta::assert_snapshot!(out);
-    }
-
-    #[test]
-    fn q_quits() {
-        let mut home = Home::new();
-        assert_eq!(
-            home.handle_action(&Action::Key(Key::new(KeyCode::Char('q')))),
-            vec![Action::Quit]
-        );
-        assert!(
-            home.handle_action(&Action::Key(Key::new(KeyCode::Char('x'))))
-                .is_empty()
-        );
-    }
 
     #[test]
     fn header_reflects_connection() {

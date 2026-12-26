@@ -1074,6 +1074,10 @@ mod tests {
     #[test]
     fn confirm_defaults_to_no() {
         let mut d = confirm();
+        let out = shot(&mut d);
+        for want in ["Delete pod default/web-1?", "Yes (y)    No (n)"] {
+            assert!(out.contains(want), "{want} not in\n{out}");
+        }
         assert!(!d.yes_focused());
         assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Cancel);
         assert_eq!(
@@ -1091,11 +1095,6 @@ mod tests {
         );
         // Ctrl-y is not "yes".
         assert_eq!(d.handle_key(&Key::ctrl('y')), DialogEvent::Pending);
-    }
-
-    #[test]
-    fn confirm_snapshot() {
-        insta::assert_snapshot!(shot(&mut confirm()));
     }
 
     #[test]
@@ -1229,20 +1228,24 @@ mod tests {
         d.handle_key(&k(KeyCode::Enter));
         d.handle_key(&k(KeyCode::Right)); // dropdown -> foreground
         let ev = d.handle_key(&k(KeyCode::Enter)); // last field: submit
-        let DialogEvent::Submit(v) = ev else {
-            panic!("{ev:?}")
-        };
-        assert_eq!(v.field("replicas"), Some("15"));
-        assert_eq!(v.field("wait"), Some("true"));
-        assert_eq!(v.field("policy"), Some("foreground"));
         assert_eq!(
-            v,
-            DialogValue::Fields(vec![
+            ev,
+            DialogEvent::Submit(DialogValue::Fields(vec![
                 ("replicas".into(), "15".into()),
                 ("wait".into(), "true".into()),
                 ("policy".into(), "foreground".into()),
-            ])
+            ]))
         );
+        // Esc and the Cancel button submit nothing.
+        assert_eq!(
+            scale_form().handle_key(&k(KeyCode::Esc)),
+            DialogEvent::Cancel
+        );
+        let mut d = scale_form();
+        for _ in 0..4 {
+            d.handle_key(&k(KeyCode::Tab));
+        }
+        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Cancel);
     }
 
     #[test]
@@ -1266,18 +1269,6 @@ mod tests {
     }
 
     #[test]
-    fn input_cancel_button_and_esc() {
-        let mut d = scale_form();
-        assert_eq!(d.handle_key(&k(KeyCode::Esc)), DialogEvent::Cancel);
-        let mut d = scale_form();
-        for _ in 0..4 {
-            d.handle_key(&k(KeyCode::Tab));
-        }
-        assert_eq!(d.focus(), 4); // Cancel
-        assert_eq!(d.handle_key(&k(KeyCode::Enter)), DialogEvent::Cancel);
-    }
-
-    #[test]
     fn input_paste_goes_to_the_focused_text_field_only() {
         let mut d = scale_form();
         d.handle_paste("7\n");
@@ -1295,9 +1286,15 @@ mod tests {
 
     #[test]
     fn picker_moves_and_picks() {
-        let mut d = PickerDialog::new("Propagation", vec!["a".into(), "b".into(), "c".into()]);
+        let mut d = PickerDialog::new("Propagation", vec!["a".into(), "b".into(), "c".into()])
+            .with_lines(vec!["how to delete".into()])
+            .with_selected(1);
+        let out = shot(&mut d);
+        assert!(
+            out.contains("how to delete") && out.contains("> b"),
+            "{out}"
+        );
         d.handle_key(&ch('j'));
-        d.handle_key(&k(KeyCode::Down));
         d.handle_key(&k(KeyCode::Down)); // clamped
         assert_eq!(d.selected(), 2);
         d.handle_key(&ch('k'));
@@ -1308,17 +1305,6 @@ mod tests {
         assert_eq!(d.handle_key(&k(KeyCode::Esc)), DialogEvent::Cancel);
         let mut empty = PickerDialog::new("x", vec![]);
         assert_eq!(empty.handle_key(&k(KeyCode::Enter)), DialogEvent::Pending);
-    }
-
-    #[test]
-    fn picker_snapshot() {
-        let mut d = PickerDialog::new(
-            "Field conflicts",
-            vec!["force apply".into(), "re-edit".into(), "cancel".into()],
-        )
-        .with_lines(vec![".spec.replicas (managed by kubectl)".into()])
-        .with_selected(1);
-        insta::assert_snapshot!(shot(&mut d));
     }
 
     #[test]

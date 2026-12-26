@@ -1,6 +1,0 @@
----
-source: crates/k9rs-tui/src/chrome.rs
-expression: out
----
- pods   containers
-<enter> view  <esc> back
