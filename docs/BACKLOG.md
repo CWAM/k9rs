@@ -9,7 +9,7 @@ may have been fixed in passing; check before working on it.
 
 - **Partial first screen under a sort:** on the first load of a list over 4 000 rows sorted by a column other than name, every object is parsed once to pick the first 500 (not measured at 50k).
 - **Memory:** about 9 KiB of RSS per pod at 50k. Real pods carry `managedFields`, which are kept packed; compressing or dropping them has not been measured. The [performance.md](performance.md) tables older than the switch to mimalloc (and its 100k figures) have not been re-measured.
-- **Server tables:** every kind without a descriptor is still listed again in full on changes (paged, shared between views, at most once per interval); rendering rows from the watch and `additionalPrinterColumns` would avoid the lists.
+- **Server tables:** kinds without a descriptor and without a readable `CustomResourceDefinition` (built-ins, aggregated APIs) are still listed again in full on changes; so is `k9rs-mcp`'s listing of any such kind.
 - **Filter latency:** the slowest keystroke at 50k pods is close to 100 ms on two cores; at 100k it is 100–300 ms.
 - **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
 

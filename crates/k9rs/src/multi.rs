@@ -94,6 +94,11 @@ impl Watch {
         Self::Merged(rx, TaskGuard(task))
     }
 
+    /// A watch of nothing, to stand in until what to watch is known.
+    pub fn idle() -> Self {
+        Self::Merged(unbounded_channel().1, TaskGuard(tokio::spawn(async {})))
+    }
+
     /// The next event. Objects are the reflector's own (see
     /// [`SharedSubscription::recv_shared`]).
     pub async fn recv(&mut self) -> Option<SharedEvent> {

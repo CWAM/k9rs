@@ -64,7 +64,7 @@ use extras::Extra;
 mod settings;
 mod version;
 pub use settings::ConfigSource;
-mod nav;
+pub(crate) mod nav;
 
 /// Read-only switch that every mutating action checks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

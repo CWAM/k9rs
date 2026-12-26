@@ -7,9 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use k9rs_core::{Action, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
-use k9rs_kube::{MetricsState, MetricsSubscription, SharedEvent, SharedSubscription};
+use k9rs_kube::{
+    MetricsState, MetricsSubscription, ReflectorManager, SharedEvent, SharedSubscription,
+};
 use k9rs_resources::{
-    DataSource, Descriptor, MetricsBase, MetricsSet, Registry, RenderCtx, node_usage, pod_usage,
+    DataSource, Descriptor, MetricsBase, MetricsSet, Registry, RenderCtx, descriptor_from_crd,
+    node_usage, pod_usage,
 };
 use k9rs_tui::SortProbe;
 use kube::Client;
@@ -19,9 +22,10 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::cluster::{Listed, TableCache, fetch_tables};
+use crate::controller::nav;
 use crate::drill::{RowFilter, row_matches};
 use crate::event_marks::{self, EventColumn, EventMarks};
-use crate::multi::Watch;
+use crate::multi::{Namespaces, Watch};
 use crate::pf;
 use crate::trend::Trend;
 
@@ -67,6 +71,9 @@ pub struct LiveArgs {
     pub containers_of: Option<(String, String)>,
     /// Watch subscription (several merged for a multi-namespace view).
     pub sub: Watch,
+    /// The resource may be a custom one: read its columns from the definition
+    /// first, then subscribe as they require. [`Self::sub`] is idle until then.
+    pub custom: Option<CustomWatch>,
     /// Metrics subscriptions, one per listed namespace (empty when the
     /// descriptor uses none).
     pub metrics: Vec<MetricsSubscription>,
@@ -90,6 +97,30 @@ pub struct LiveArgs {
     pub sort: SortProbe,
     /// Add the CPU sparkline column (`k9rs.sparklines`, pod tables).
     pub sparklines: bool,
+}
+
+/// How to watch a resource that may be a custom one.
+pub struct CustomWatch {
+    /// The connection's watches.
+    pub reflectors: ReflectorManager,
+    /// The namespaces to watch.
+    pub listed: Namespaces,
+}
+
+impl CustomWatch {
+    /// The columns of `gvr` from its `CustomResourceDefinition`. `None` when
+    /// there is none to be had (a built-in or aggregated API, no right to read
+    /// it) or it has a column that cannot be computed here.
+    async fn columns(client: &Client, gvr: &Gvr, namespaced: bool) -> Option<Arc<Descriptor>> {
+        let name = format!("{}.{}", gvr.resource, gvr.group);
+        match k9rs_kube::fetch::get_object(client, &Gvr::crds(), None, &name).await {
+            Ok(crd) => descriptor_from_crd(gvr, namespaced, &crd).map(Arc::new),
+            Err(e) => {
+                tracing::debug!(error = %e, %gvr, "no definition: using the server's Table");
+                None
+            }
+        }
+    }
 }
 
 fn store_key(obj: &Value) -> Option<StoreKey> {
@@ -493,6 +524,18 @@ fn first_by<K>(
 
 /// Run until the subscription closes (or the task is aborted).
 pub async fn run(mut a: LiveArgs) {
+    // A custom resource's columns are in its definition: its rows then come
+    // from the watch of whole objects, like those of any described kind.
+    if let Some(custom) = a.custom.take() {
+        a.desc = CustomWatch::columns(&a.client, &a.data_gvr, a.namespaced).await;
+        let metadata_only = a.desc.is_none();
+        a.sub = nav::watch(
+            &custom.reflectors,
+            &a.data_gvr,
+            &custom.listed,
+            metadata_only,
+        );
+    }
     // Rows come from the server's Table for kinds without a descriptor, and
     // for those whose columns need bodies that are not downloaded. So do those
     // of a field selector on fields that are not downloaded either: the server
@@ -922,6 +965,7 @@ mod tests {
             filter: RowFilter::None,
             containers_of: None,
             sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
+            custom: None,
             metrics: Vec::new(),
             pods: None,
             warnings: None,
@@ -974,6 +1018,7 @@ mod tests {
             filter: RowFilter::None,
             containers_of: None,
             sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
+            custom: None,
             metrics: Vec::new(),
             pods: None,
             warnings: None,

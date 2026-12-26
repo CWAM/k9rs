@@ -36,6 +36,7 @@ pub mod funcs;
 pub mod jsonpath;
 pub mod metrics;
 pub mod owners;
+pub mod printer;
 pub mod registry;
 pub mod sanitize;
 pub mod strip;
@@ -52,6 +53,7 @@ pub use descriptor::{
 };
 pub use funcs::{HealthReport, cell_fn_names};
 pub use metrics::{MetricsSample, MetricsSet, node_usage, pod_usage};
+pub use printer::descriptor_from_crd;
 pub use registry::{Registry, UserColumns};
 pub use strip::strip_managed_fields;
 pub use table::{ServerColumn, ServerRow, ServerTable};

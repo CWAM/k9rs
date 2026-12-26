@@ -154,6 +154,7 @@ pub enum ColumnSource {
 /// One column of a [`Descriptor`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)] // each is a key of the YAML
 pub struct ColumnDef {
     /// Header text.
     pub name: String,
@@ -172,6 +173,10 @@ pub struct ColumnDef {
     /// Server Table cell source.
     #[serde(default)]
     pub cell: Option<usize>,
+    /// Show only the first value a `path` matches (CRD printer columns)
+    /// instead of all of them.
+    #[serde(default)]
+    pub first: bool,
     /// The server Table column (`Data`) that holds this value, for tables
     /// that do not download object bodies ([`DataSource::ServerTable`]).
     #[serde(default)]
@@ -469,7 +474,16 @@ impl Descriptor {
                 ..ColumnDef::default()
             });
         }
-        for (i, c) in cols.iter().enumerate() {
+        // As k9s: an `Age` column goes last.
+        let age = cols
+            .iter()
+            .position(|c| c.name.eq_ignore_ascii_case("age"))
+            .filter(|at| *at > 0);
+        let order = (0..cols.len())
+            .filter(|i| Some(*i) != age)
+            .chain(age)
+            .filter_map(|i| Some((i, cols.get(i)?)));
+        for (i, c) in order {
             columns.push(ColumnDef {
                 name: c.name.to_uppercase(),
                 cell: Some(i),
@@ -757,7 +771,7 @@ impl Descriptor {
         match &col.eval {
             Eval::Func(f) => retype(f(ctx), def.ty),
             Eval::Path(p) => {
-                if p.is_multi() {
+                if p.is_multi() && !def.first {
                     let vals = p.select(ctx.obj);
                     if vals.is_empty() {
                         return default_cell(def);

@@ -129,3 +129,127 @@ fn pulses_capacity_and_sparklines_show_live_numbers() {
     s.term.send("\t");
     s.term.expect("kube-system");
 }
+
+/// A custom resource with printer columns, and one without the right to read
+/// its definition.
+const GEARS: &str = r#"
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: gears.demo.k9rs.dev}
+spec:
+  group: demo.k9rs.dev
+  scope: Namespaced
+  names: {plural: gears, singular: gear, kind: Gear, listKind: GearList}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Ready, type: string, jsonPath: '.status.conditions[?(@.type=="Ready")].status'}
+        - {name: Phase, type: string, jsonPath: .status.phase}
+        - {name: Teeth, type: integer, jsonPath: .spec.teeth, priority: 1}
+        - {name: Age, type: date, jsonPath: .metadata.creationTimestamp}
+      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+"#;
+
+/// Show `count` gears, change one `changes` times and return how many lists of
+/// gears the server was asked for: to show them, and because of the changes.
+fn gear_lists(count: usize, changes: usize, deny: &[&str]) -> Option<(u64, u64)> {
+    let opts = Options {
+        extra_fixtures: vec![GEARS.into()],
+        deny: deny.iter().map(|d| (*d).to_owned()).collect(),
+        ..Options::default()
+    };
+    let mut s = Session::start(opts, &[])?;
+    s.term.expect("crashloop");
+    let gears = s
+        .api
+        .store()
+        .find("demo.k9rs.dev", "v1", "gears")
+        .expect("gears");
+    for i in 0..count {
+        s.api
+            .store()
+            .create(
+                &gears,
+                Some("default"),
+                json!({"metadata": {"name": format!("gear-{i:05}")},
+                       "spec": {"teeth": 12},
+                       "status": {"phase": "new",
+                                  "conditions": [{"type": "Ready", "status": "True"}]}}),
+            )
+            .expect("create");
+    }
+    let lists = |s: &Session| {
+        let counts = s.api.request_counts();
+        counts
+            .iter()
+            .filter(|(k, _)| k.contains("gears"))
+            .map(|(_, c)| c.list)
+            .sum::<u64>()
+    };
+    s.term.send(":gears default\r");
+    s.term.expect("gear-00000");
+    s.term.send("/gear-00000\r");
+    // The fake server's Table has `NAME` and `AGE` only.
+    let columns = deny.is_empty();
+    if columns {
+        s.term.expect("new");
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    let shown = lists(&s);
+    for i in 0..changes {
+        s.api
+            .store()
+            .update(&gears, Some("default"), "gear-00000", |g| {
+                g["status"]["phase"] = json!(format!("step-{i}"));
+                Ok(())
+            })
+            .expect("update");
+        if columns {
+            s.term.expect(&format!("step-{i}"));
+        } else {
+            // Longer than a list takes and the interval between two.
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    if columns {
+        // The definition's columns, `AGE` last; `TEETH` shows in wide mode.
+        let screen = s.term.screen();
+        let header = screen
+            .lines()
+            .find(|l| l.contains("NAME") && l.contains("PHASE"))
+            .unwrap_or_else(|| panic!("no header in\n{screen}"));
+        let words: Vec<_> = header
+            .split(|c: char| !c.is_ascii_uppercase())
+            .filter(|w| !w.is_empty())
+            .collect();
+        assert_eq!(words, ["NAME", "READY", "PHASE", "AGE"], "{screen}");
+        assert!(screen.contains("True"), "{screen}");
+    }
+    Some((shown, lists(&s) - shown))
+}
+
+#[test]
+fn custom_resources_follow_the_watch_without_listing_again() {
+    let Some((_, again)) = gear_lists(3, 3, &[]) else {
+        return;
+    };
+    assert_eq!(again, 0);
+}
+
+/// The measurement of docs/performance.md; without the right to read the
+/// definition the server's Table is listed, as for every kind before.
+#[test]
+#[ignore = "a measurement: run with --ignored --nocapture"]
+fn lists_of_a_large_custom_resource() {
+    for (what, deny) in [
+        ("watch and printer columns", &[][..]),
+        ("server Table", &["get:customresourcedefinitions"][..]),
+    ] {
+        if let Some((shown, again)) = gear_lists(5000, 20, deny) {
+            eprintln!("{what}: {shown} list requests to show, {again} more for 20 changes");
+        }
+    }
+}

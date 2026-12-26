@@ -49,7 +49,7 @@ pub(super) struct OpenPalette {
 pub(super) type MixedStores = Vec<(Gvr, Arc<Mutex<Store>>)>;
 
 /// One watch per namespace of `scope`, merged.
-pub(super) fn watch(
+pub(crate) fn watch(
     mgr: &ReflectorManager,
     gvr: &Gvr,
     scope: &Namespaces,

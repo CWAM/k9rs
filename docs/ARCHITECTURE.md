@@ -130,7 +130,8 @@ type; the conversion happens only in `k9rs-kube` and, via RFC 3339 strings, in
  k9rs (bin)     live::run — one task per open table view
     │            ├─ client-side RowFilter (label selector / node / owner / pod)
     │            ├─ Descriptor::render(&Value, RenderCtx{metrics}) -> Row
-    │            │   (kinds without a descriptor: server-side Table, refetched on change)
+    │            │   (kinds without a descriptor: a custom resource takes its columns from its
+    │            │    definition and follows the watch; others list the server-side Table on change)
     │            ├─ CPU/MEM columns presented as ColumnKind::Cpu/Memory
     │            └─ batches Init…InitDone → Reset, Apply → Upsert, Delete → Delete per 50 ms
     ▼

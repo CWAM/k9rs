@@ -400,8 +400,9 @@ fn server_table_fallback() {
             ("NAMESPACE", false),
             ("NAME", false),
             ("REPLICAS", false),
-            ("AGE", false),
-            ("SELECTOR", true)
+            ("SELECTOR", true),
+            // As k9s, wherever the server puts it.
+            ("AGE", false)
         ]
     );
     let rows: Vec<Row> = t

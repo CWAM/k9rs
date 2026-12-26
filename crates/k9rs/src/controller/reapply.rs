@@ -58,7 +58,16 @@ impl AppController {
         let source = desc
             .as_ref()
             .map_or(DataSource::ServerTable, |d| d.source());
-        let sub = nav::watch(mgr, &data_gvr, listed, source != DataSource::Full);
+        // Custom resources have a group with a dot in it.
+        let custom = (desc.is_none() && data_gvr.group.contains('.')).then(|| live::CustomWatch {
+            reflectors: mgr.clone(),
+            listed: listed.clone(),
+        });
+        let sub = if custom.is_some() {
+            multi::Watch::idle()
+        } else {
+            nav::watch(mgr, &data_gvr, listed, source != DataSource::Full)
+        };
         let metrics = nav::metrics(live, desc.as_deref(), &data_gvr, listed);
         // The nodes view fills its PODS column from a full pods watch (spec.nodeName
         // is not in metadata); the subscription is dropped with the view.
@@ -84,6 +93,7 @@ impl AppController {
             filter: opened.filter.clone(),
             containers_of,
             sub,
+            custom,
             metrics,
             pods,
             forwards: Some(self.marks.subscribe()),

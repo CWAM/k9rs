@@ -8,6 +8,9 @@
 //! | `.a[0]` | array index |
 //! | `.a[*].b` / `.a.*` | every element / value (results are joined by the caller) |
 //! | `.metadata.labels['app.kubernetes.io/name']` | quoted key (`'` or `"`) |
+//! | `.metadata.labels.app\.kubernetes\.io/name` | escaped dot in a key |
+//! | `.a[-1]` | index from the end |
+//! | `.status.conditions[?(@.type=="Ready")].status` | elements whose field is (`==`) or is not (`!=`) a literal |
 
 use std::fmt;
 
@@ -34,7 +37,56 @@ impl std::error::Error for PathError {}
 enum Seg {
     Field(Box<str>),
     Index(usize),
+    FromEnd(usize),
     Wildcard,
+    Filter(Box<Filter>),
+}
+
+/// `?(@<path> == <literal>)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Filter {
+    path: Path,
+    equals: bool,
+    literal: Value,
+}
+
+impl Filter {
+    fn matches(&self, v: &Value) -> bool {
+        // A missing field matches neither comparison.
+        self.path
+            .first(v)
+            .is_some_and(|found| (*found == self.literal) == self.equals)
+    }
+}
+
+/// The filter at the start of `rest` (which follows `[`), and how much of
+/// `rest` it takes, the closing `]` included.
+fn parse_filter(rest: &str) -> Option<(Filter, usize)> {
+    let body = rest.strip_prefix("?(")?;
+    let mut quote = None;
+    let end = body.char_indices().find_map(|(i, c)| {
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == ')' => return Some(i),
+            _ => {}
+        }
+        None
+    })?;
+    body[end + 1..].strip_prefix(']')?;
+    let condition = body[..end].trim().strip_prefix('@')?;
+    let at = condition.find("==").or_else(|| condition.find("!="))?;
+    let literal = condition[at + 2..].trim();
+    let literal = match literal.strip_prefix('\'') {
+        Some(quoted) => Value::String(quoted.strip_suffix('\'')?.to_owned()),
+        None => serde_json::from_str(literal).ok()?,
+    };
+    let filter = Filter {
+        path: Path::parse(&condition[..at]).ok()?,
+        equals: condition[at..].starts_with("=="),
+        literal,
+    };
+    Some((filter, 2 + end + 2))
 }
 
 /// A parsed path expression. Cheap to evaluate; parse once, evaluate many times.
@@ -63,12 +115,18 @@ impl Path {
             match b[i] {
                 b'.' => {
                     i += 1;
-                    let start = i;
+                    let mut name = String::new();
+                    let mut start = i;
                     while i < b.len() && b[i] != b'.' && b[i] != b'[' {
+                        if b[i] == b'\\' && b.get(i + 1) == Some(&b'.') {
+                            name.push_str(&s[start..i]);
+                            start = i + 1;
+                            i += 1;
+                        }
                         i += 1;
                     }
-                    let name = &s[start..i];
-                    match name {
+                    name.push_str(&s[start..i]);
+                    match name.as_str() {
                         "" => return Err(err("empty field name")),
                         "*" => segs.push(Seg::Wildcard),
                         _ => segs.push(Seg::Field(name.into())),
@@ -89,11 +147,20 @@ impl Path {
                             }
                             1 + end + 2
                         }
+                        Some(b'?') => {
+                            let (filter, len) =
+                                parse_filter(rest).ok_or_else(|| err("unsupported filter"))?;
+                            segs.push(Seg::Filter(Box::new(filter)));
+                            len
+                        }
                         _ => {
                             let end = rest.find(']').ok_or_else(|| err("missing ']'"))?;
                             let inner = rest[..end].trim();
                             if inner == "*" {
                                 segs.push(Seg::Wildcard);
+                            } else if let Some(n) = inner.strip_prefix('-') {
+                                let n = n.parse().map_err(|_| err("bad array index"))?;
+                                segs.push(Seg::FromEnd(n));
                             } else {
                                 let n = inner.parse().map_err(|_| err("bad array index"))?;
                                 segs.push(Seg::Index(n));
@@ -114,7 +181,9 @@ impl Path {
                 _ => return Err(err("unexpected character")),
             }
         }
-        let wildcard = segs.contains(&Seg::Wildcard);
+        let wildcard = segs
+            .iter()
+            .any(|s| matches!(s, Seg::Wildcard | Seg::Filter(_)));
         Ok(Self { segs, wildcard })
     }
 
@@ -147,6 +216,10 @@ impl Path {
                         Value::Object(o) => next.extend(o.values()),
                         _ => {}
                     },
+                    Seg::Filter(filter) => {
+                        let items = v.as_array().into_iter().flatten();
+                        next.extend(items.filter(|i| filter.matches(i)));
+                    }
                     other => next.extend(step(v, other)),
                 }
             }
@@ -160,7 +233,11 @@ fn step<'a>(v: &'a Value, seg: &Seg) -> Option<&'a Value> {
     match seg {
         Seg::Field(f) => v.get(&**f),
         Seg::Index(i) => v.get(*i),
-        Seg::Wildcard => None,
+        Seg::FromEnd(n) => {
+            let a = v.as_array()?;
+            a.get(a.len().checked_sub(*n)?)
+        }
+        Seg::Wildcard | Seg::Filter(_) => None,
     }
 }
 
@@ -206,6 +283,32 @@ mod tests {
         assert_eq!(got, vec![json!("a"), json!("b")]);
         let p = Path::parse(".metadata.labels.*").unwrap();
         assert_eq!(p.select(&o).len(), 2);
+    }
+
+    #[test]
+    fn filters_escapes_and_indexes_from_the_end() {
+        for (expr, want) in [
+            (
+                ".spec.containers[?(@.name==\"b\")].image",
+                Some(json!("i2")),
+            ),
+            (
+                ".spec.containers[?(@.name != 'a')].image",
+                Some(json!("i2")),
+            ),
+            (".spec.containers[?(@.name==\"z\")].image", None),
+            (".spec.containers[-1].name", Some(json!("b"))),
+            (".spec.containers[-3].name", None),
+            (
+                r".metadata.labels.app\.kubernetes\.io/name",
+                Some(json!("web")),
+            ),
+        ] {
+            assert_eq!(one(expr), want, "{expr}");
+        }
+        for bad in [".a[?(@.b)]", ".a[?(@.b==)]", ".a[?(@.b=='x']"] {
+            assert!(Path::parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

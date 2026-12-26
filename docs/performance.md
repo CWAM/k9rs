@@ -112,6 +112,24 @@ within the noise. The mimalloc runs were made later than the others, on the
 branch after merging `main`. The binary grows by 0.3 MiB. `k9rs-mcp` and the
 library crates keep the system allocator.
 
+## Custom resources follow the watch (wave 14)
+
+A kind without a descriptor was shown from the server's `Table`, listed again
+after every change (paged, at most once per interval). A custom resource now
+takes its columns from `additionalPrinterColumns` of its definition and its
+rows from a watch of whole objects. 5 000 objects in the fake API, one of them
+changed 20 times, a second apart (`cargo test -p k9rs-e2e --test it
+lists_of_a_large -- --ignored --nocapture`):
+
+| `list` requests (each page of 500 counts) | To show the table | For 20 changes |
+|---|--:|--:|
+| Server `Table` (before; still so where the definition cannot be read) | 30 | 200 |
+| Watch and printer columns | 10 | 0 |
+
+The price is that whole objects are downloaded and kept, as for pods. Kinds with
+no definition (built-ins without a descriptor, aggregated APIs) and columns
+whose `jsonPath` is not supported still use the server's `Table`.
+
 ## Where the time and memory still go
 
 * About 9 KiB of RSS per pod at 50 000 after loading. The parts were not
