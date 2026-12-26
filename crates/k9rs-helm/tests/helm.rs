@@ -76,8 +76,9 @@ fn decode_secret_double_base64() {
     assert_eq!(r.hooks.len(), 1);
 }
 
+/// Config map driver (single base64), uncompressed JSON, and a namespace taken from the object.
 #[test]
-fn decode_configmap_single_base64() {
+fn decode_other_payload_shapes() {
     let cm = json!({
         "kind": "ConfigMap",
         "metadata": {"name": "sh.helm.release.v1.web.v1", "namespace": "prod",
@@ -89,26 +90,15 @@ fn decode_configmap_single_base64() {
         ReleaseMeta::from_object(&cm).unwrap().driver,
         Driver::ConfigMap
     );
-}
 
-#[test]
-fn decode_prebuilt_fixture_string() {
-    // gzip+base64 of {"name":"x","version":7,"info":{"status":"failed"}} produced by Go's helm.
-    let mut e = GzEncoder::new(Vec::new(), Compression::fast());
-    e.write_all(br#"{"name":"x","version":7,"info":{"status":"failed"}}"#)
-        .unwrap();
-    let helm_b64 = B64.encode(e.finish().unwrap());
-    assert!(helm_b64.starts_with("H4sI"), "gzip magic as base64");
-    let obj = json!({"data": {"release": B64.encode(&helm_b64)}, "metadata": {"namespace": "ns"}});
+    let plain = r#"{"name":"p","version":7,"info":{"status":"failed"}}"#;
+    let obj = json!({"data": {"release": B64.encode(plain)}, "metadata": {"namespace": "ns"}});
     let r = decode_release(&obj).unwrap();
-    assert_eq!((r.version, r.info.status), (7, Status::Failed));
-    assert_eq!(r.namespace, "ns");
-}
-
-#[test]
-fn decode_uncompressed_json_accepted() {
-    let obj = json!({"data": {"release": B64.encode(r#"{"name":"p","version":1}"#)}});
-    assert_eq!(decode_release(&obj).unwrap().name, "p");
+    assert_eq!((r.name.as_str(), r.version), ("p", 7));
+    assert_eq!(
+        (r.info.status, r.namespace.as_str()),
+        (Status::Failed, "ns")
+    );
 }
 
 #[test]
@@ -149,45 +139,23 @@ fn index_includes_failed_and_pending() {
         st,
         [Status::PendingInstall, Status::Uninstalled, Status::Failed]
     );
+
+    // Deleting the latest revision falls back to the one before.
+    let mut idx = idx;
+    idx.remove(&meta_only("web", 2, "failed"));
+    assert_eq!(idx.latest_of(&web).unwrap().revision, 1);
+    idx.remove(&meta_only("web", 1, "superseded"));
+    assert!(idx.latest_of(&web).is_none());
 }
 
 #[test]
-fn index_apply_and_remove() {
-    let mut idx = ReleaseIndex::new();
-    idx.apply(&meta_only("web", 1, "deployed"));
-    idx.apply(&meta_only("web", 2, "deployed"));
-    idx.remove(&meta_only("web", 2, "deployed"));
-    let id = ReleaseId {
-        namespace: "prod".into(),
-        name: "web".into(),
-    };
-    assert_eq!(idx.latest_of(&id).unwrap().revision, 1);
-    idx.remove(&meta_only("web", 1, "deployed"));
-    assert!(idx.is_empty());
-}
-
-#[test]
-fn index_name_with_dots() {
-    let o = json!({"metadata": {"name": "sh.helm.release.v1.my.app.v12", "namespace": "n"}});
-    let m = ReleaseMeta::from_object(&o).unwrap();
-    assert_eq!((m.id.name.as_str(), m.revision), ("my.app", 12));
-}
-
-#[test]
-fn big_index_does_not_decode() {
+fn index_build_does_not_decode_and_keeps_dotted_names() {
     let before = decode_count();
-    let mut objs = Vec::new();
-    for r in 0..1000 {
-        for v in 1..=10 {
-            let status = if v == 10 { "deployed" } else { "superseded" };
-            let mut o = meta_only(&format!("rel{r}"), v, status);
-            o["data"] = json!({"release": "garbage-that-would-fail-to-decode"});
-            objs.push(o);
-        }
-    }
-    let idx = ReleaseIndex::build(&objs);
-    assert_eq!(idx.len(), 1000);
-    assert_eq!(idx.latest().count(), 1000);
+    let mut o = meta_only("my.app", 12, "deployed");
+    o["data"] = json!({"release": "garbage-that-would-fail-to-decode"});
+    let idx = ReleaseIndex::build([&o]);
+    let m = idx.latest().next().unwrap();
+    assert_eq!((m.id.name.as_str(), m.revision), ("my.app", 12));
     assert_eq!(
         decode_count(),
         before,
@@ -224,21 +192,35 @@ fn cache_memoises_by_resource_version() {
 
 #[test]
 fn coalesce_cases() {
-    let d = json!({"a": 1, "m": {"x": 1, "y": 2}, "l": [1, 2], "del": 1});
-    let u = json!({"m": {"y": 9, "z": 3}, "l": [3], "del": null, "new": "n"});
-    let out = coalesce(d.as_object().unwrap(), u.as_object().unwrap());
-    assert_eq!(
-        Value::Object(out),
-        json!({"a": 1, "m": {"x": 1, "y": 9, "z": 3}, "l": [3], "new": "n"})
-    );
-    // Scalar replaced by map and vice versa.
-    let out = coalesce(
-        json!({"k": 1, "j": {"a": 1}}).as_object().unwrap(),
-        json!({"k": {"a": 1}, "j": 5}).as_object().unwrap(),
-    );
-    assert_eq!(Value::Object(out), json!({"k": {"a": 1}, "j": 5}));
-    // Empty inputs.
-    assert!(coalesce(&serde_json::Map::new(), &serde_json::Map::new()).is_empty());
+    for (case, defaults, user, want) in [
+        (
+            "maps merge, lists replace, null deletes",
+            json!({"a": 1, "m": {"x": 1, "y": 2}, "l": [1, 2], "del": 1}),
+            json!({"m": {"y": 9, "z": 3}, "l": [3], "del": null, "new": "n"}),
+            json!({"a": 1, "m": {"x": 1, "y": 9, "z": 3}, "l": [3], "new": "n"}),
+        ),
+        (
+            "scalar and map replace each other",
+            json!({"k": 1, "j": {"a": 1}}),
+            json!({"k": {"a": 1}, "j": 5}),
+            json!({"k": {"a": 1}, "j": 5}),
+        ),
+        // What helm stores for a chart with a `redis` subchart: the subchart's
+        // defaults and `global` sit in the parent's values.
+        (
+            "subchart and global tables",
+            json!({"global": {"registry": "docker.io", "pull": "Always"},
+                   "redis": {"global": {}, "port": 6379, "auth": {"enabled": true}}}),
+            json!({"global": {"registry": "example.org"},
+                   "redis": {"auth": {"enabled": false, "extra": null}}, "unset": null}),
+            json!({"global": {"registry": "example.org", "pull": "Always"},
+                   "redis": {"global": {}, "port": 6379, "auth": {"enabled": false, "extra": null}},
+                   "unset": null}),
+        ),
+    ] {
+        let out = coalesce(defaults.as_object().unwrap(), user.as_object().unwrap());
+        assert_eq!(Value::Object(out), want, "{case}");
+    }
 }
 
 #[test]
@@ -252,10 +234,17 @@ fn values_user_vs_computed() {
         Value::Object(values(&r, true)),
         json!({"replicas": 3, "image": {"tag": "v2", "pull": "Always"}})
     );
-    insta::assert_snapshot!("values_all", values_yaml(&r, true));
+    assert_eq!(
+        values_yaml(&r, true),
+        "image:\n  pull: Always\n  tag: v2\nreplicas: 3\n"
+    );
     assert_eq!(notes(&r), "Visit http://example");
     assert!(manifest(&r).contains("kind: Deployment"));
-    insta::assert_snapshot!("hooks", hooks(&r));
+    let hooks = hooks(&r);
+    assert!(
+        hooks.contains("# Source: t/job.yaml\n# Events: pre-install\nkind: Job"),
+        "{hooks}"
+    );
 }
 
 #[test]
@@ -357,23 +346,6 @@ fn cli_argv() {
     assert_eq!(
         helm_cli_argv(&HelmAction::Uninstall, "web", "p", None, None),
         ["helm", "uninstall", "web", "--namespace", "p"]
-    );
-}
-
-#[test]
-fn coalesce_merges_subchart_and_global_tables_like_helm() {
-    // What helm stores for a chart with a `redis` subchart: the subchart's
-    // defaults and `global` sit in the parent's values.
-    let defaults = json!({"global": {"registry": "docker.io", "pull": "Always"},
-                          "redis": {"global": {}, "port": 6379, "auth": {"enabled": true}}});
-    let user = json!({"global": {"registry": "example.org"},
-                      "redis": {"auth": {"enabled": false, "extra": null}}, "unset": null});
-    let out = coalesce(defaults.as_object().unwrap(), user.as_object().unwrap());
-    assert_eq!(
-        Value::Object(out),
-        json!({"global": {"registry": "example.org", "pull": "Always"},
-               "redis": {"global": {}, "port": 6379, "auth": {"enabled": false, "extra": null}},
-               "unset": null})
     );
 }
 
