@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::import::LOCK_FILE;
 use crate::k9s::{
     Aliases, ContextConfig, ContextConfigFile, HotKeys, Jumps, K9sSettings, KeymapFile, Plugins,
     Skin, Views,
@@ -479,24 +480,92 @@ pub fn read_only_mode(cli: bool, context: Option<bool>, global: bool) -> bool {
 /// does: what a front end without the TUI's `:readonly` asks before writing.
 /// Reads `config.yaml`, `K9RS_READ_ONLY` and the per-context file, and fails
 /// closed: a file that cannot be read may say `readOnly: true`.
+///
+/// While the user has never imported a k9s configuration (there is no
+/// `import.lock`), the one the first-run import would take is read too, as a
+/// layer below k9rs's own: it counts where k9rs's files say nothing about
+/// `readOnly`. Nothing is written.
 #[must_use]
 pub fn configured_read_only(env: &Env, cluster: &str, context: &str) -> Option<String> {
     let loaded = K9rsConfig::load(env);
     if let Some(w) = loaded.warnings.iter().find(|w| w.skipped) {
-        return Some(format!(
-            "a config file cannot be read ({}: {})",
-            w.file, w.message
-        ));
+        return Some(unreadable(&format!("{}: {}", w.file, w.message)));
     }
-    let context_setting = match config_dir_in(env) {
-        Some(dir) => match load_context_config(&dir, cluster, context) {
+    let dir = config_dir_in(env);
+    let mut context_setting = match &dir {
+        Some(dir) => match load_context_config(dir, cluster, context) {
             Ok(c) => c.and_then(|c| c.read_only),
-            Err(e) => return Some(format!("a config file cannot be read ({})", e.summary())),
+            Err(e) => return Some(unreadable(&e.summary())),
         },
         None => None,
     };
-    read_only_mode(false, context_setting, loaded.config.read_only)
-        .then(|| format!("the k9rs configuration sets readOnly: true for context {context:?}"))
+    let mut global = loaded.config.read_only;
+    let mut whose = "k9rs";
+    if !dir.as_ref().is_some_and(|d| d.join(LOCK_FILE).exists()) {
+        let k9s = match unimported_read_only(env, cluster, context) {
+            Ok(k9s) => k9s,
+            Err(e) => return Some(unreadable(&e)),
+        };
+        // What the k9rs files or the environment say wins.
+        let own_global = loaded
+            .path
+            .as_deref()
+            .and_then(|p| read_only_of(p).ok().flatten())
+            .is_some()
+            || env.var("K9RS_READ_ONLY").is_some();
+        let before = read_only_mode(false, context_setting, global);
+        context_setting = context_setting.or(k9s.context);
+        if !own_global {
+            global = k9s.global.unwrap_or(global);
+        }
+        if !before {
+            whose = "k9s (never imported)";
+        }
+    }
+    read_only_mode(false, context_setting, global)
+        .then(|| format!("the {whose} configuration sets readOnly: true for context {context:?}"))
+}
+
+fn unreadable(why: &str) -> String {
+    format!("a config file cannot be read ({why})")
+}
+
+/// What a k9s configuration says about `readOnly`.
+#[derive(Default)]
+struct ReadOnlySettings {
+    global: Option<bool>,
+    context: Option<bool>,
+}
+
+/// The `readOnly` settings of the k9s configuration found by the same scan as
+/// the first-run import.
+fn unimported_read_only(
+    env: &Env,
+    cluster: &str,
+    context: &str,
+) -> Result<ReadOnlySettings, String> {
+    let found = crate::import::discover(env);
+    let mut out = ReadOnlySettings::default();
+    if let Some(file) = found.k9s_dir.and_then(|d| d.config_file) {
+        out.global = read_only_of(&file).map_err(|e| e.summary())?;
+    }
+    // Compared as paths: the directory names are sanitized.
+    let path_of =
+        |cluster: &str, context: &str| context_config_path(Path::new(""), cluster, context);
+    let wanted = path_of(cluster, context);
+    if let Some(found) = found
+        .contexts
+        .iter()
+        .find(|c| path_of(&c.cluster, &c.context) == wanted)
+    {
+        out.context = read_only_of(&found.path).map_err(|e| e.summary())?;
+    }
+    Ok(out)
+}
+
+/// `k9s.readOnly` of a main or per-context config file, if it sets it.
+fn read_only_of(path: &Path) -> Result<Option<bool>, ConfigError> {
+    Ok(load_file::<ContextConfigFile>(path)?.value.k9s.read_only)
 }
 
 /// Load a skin by name from `<config dir>/skins/<name>.yaml`.
@@ -516,6 +585,45 @@ pub fn load_skin(config_dir: &Path, name: &str) -> Result<Loaded<Skin>, ConfigEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::Os;
+
+    #[test]
+    fn a_k9s_configuration_never_imported_can_forbid_changes() {
+        let home = tempfile::tempdir().expect("home");
+        let env = Env::new(Os::Linux, home.path());
+        let write = |rel: &str, text: &str| {
+            let path = home.path().join(rel);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        let forbidden = || configured_read_only(&env, "cl:1", "ctx");
+        assert_eq!(forbidden(), None);
+
+        write(".config/k9s/config.yaml", "k9s:\n  readOnly: true\n");
+        assert!(forbidden().expect("k9s global").contains("never imported"));
+        // Declining the import writes a k9rs config that sets nothing.
+        write(".config/k9rs/config.yaml", "k9rs: {}\n");
+        assert!(forbidden().is_some());
+        // k9rs's own word wins.
+        write(".config/k9rs/config.yaml", "k9s:\n  readOnly: false\n");
+        assert_eq!(forbidden(), None);
+        std::fs::remove_file(home.path().join(".config/k9rs/config.yaml")).expect("remove");
+        let k9s_context = ".local/share/k9s/clusters/cl-1/ctx/config.yaml";
+        write(k9s_context, "k9s:\n  readOnly: false\n");
+        assert_eq!(forbidden(), None, "the context's setting beats the global");
+        write(".config/k9s/config.yaml", "k9s:\n  readOnly: false\n");
+        write(k9s_context, "k9s:\n  readOnly: true\n");
+        assert!(forbidden().is_some(), "k9s context");
+        write(k9s_context, "k9s: [\n");
+        assert!(forbidden().expect("broken").contains("cannot be read"));
+        // Once imported, k9s's files are no longer consulted.
+        write(".config/k9rs/import.lock", "");
+        assert_eq!(forbidden(), None);
+        assert!(
+            !home.path().join(".config/k9rs/config.yaml").exists(),
+            "nothing written"
+        );
+    }
 
     #[test]
     fn a_refresh_rate_that_is_no_duration_is_ignored() {

@@ -897,6 +897,29 @@ async fn configured_read_only_overrules_allow_write() {
     assert!(f.client.tool_names().await.contains(&"delete".to_owned()));
 }
 
+/// A k9s configuration that was never imported into k9rs still forbids writes.
+#[tokio::test]
+async fn read_only_of_an_unimported_k9s_config_overrules_allow_write() {
+    let home = tempfile::tempdir().unwrap();
+    let env = Env::new(Os::Linux, home.path());
+    let k9s = home.path().join(".config/k9s");
+    std::fs::create_dir_all(&k9s).unwrap();
+    std::fs::write(k9s.join("config.yaml"), "k9s:\n  readOnly: true\n").unwrap();
+    let mut f = start(
+        &[],
+        ServerOptions {
+            config_env: env,
+            ..writable()
+        },
+    )
+    .await;
+    assert!(!f.client.tool_names().await.contains(&"delete".to_owned()));
+    assert!(
+        !home.path().join(".config/k9rs").exists(),
+        "nothing written"
+    );
+}
+
 /// SEC-5: `confirm` is the model's word; a namespace also needs its name.
 #[tokio::test]
 async fn high_blast_radius_deletes_need_the_name_repeated() {

@@ -211,8 +211,12 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
   to stderr; it is checked again on every write, so locking a context also
   stops a running server. A config file that cannot be read counts as
   read-only. There is no override flag, and `allowReadOnlyOverride` does not
-  apply: to allow writes, change the configuration. A k9s configuration that
-  was never imported into k9rs is not read.
+  apply: to allow writes, change the configuration.
+* **A k9s configuration that was never imported counts too.** While k9rs has
+  no `import.lock` (the k9s import was never run, or was declined), `readOnly`
+  of the k9s `config.yaml` and per-context files, found as the first-run import
+  finds them, is read as a layer below k9rs's own: it applies where k9rs's
+  files and `K9RS_READ_ONLY` say nothing. Nothing is written.
 * **`confirm: true`** is required on every mutating call. It is a guard against
   accidents, not against a determined model: the model supplies the argument.
   Keep your client's per-tool approval on for the ✎ tools.
