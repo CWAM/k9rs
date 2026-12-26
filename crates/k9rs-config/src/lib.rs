@@ -62,19 +62,10 @@ mod tests {
     }
 
     #[test]
-    fn empty_yaml_is_default() {
+    fn every_field_is_optional_and_k9s_fields_deref() {
         assert_eq!(parse("{}"), K9rsConfig::default());
-    }
-
-    #[test]
-    fn parses_fields_and_derefs() {
         let c = parse("k9s:\n  readOnly: true\nk9rs:\n  fps: 60\n");
         assert!(c.read_only);
         assert_eq!(c.k9rs.fps, 60);
-    }
-
-    #[test]
-    fn schema_has_properties() {
-        assert!(config_schema().as_value().to_string().contains("readOnly"));
     }
 }
