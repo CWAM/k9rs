@@ -10,6 +10,7 @@ use k9rs_core::fs::write_atomic;
 use std::fmt::Write as _;
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -143,6 +144,30 @@ impl Drop for Lock {
     }
 }
 
+/// A lock is held for one read and write; one this old was left by a process
+/// that was killed. `kubectl`'s lock holds nothing that says whose it is.
+const STALE_LOCK: Duration = Duration::from_secs(60);
+
+fn take_lock(lock: &Path) -> std::io::Result<()> {
+    let create = || {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(lock)
+            .map(drop)
+    };
+    let held = match create() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => e,
+        done => return done,
+    };
+    let age = std::fs::symlink_metadata(lock).and_then(|m| m.modified());
+    if age.is_ok_and(|at| at.elapsed().is_ok_and(|a| a > STALE_LOCK)) {
+        std::fs::remove_file(lock)?;
+        return create();
+    }
+    Err(held)
+}
+
 fn rewrite(path: &Path, context: &str) -> Result<(), SyncError> {
     let io = |e| SyncError::Io(path.to_owned(), e);
     // Write through a symlink rather than replacing it.
@@ -150,11 +175,7 @@ fn rewrite(path: &Path, context: &str) -> Result<(), SyncError> {
     let mut lock = real.clone().into_os_string();
     lock.push(".lock");
     let lock = PathBuf::from(lock);
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&lock)
-        .map_err(|e| SyncError::Io(lock.clone(), e))?;
+    take_lock(&lock).map_err(|e| SyncError::Io(lock.clone(), e))?;
     let _lock = Lock(lock);
 
     let text = std::fs::read_to_string(&real).map_err(io)?;
@@ -190,6 +211,22 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, text).expect("write");
         p
+    }
+
+    /// SEC-12: a lock left by a killed process does not block for good.
+    #[test]
+    fn a_stale_lock_is_broken_and_a_fresh_one_is_not() {
+        let d = tempfile::tempdir().expect("tempdir");
+        let p = file(d.path(), "config", CONFIG);
+        let lock = file(d.path(), "config.lock", "");
+        assert!(rewrite(&p, "true").is_err(), "someone is writing");
+        std::fs::File::options()
+            .write(true)
+            .open(&lock)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now() - 2 * STALE_LOCK))
+            .expect("age the lock");
+        rewrite(&p, "true").expect("stale lock");
+        assert!(!lock.exists());
     }
 
     #[test]
