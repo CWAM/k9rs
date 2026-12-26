@@ -87,6 +87,8 @@ pub struct Options {
     pub deny: Vec<String>,
     /// Delay between lines of a followed pod log.
     pub log_interval: Duration,
+    /// The Kubernetes minor version `/version` reports (`1.<minor>`).
+    pub minor: u32,
 }
 
 impl Default for Options {
@@ -100,6 +102,7 @@ impl Default for Options {
             controllers: false,
             deny: vec![],
             log_interval: Duration::from_millis(500),
+            minor: 35,
         }
     }
 }
@@ -135,6 +138,7 @@ impl FakeApi {
             store: store.clone(),
             deny: deny.clone(),
             log_interval: opts.log_interval,
+            minor: opts.minor,
         });
         let app = axum::Router::new()
             .fallback(http::handle)

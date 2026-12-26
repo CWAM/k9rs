@@ -98,7 +98,8 @@ fn the_k9s_keys() {
     s.term.expect("RESTARTS");
     s.term.send("-");
     s.term.expect("UP-TO-DATE");
-    // ctrl-s saves the table.
+    // ctrl-s saves the table (once its rows are there: the header comes first).
+    s.term.expect("web ");
     s.term.send("\x13");
     s.term.expect("saved ");
     let dir = home.join("state/k9rs/screen-dumps/k9rs-fake/k9rs-fake");

@@ -83,8 +83,9 @@ artifacts = [
 ]
 
 # `cargo binstall k9rs` downloads the cargo-dist archives (see docs/RELEASING.md).
-# Archive names: `{ name }-{ target }.tar.xz` (unix) and `.zip` (windows), each with
-# a top-level `{ name }-{ target }/` folder holding the binary.
+# Archive names: `{ name }-{ target }.tar.xz` (unix) and `.zip` (windows). The
+# tarballs have a top-level `{ name }-{ target }/` folder holding the binary; the
+# zip is flat (cargo-dist 0.34).
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
 bin-dir = "{ name }-{ target }/{ bin }{ binary-ext }"
@@ -92,4 +93,5 @@ pkg-fmt = "txz"
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
+bin-dir = "{ bin }{ binary-ext }"
 

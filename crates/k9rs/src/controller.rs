@@ -57,8 +57,10 @@ mod panes;
 mod pins;
 mod reapply;
 mod recall;
+mod related;
 use extras::Extra;
 mod settings;
+mod version;
 pub use settings::ConfigSource;
 mod nav;
 
@@ -792,6 +794,7 @@ impl AppController {
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
         self.report_partial_discovery();
+        self.warn_unsupported_version();
         Ok(())
     }
 
@@ -1946,6 +1949,12 @@ impl AppController {
             Intent::Events => self.open_events(&gvr, &obj),
             // Copying needs only the clipboard; the root does it.
             Intent::Copy => {}
+            Intent::ShowNode => self.show_node(&obj).await,
+            Intent::ShowForwards => {
+                self.show_forwards(&gvr, &obj, in_containers.then_some(name.as_str()));
+            }
+            Intent::JumpOwner => self.jump_owner(&obj).await,
+            Intent::ReplicaSets => self.show_replica_sets(&obj).await,
         }
     }
 

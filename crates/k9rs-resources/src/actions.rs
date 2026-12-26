@@ -6,8 +6,9 @@
 //! `k9rs_kube::ops` function; it never decides availability itself — it asks
 //! [`available_actions`].
 //!
-//! Read-only mode is applied in exactly one place: [`available_actions`]
-//! drops every `mutating` action when `read_only` is set.
+//! In read-only mode [`available_actions`] drops every `mutating` action, so
+//! none is offered. That is not the only guard: a front end checks the live
+//! mode again right before it changes anything (the TUI's `Io::writable`).
 
 use k9rs_core::Gvr;
 
@@ -161,6 +162,18 @@ pub static ACTIONS: &[ActionDef] = &[
     def("drain", "Drain", &["r"], C::Drain, "patch")
         .mutating(Confirm::TypeName)
         .dangerous(),
+    // Read-only navigation between related objects (k9s' `o`, `f`, `shift-j`
+    // and `z`).
+    def("show_node", "Show node", &["o"], C::Yaml, "get").on(&["pods"]),
+    def(
+        "show_forwards",
+        "Show port-forwards",
+        &["f"],
+        C::PortForward,
+        "get",
+    ),
+    def("jump_owner", "Jump owner", &["shift-j"], C::Yaml, "get"),
+    def("replicasets", "ReplicaSets", &["z"], C::Yaml, "get").on(&["deployments"]),
 ];
 
 /// Why an action is shown but cannot run.

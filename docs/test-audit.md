@@ -279,3 +279,30 @@ Feature to scenario; names are `module::test` under `crates/k9rs-e2e/tests/it/`.
 | Xray actions | `pty_helm_xray_diff::xray_nodes_take_the_keys_of_table_rows` |
 | Last-applied diff | `pty_helm_xray_diff::the_last_applied_diff_is_live_and_names_field_owners` |
 | `:diff` across namespaces and contexts | `pty_helm_xray_diff::diffs_compare_objects_across_namespaces_and_contexts` |
+
+## After the audit (2026-12-26, main 2df7058)
+
+Same machine and commands as the baseline, measured by the orchestrator after the four
+auditors' branches were merged (auditors: PTY/e2e, app+config+plugin, TUI+filter, libraries).
+Read-only review agents were running beside the clean CI run, so its time is a little high.
+
+| | Baseline | After consolidation | After the audit |
+|---|---:|---:|---:|
+| Test functions listed (`--list`) | 1095 | 1095 | 722 (−34 %) |
+| of which PTY (k9rs-e2e) | 165 | 165 | 62 |
+| Ignored | 4 | 4 | 6 |
+| Test executables | 66 | 26 | 26 |
+| `cargo xtask ci`, clean | 602 s | 519 s | 393 s |
+| Warm `cargo test --workspace`, two runs | 267 / 222 s | 193 / 199 s | 113 / 61 s |
+| Target dir after CI | 4.1 GiB | 3.2 GiB | 3.2 GiB |
+| Line coverage (llvm-cov, all tests) | 90.77 % | 90.79 % | 90.43 % |
+
+The VM's speed varies between sessions (see above), so compare times within a column
+pair with care; the test count and coverage are exact.
+
+Coverage per crate after the audit (llvm-cov, all tests): k9rs 90.88, k9rs-config 89.20,
+k9rs-core 97.80, k9rs-fakeapi 84.00, k9rs-filter 98.41, k9rs-helm 95.53, k9rs-kube 92.59,
+k9rs-mcp 93.44, k9rs-plugin 97.04, k9rs-resources 95.01, k9rs-testkit 93.75, k9rs-tui 93.47.
+The largest drops are k9rs-tui (−0.50: unasserted colour mappings) and k9rs-filter (−0.65);
+no crate lost more than 1 point. The auditors' own reports list what they kept on purpose
+(safety rules, k9s compatibility, fixed bugs) and what they flagged.

@@ -638,6 +638,10 @@ const IMPLEMENTED: &[&str] = &[
     "debug",
     "transfer",
     "create",
+    "show_node",
+    "show_forwards",
+    "jump_owner",
+    "replicasets",
 ];
 
 /// The `gvr_string` plugin scopes match against.

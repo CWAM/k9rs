@@ -19,7 +19,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
   k9rs-config    ─► core
   k9rs-core, k9rs-filter ─► nothing in the workspace
 
-  test and tooling: k9rs-testkit, k9rs-fakeapi, k9rs-fakeapi (filter, core), k9rs-e2e (k9rs, kube, core, fakeapi), xtask (config)
+  test and tooling: k9rs-testkit, k9rs-fakeapi (filter, core), k9rs-e2e (k9rs, kube, core, fakeapi), xtask (k9rs, config)
 ```
 
 | Crate | What it owns | Rule |
@@ -37,7 +37,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | `k9rs-testkit` | Snapshot and mock-client helpers | Dev-dependency only. |
 | `k9rs-fakeapi` | In-memory API server | Tests and `cargo xtask demo`. |
 | `k9rs-e2e` | End-to-end and PTY tests | Not published. |
-| `xtask` | `ci`, `e2e`, `bench`, `demo`, `schema` | Not published. |
+| `xtask` | `ci`, `e2e`, `bench`, `demo`, `schema`, `completions`, `man`, `licenses` | Not published. |
 
 ## Where each feature lives
 
@@ -65,9 +65,9 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Diff | `resources::diff` | `bin::diff_view` |
 | k9s import, migrations | `config::import`, `config::migrate` | `bin::import_ui`, `bin::startup` |
 | MCP | `kube`, `resources` | `mcp` |
-
-Built but not wired into the TUI: the chart widgets (`tui::charts`) and capacity
-report (`resources::capacity`).
+| Pulses, capacity | `resources::capacity` | `tui::charts`, `bin::pulses`, `bin::capacity_view` |
+| Related objects (`o`, `f`, `shift-j`, `z`) | `resources::actions` | `bin::controller::related` |
+| Config and kubeconfig watching | `config` | `bin::kubeconfig_watch` |
 
 ## Files on disk
 
@@ -160,8 +160,11 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
 * Keys a view does not bind come back to `Root`, which handles view keys
   (`y d l p x c q`) and sends the rest to the controller, where the action
   table (`resources::actions`) and plugins decide.
-* **Read-only** (`--readonly`, `k9s.readOnly`) removes mutating actions in one
-  place, `available_actions`.
+* **Read-only** (`--readonly`, `k9s.readOnly`, per context; precedence in
+  `k9rs_config::read_only_mode`, shared with the MCP server) removes mutating
+  actions in `available_actions`. Every flow that changes the cluster, those
+  outside the action table included, also asks `actions::Io::writable` after its
+  last dialog; a new one must too.
 * **Errors** never panic: they go to the flash line; a failed connect shows the
   contexts table plus the error and `q` still quits.
 
@@ -205,9 +208,8 @@ actions, which are queued rather than handled recursively.
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |
 | Crossterm → `Action` mapping | `k9rs_tui::input` |
 
-If you are about to write a second one of these, extend the owner instead. Not
-yet single-owner: there is no file-watch service at all, and the metrics-sample
-conversion is written in both `bin::live` and `k9rs-mcp`.
+If you are about to write a second one of these, extend the owner instead. File
+watching is `bin::kubeconfig_watch`, which config files use too.
 
 ## Testing
 

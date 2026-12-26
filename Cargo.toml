@@ -19,7 +19,6 @@ k9rs-config = { path = "crates/k9rs-config", version = "0.0.1" }
 k9rs-resources = { path = "crates/k9rs-resources", version = "0.0.1" }
 k9rs-helm = { path = "crates/k9rs-helm", version = "0.0.1" }
 k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
-k9rs-mcp = { path = "crates/k9rs-mcp", version = "0.0.1" }
 k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
 k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
 k9rs-testkit = { path = "crates/k9rs-testkit", version = "0.0.1" }
@@ -52,7 +51,6 @@ rmcp = { version = "3.16", default-features = false, features = ["server", "tran
 # text / data
 base64 = "0.22"
 flate2 = "1"
-globset = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_ignored = "0.1"
 percent-encoding = "2"
@@ -71,7 +69,6 @@ jaq-core = "3.1"
 jaq-json = { version = "2.0", features = ["sync"] }
 jaq-std = "3.0"
 jiff = "1"
-compact_str = { version = "0.9", features = ["serde"] }
 unicode-width = "0.2"
 
 # app plumbing
@@ -150,5 +147,8 @@ targets = [
     "x86_64-pc-windows-msvc",
 ]
 checksum = "sha256"
+# Next to the licence files dist adds itself: the notices of the dependencies
+# (`cargo xtask licenses`).
+include = ["COPYING", "THIRD-PARTY-LICENSES.md"]
 install-path = "CARGO_HOME"
 github-build-setup = "../build-setup.yml"

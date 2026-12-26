@@ -851,6 +851,7 @@ impl Root {
             {
                 return self.copy_name(&selection);
             }
+            KeyCode::Char(c) if plain => self.related_intent(c, &press, &selection),
             _ => None,
         };
         if k.ctrl && k.code == KeyCode::Char('o') && !overridden && press.allows("table.explain") {
@@ -882,6 +883,10 @@ impl Root {
                     Intent::Events => "Events",
                     Intent::Drill => "Open",
                     Intent::Copy => "Copy",
+                    Intent::ShowNode => "Show node",
+                    Intent::ShowForwards => "Show port-forwards",
+                    Intent::JumpOwner => "Jump owner",
+                    Intent::ReplicaSets => "ReplicaSets",
                 };
                 return vec![Action::Status(crate::actions::no_row(what))];
             }
@@ -889,6 +894,30 @@ impl Root {
         };
         let _ = self.ctl.send(msg);
         Vec::new()
+    }
+
+    /// The k9s keys that lead to a related object. `None` where the row's
+    /// kind has no such action, so that a plugin can have the key.
+    fn related_intent(&self, key: char, press: &Press, selection: &Selection) -> Option<Intent> {
+        let (id, intent) = match key {
+            'o' => ("show_node", Intent::ShowNode),
+            'f' => ("show_forwards", Intent::ShowForwards),
+            'J' => ("jump_owner", Intent::JumpOwner),
+            'z' => ("replicasets", Intent::ReplicaSets),
+            _ => return None,
+        };
+        let view = self.top_gvr()?;
+        let row_kind = selection
+            .key
+            .as_ref()
+            .and_then(|k| multi::row_kind(view, k));
+        // A tree node knows its own kind; a row of a mixed view says it.
+        let resource = match (row_kind, self.top().map(|v| v.kind), &selection.key) {
+            (Some(kind), ..) => kind.rsplit('/').next().unwrap_or(kind),
+            (None, Some(Kind::Tree), Some(k)) => k.gvr.resource.as_str(),
+            _ => view.resource.as_str(),
+        };
+        (press.allows(id) && self.keys.applies(id, resource)).then_some(intent)
     }
 
     /// A key the user's files give a meaning to: it wins over the views' own

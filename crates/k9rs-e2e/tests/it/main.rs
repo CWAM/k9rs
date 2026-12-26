@@ -15,6 +15,7 @@ mod pty_logs;
 mod pty_mixed;
 mod pty_pf;
 mod pty_rbac_views;
+mod pty_related;
 mod pty_tabs;
 mod pty_views;
 mod pty_workflows;
