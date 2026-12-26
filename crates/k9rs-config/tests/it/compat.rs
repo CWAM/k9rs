@@ -1,13 +1,10 @@
 #![allow(clippy::result_large_err)]
 //! Compatibility tests against k9s's own files (ADR-0005). Fixtures in
-//! `tests/fixtures/` are copied from k9s (Apache-2.0); the bulk tests read the
-//! full set from `/home/claude/k9s-src` when it exists and skip otherwise.
+//! `tests/fixtures/` are copied from k9s (Apache-2.0, see the README there).
 
 use std::path::{Path, PathBuf};
 
-use k9rs_config::k9s::{
-    Aliases, ContextConfigFile, HotKeys, Jumps, K9sFile, Plugins, SkinFile, Views,
-};
+use k9rs_config::k9s::{Aliases, ContextConfigFile, HotKeys, K9sFile, Plugins, SkinFile, Views};
 use k9rs_config::{load_file, parse_str};
 
 fn fx(name: &str) -> PathBuf {
@@ -23,15 +20,11 @@ fn load_skin(p: &Path) -> Result<k9rs_config::Loaded<SkinFile>, k9rs_config::Con
     )
 }
 
-fn k9s_src() -> Option<PathBuf> {
-    let p = PathBuf::from("/home/claude/k9s-src");
-    p.is_dir().then_some(p)
-}
-
 fn yaml_files(dir: &Path) -> Vec<PathBuf> {
     let mut v: Vec<_> = std::fs::read_dir(dir)
-        .map(|rd| rd.filter_map(Result::ok).map(|e| e.path()).collect())
-        .unwrap_or_default();
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|e| e.unwrap().path())
+        .collect();
     v.retain(|p| p.extension().is_some_and(|e| e == "yaml"));
     v.sort();
     v
@@ -135,50 +128,31 @@ fn fixture_skins_parse_or_fail_with_a_position() {
 }
 
 #[test]
-fn all_k9s_skins_and_testdata_parse() {
+fn every_k9s_skin_context_config_and_sample_file_parses() {
     // Plugin files are loaded by `k9rs-plugin`'s tests.
-    let Some(src) = k9s_src() else { return };
-    let files = yaml_files(&src.join("skins"));
-    assert!(files.len() >= 40, "found {}", files.len());
-    let (mut warned, mut total) = (0, 0);
-    for f in files {
-        let l = load_skin(&f).unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
+    let files = yaml_files(&fx("k9s/skins"));
+    assert_eq!(files.len(), 44);
+    let mut warned = 0;
+    for f in &files {
+        let l = load_skin(f).unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
         // A few shipped skins contain typos that k9s silently ignores
         // (e.g. `views.help`, `frame.crumb`); we report them as
         // warnings but must stay a small minority.
         warned += usize::from(!l.warnings.is_empty());
-        total += 1;
     }
     assert!(
-        warned * 3 <= total,
-        "{warned}/{total} skins produced warnings"
+        warned * 3 <= files.len(),
+        "{warned}/{} skins produced warnings",
+        files.len()
     );
-    let td = src.join("internal/config/testdata");
-    for f in yaml_files(&td.join("aliases")) {
-        load_file::<Aliases>(&f).unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
-    }
-    for f in yaml_files(&td.join("hotkeys")) {
-        load_file::<HotKeys>(&f).unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
-    }
-    for f in yaml_files(&td.join("views")) {
-        load_file::<Views>(&f).unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
-    }
-    for f in yaml_files(&td.join("configs")) {
-        // k9s_toast.yaml is intentionally malformed; it must never panic.
-        let _ = parse_str::<K9sFile>(
-            &f.display().to_string(),
-            &std::fs::read_to_string(&f).unwrap(),
-        );
-    }
-    for f in yaml_files(&td.join("skins")) {
-        let _ = load_skin(&f); // boarked.yaml is deliberately wrong
-    }
-    for f in yaml_files(&src.join("internal/config/data/testdata/configs")) {
+    let contexts = yaml_files(&fx("k9s/contexts"));
+    assert_eq!(contexts.len(), 5);
+    for f in contexts {
         load_file::<ContextConfigFile>(&f)
             .unwrap_or_else(|e| panic!("{}: {}", f.display(), e.summary()));
     }
-    // jumps schema example, if present.
-    let _ = load_file::<Jumps>(&td.join("jumps.yaml"));
+    load_file::<Aliases>(&fx("k9s/aliases-plain.yaml")).unwrap();
+    load_file::<K9sFile>(&fx("k9s/config-default.yaml")).unwrap();
 }
 
 #[test]
