@@ -187,8 +187,14 @@ fn warned_rows_are_marked_and_shift_e_follows_one_objects_events() {
         mark("crashloop") && !mark("db-0")
     };
     // In a table of one kind, then in a mixed one.
-    for view in [":pods\r", ":pods,deploy\r"] {
+    // `db-0` is on screen before the new table is, and a key pressed then is
+    // about the old one: wait for the new view itself.
+    for (view, shown) in [
+        (":pods\r", "pods(default)   pods(default)"),
+        (":pods,deploy\r", "pods,deploy(default)[7]"),
+    ] {
         s.term.send(view);
+        s.term.expect(shown);
         s.term.expect("db-0");
         s.term.expect_gone(" EV ");
         s.term.send("W");
