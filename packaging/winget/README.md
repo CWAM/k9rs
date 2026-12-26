@@ -2,8 +2,8 @@
 
 Three files for `K9rs.K9rs` (schema 1.6.0): `version`, `defaultLocale` and
 `installer`. The installer points at the portable zip that cargo-dist publishes
-for `x86_64-pc-windows-msvc`. The zip holds `k9rs-x86_64-pc-windows-msvc/k9rs.exe`,
-which is why `NestedInstallerFiles` names that path.
+for `x86_64-pc-windows-msvc`. The zip is flat (`k9rs.exe` at its
+root, unlike the tarballs), which is why `NestedInstallerFiles` names `k9rs.exe`.
 
 To publish after a release is tagged (see docs/RELEASING.md):
 

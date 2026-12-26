@@ -25,6 +25,14 @@ pub enum Intent {
     Decode,
     /// `shift-e`: the object's events.
     Events,
+    /// `o`: the node a pod runs on.
+    ShowNode,
+    /// `f`: the port-forwards, when the object has one.
+    ShowForwards,
+    /// `shift-j`: the object's owner.
+    JumpOwner,
+    /// `z`: the replica sets of a deployment.
+    ReplicaSets,
     /// `c`: copy the name (handled by the root, never sent on).
     Copy,
 }

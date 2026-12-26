@@ -231,7 +231,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - a list of active forwards with auto-reconnect
   - Pods, containers, services and workloads, the `PF` marker, k9s's port annotations (a service takes those of the pod behind it), several ports from one dialog, `:pf`, auto-reconnect and opt-in restore. Tested against the fake API, not a real cluster.
 - [ ] **Read-only mode,** enforced by the action table rather than per view (#4478), switchable in the UI (#2613). Actions you lack RBAC for are greyed out (`SelfSubjectAccessReview` cache).
-  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. A configured `readOnly` or `--readonly` cannot be switched off from the UI. Actions you lack RBAC for are greyed out in the footer and command palette and refused with a reason when pressed. Not run against a real cluster.
+  - *Partial:* enforced by the action table, with an RBAC cache; `:readonly` switches it at runtime and the per-context `readOnly` setting applies. `--readonly` cannot be switched off from the UI, nor can a configured `readOnly` unless `k9rs.allowReadOnlyOverride` or `K9RS_ALLOW_READONLY_OVERRIDE=1` allows it. Actions you lack RBAC for are greyed out in the footer and command palette and refused with a reason when pressed. Not run against a real cluster.
 - [ ] **Full k9s format support in the importer and runtime ([ADR-0005](adr/0005-k9s-config-compatibility.md)):**
   - `config.yaml` with per-context overrides, all 44 bundled skins, `aliases.yaml` and `hotkeys.yaml`
   - `views.yaml` custom columns from JSONPath, labels and annotations (#755, #605 — the most-wanted request), with exact GVR matching (#4465)

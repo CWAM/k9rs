@@ -25,16 +25,22 @@ source (Nix, crates.io, Docker).
 ## 0. Before anything: where the code lives
 
 Every packaging file says `https://github.com/k9rs/k9rs`. That is a
-placeholder. Pick the real home first, because hashes and URLs depend on it:
+placeholder that nobody here has claimed: whoever owns it controls what those
+URLs serve. **Claim the owner (or change it) before the repository, the README
+commands or any package is published.** Do it first also because hashes and
+URLs depend on it:
 
 - **A GitHub organization `k9rs`** (free; github.com → your avatar → *Your
   organizations* → *New organization*), so the URLs stay as they are. Or
 - **your own account**: replace `k9rs/k9rs` with `<you>/k9rs` everywhere
   (`grep -rn "k9rs/k9rs\|k9rs/homebrew-tap" --exclude-dir=target .`), then run
-  `dist generate --mode ci` so `release.yml` picks up the new tap.
+  `dist generate --mode ci` (install it as in section 2) so `release.yml` picks up
+  the new tap.
 
 Push the repository there. The release workflow is already in
 `.github/workflows/release.yml`; nothing else is needed for GitHub releases.
+Replace `<owner>` in the README's install table with the real owner once the
+first release exists.
 
 ## 1. Secrets, tokens and keys you will create
 
@@ -67,14 +73,16 @@ cargo install cargo-dist --version 0.34.0 --locked
 dist plan
 ```
 
-The first real release is the checklist in RELEASING.md: bump the version,
-commit, `git tag v0.1.0`, `git push origin main v0.1.0`. Watch the *Actions*
+The first real release is the checklist in RELEASING.md, for version `0.0.1`
+(what the workspace already says). Watch the *Actions*
 tab. When it is green, the *Releases* page has archives for Linux, macOS and
 Windows, checksums, `k9rs-installer.sh` and `k9rs-installer.ps1`.
 
-Tip: make the first tag a pre-release such as `v0.1.0-rc.1`. cargo-dist marks
-it as a pre-release on GitHub and does not publish it to Homebrew, so you can
-check the archives safely.
+Tip: make the first tag a pre-release, `v0.0.1-rc.1`. cargo-dist marks it as a
+pre-release on GitHub and does not publish it to Homebrew, so you can check the
+archives safely. A tag must equal the workspace version, so **bump to
+`0.0.1-rc.1` before tagging** (the root `Cargo.toml`, both places of RELEASING.md
+step 2), and back to `0.0.1` for the real release.
 
 ## 3. Homebrew (your own tap)
 
@@ -252,8 +260,10 @@ kubeconfig mounted), so this can wait until someone asks.
 ## Order for the very first release
 
 1. Section 0: repo home. Section 1: create the tap repo and `HOMEBREW_TAP_TOKEN`.
-2. Tag `v0.1.0-rc.1`, check the GitHub release archives.
-3. Tag `v0.1.0`. CI makes the release and the Homebrew formula.
+2. Bump the version to `0.0.1-rc.1`, commit, tag `v0.0.1-rc.1`, push; check the
+   GitHub release archives.
+3. Bump back to `0.0.1` and release `v0.0.1` (RELEASING.md). CI makes the release
+   and the Homebrew formula.
 4. crates.io (section 4). `cargo binstall` now works too.
 5. Nix flake hashes (section 7).
 6. AUR and winget whenever you have an Arch or Windows environment handy.

@@ -5,11 +5,11 @@ InstallerLocale: en-US
 MinimumOSVersion: 10.0.0.0
 Installers:
   - Architecture: x64
-    # cargo-dist ships a zip that contains a folder with the portable executable.
+    # cargo-dist ships a flat zip: the portable executable is at its root.
     InstallerType: zip
     NestedInstallerType: portable
     NestedInstallerFiles:
-      - RelativeFilePath: k9rs-x86_64-pc-windows-msvc\k9rs.exe
+      - RelativeFilePath: k9rs.exe
         PortableCommandAlias: k9rs
     InstallerUrl: https://github.com/k9rs/k9rs/releases/download/v0.0.1/k9rs-x86_64-pc-windows-msvc.zip
     # Replace with the SHA-256 of the released zip (the .sha256 asset of the release).

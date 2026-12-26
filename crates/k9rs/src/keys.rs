@@ -453,7 +453,7 @@ impl Keys {
     }
 
     /// Is `id` offered in table views of `resource`?
-    fn applies(&self, id: &str, resource: &str) -> bool {
+    pub(crate) fn applies(&self, id: &str, resource: &str) -> bool {
         if id.starts_with("helm.") {
             return resource == "releases";
         }
@@ -475,7 +475,7 @@ impl Keys {
                 // A custom resource.
                 None => matches!(
                     id,
-                    "yaml" | "describe" | "edit" | "delete" | "scale" | "create"
+                    "yaml" | "describe" | "edit" | "delete" | "scale" | "create" | "jump_owner"
                 ),
             },
         }
@@ -1053,10 +1053,10 @@ mod tests {
 
     #[test]
     fn global_entries_reach_every_scope_and_sequences_reach_the_trie() {
-        let (keys, problems) = load("global:\n  nav.down: ctrl-j\ntable:\n  nav.top: z z\n");
+        let (keys, problems) = load("global:\n  nav.down: ctrl-j\ntable:\n  nav.top: b b\n");
         assert!(problems.is_empty(), "{problems:?}");
         let map = keys.table_keymap();
-        assert_eq!(map.lookup(&[k("z")]), k9rs_tui::keymap::Lookup::Pending);
+        assert_eq!(map.lookup(&[k("b")]), k9rs_tui::keymap::Lookup::Pending);
         assert_eq!(keys.press(Scope::Xray, "", k("ctrl-j")).key, k("down"));
         assert_eq!(keys.press(Scope::Detail, "", k("ctrl-j")).key, k("down"));
     }

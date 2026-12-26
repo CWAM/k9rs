@@ -146,6 +146,18 @@ pub static ACTIONS: &[ActionDef] = &[
     def("drain", "Drain", &["r"], C::Drain, "patch")
         .mutating(Confirm::TypeName)
         .dangerous(),
+    // Read-only navigation between related objects (k9s' `o`, `f`, `shift-j`
+    // and `z`).
+    def("show_node", "Show node", &["o"], C::Yaml, "get").on(&["pods"]),
+    def(
+        "show_forwards",
+        "Show port-forwards",
+        &["f"],
+        C::PortForward,
+        "get",
+    ),
+    def("jump_owner", "Jump owner", &["shift-j"], C::Yaml, "get"),
+    def("replicasets", "ReplicaSets", &["z"], C::Yaml, "get").on(&["deployments"]),
 ];
 
 /// Why an action is shown but cannot run.

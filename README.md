@@ -1,7 +1,8 @@
 # k9rs
 
 A Kubernetes terminal UI written in Rust: a ground-up rewrite of
-[k9s](https://github.com/derailed/k9s) that keeps its keys and config formats.
+[k9s](https://github.com/derailed/k9s) that keeps its keys
+([with differences](docs/KEYBINDINGS.md#differences-from-k9s)) and config formats.
 
 > Status: early (0.0.1, unreleased). The features below work, mostly tested
 > against an in-memory fake API server. k9rs is not yet at k9s parity; see
@@ -33,15 +34,21 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 
 ## Install
 
-k9rs has no release yet (`0.0.1` is the first planned tag, see
-[docs/RELEASING.md](docs/RELEASING.md)). Once a release is tagged, these are the
-ways to install it; the packaging recipes live in [packaging/](packaging/README.md).
+k9rs has no release yet (`0.0.1` is the first planned version, see
+[docs/RELEASING.md](docs/RELEASING.md)). **Today, build it
+[from source](#from-source).**
 
-| Method | Command |
+The commands below are for after the first release. `<owner>` stands for the
+GitHub account that will publish it, which is not settled. Likewise the crate,
+formula and package names are not claimed yet. Until this page names the real
+ones, do not run these commands: whatever answers to such a name is not from
+this project. The packaging recipes live in [packaging/](packaging/README.md).
+
+| Method | Command (after the first release) |
 | --- | --- |
-| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/k9rs/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
-| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/k9rs/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
-| Homebrew | `brew install k9rs/tap/k9rs` (tap: [k9rs/homebrew-tap](https://github.com/k9rs/homebrew-tap)) |
+| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/<owner>/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
+| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/<owner>/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
+| Homebrew | `brew install <owner>/tap/k9rs` (tap: `<owner>/homebrew-tap`) |
 | `cargo binstall` (prebuilt, no compile) | `cargo binstall k9rs` |
 | `cargo install` (compiles) | `cargo install k9rs --locked` |
 | Static binaries | `k9rs-<target>.tar.xz` or `.zip` from the release page; musl builds for Linux are fully static |
@@ -54,8 +61,8 @@ Shell completions (`bash`, `zsh`, `fish`, `powershell`, `elvish`) and man pages
 ship as release assets. From a checkout, `cargo xtask completions` and
 `cargo xtask man` write them to `target/dist-assets/`.
 
-The Homebrew tap, the installer URLs and the winget package are not published
-yet, so those commands fail until the first release.
+Release archives and the Docker image carry the licences of the dependencies
+in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
 ### From source
 
@@ -73,6 +80,10 @@ No cluster? Try it against the built-in fake API (your own config is not touched
 ```sh
 cargo xtask demo                  # add --churn --pods 5000 for a busier cluster
 ```
+
+Supported Kubernetes versions: **1.32 to 1.37**
+([ADR-0010](docs/adr/0010-kubernetes-version-support.md)). k9rs connects to
+others too and says so in the status line.
 
 With a cluster:
 
@@ -98,6 +109,7 @@ The essentials; the [full list](docs/KEYBINDINGS.md) covers every view.
 | `y` `d` `l` | YAML, describe, logs |
 | `e` `ctrl-d` `s` | edit, delete, shell (or scale, per kind) |
 | `shift-f` | port-forward |
+| `alt-t` / `alt-v` / `alt-h` | new tab, split (on macOS, Option must be Meta) |
 | `0`–`9` | all namespaces / favourite namespaces |
 
 ## Coming from k9s
@@ -139,9 +151,35 @@ The keys of `config.yaml` (`k9s:`) and of the per-context file:
 k9rs-only settings go under `k9rs:` in `config.yaml`, for example
 `restore_port_forwards: true` to restart saved forwards on connect,
 `restore_tabs: true` to remember tabs and panes per context, `fps`,
+`metrics_interval_secs`, `logs: {json_pretty: true}`,
 `keymap: vim`, `debug: {image: …}` for debug containers,
 `allowReadOnlyOverride: true` to let `:readonly off` lift a configured
 `readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**).
+
+## Files and environment
+
+| | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Config (`config.yaml`, skins, …) | `~/.config/k9rs` | `~/Library/Application Support/k9rs` | `%LOCALAPPDATA%\k9rs` |
+| State (`state.yaml`, screen dumps, drafts) | `~/.local/state/k9rs` | `~/.local/state/k9rs` | `%LOCALAPPDATA%\k9rs` |
+| Log file | `k9rs.log` in the state directory | same | same |
+
+`XDG_CONFIG_HOME` and `XDG_STATE_HOME` move them. `--log-file` names another
+log file. Look there first when a cluster does not connect.
+
+| Variable | Does |
+| --- | --- |
+| `K9RS_CONFIG_DIR`, `K9RS_STATE_DIR` | use this config or state directory (absolute path) |
+| `K9RS_LOG` | log filter, such as `debug` or `k9rs_kube=trace` (default `info`) |
+| `K9RS_PROFILE` | non-empty: log timings of the data pipeline ([performance](docs/performance.md)) |
+| `K9RS_READ_ONLY` | `true` or `false`, over `readOnly` in `config.yaml` |
+| `K9RS_ALLOW_READONLY_OVERRIDE` | `1` lets `:readonly off` lift a configured `readOnly` |
+| `K9RS_SKIN`, `K9RS_KEYMAP` | the skin; `k9s`, `vim` or `emacs` |
+| `K9RS_FPS`, `K9RS_METRICS_INTERVAL_SECS`, `K9RS_REFRESH_RATE` | as `fps`, `metrics_interval_secs` and `refreshRate` |
+| `K9RS_SYNC_KUBECTL_CONTEXT` | `true`: as `sync_kubectl_context`, which modifies your kubeconfig |
+| `KUBECONFIG` | see [Quick start](#quick-start) |
+
+Command-line flags win over variables, and variables over `config.yaml`.
 
 ## Docs
 

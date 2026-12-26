@@ -1,10 +1,11 @@
-//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man>`.
+//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses>`.
 
 mod bench;
 mod completions;
 mod demo;
 mod dist_assets;
 mod e2e;
+mod licenses;
 mod man;
 
 use std::process::{Command, ExitCode};
@@ -18,9 +19,10 @@ fn main() -> ExitCode {
         Some("schema") => schema(),
         Some("completions") => completions::run(),
         Some("man") => man::run(),
+        Some("licenses") => licenses::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man>
+                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses>
 
   ci      fmt --check, clippy -D warnings, test
   e2e     end-to-end tests on a throwaway kind cluster (see --help)
@@ -28,7 +30,8 @@ fn main() -> ExitCode {
   demo    try the UI against an in-memory fake API (no cluster needed)
   schema  write JSON schemas to schema/
   completions  shell completion scripts into target/dist-assets/completions/
-  man     man pages into target/dist-assets/man/"
+  man     man pages into target/dist-assets/man/
+  licenses [--check]  write THIRD-PARTY-LICENSES.md"
             );
             ExitCode::from(2)
         }
