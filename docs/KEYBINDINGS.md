@@ -103,7 +103,7 @@ command palette.
 | `o` | show the node the pod runs on | pods |
 | `u` | used by: the workloads (and pods no controller owns) that use it; `enter` goes to one | configmaps, secrets, serviceaccounts, persistentvolumeclaims, priorityclasses |
 | `f` | show the port-forwards (`:pf`), when the object has one | pods, containers, services, deployments, statefulsets, daemonsets, replicasets |
-| `shift-j` | jump to the owner (the controlling one when there are several) | any object with `ownerReferences` |
+| `shift-j` | jump to the owner: the controlling one, else a picker when there are several | any object with `ownerReferences` |
 | `z` | replica sets of the deployment | deployments |
 | `l` / `p` | logs / previous logs | pods, containers, workloads |
 | `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
@@ -308,7 +308,7 @@ The keys follow k9s where k9rs has the feature. These differ.
 | Tabs and split panes | none | `{` / `}`, `f1`…`f9` and the `alt` keys ([above](#tabs-and-split-panes)) |
 | `alt` keys on macOS | | the terminal must send Option as Meta (`alt-t`, `alt-v`, `alt-1`, …) |
 | `ctrl-o`, `shift-c`, `shift-e`, `shift-w`, `ctrl-p` | not bound | explain, column chooser, events, warning marks, command palette |
-| `shift-j` with several owners | asks which | goes to the controlling owner |
+| `shift-j` with several owners, one the controller | asks which | goes to the controller |
 | `z` on pods (sanitize) | asks for a fixed phrase, deletes with grace period 0, the whole namespace | names the pods and takes `delete N`; each pod keeps its grace period; in a drilled-down view only its pods |
 | Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `shift-l` column lock, `c` copy | `f` follow, `c` clear, `s` also saves, `shift-l` level filter and `shift-k` column lock; there is no copy key |
 | YAML and describe | `f` full screen, `r` auto-refresh | the settings `ui.defaultsToFullScreen` and `liveViewAutoRefresh` instead |

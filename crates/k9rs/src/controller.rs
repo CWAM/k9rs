@@ -2155,7 +2155,7 @@ impl AppController {
             Intent::ShowForwards => {
                 self.show_forwards(&gvr, &obj, in_containers.then_some(name.as_str()));
             }
-            Intent::JumpOwner => self.jump_owner(&obj).await,
+            Intent::JumpOwner => self.jump_owner(&obj),
             Intent::UsedBy => self.used_by(&gvr, &obj),
             Intent::ReplicaSets => self.show_replica_sets(&obj).await,
         }

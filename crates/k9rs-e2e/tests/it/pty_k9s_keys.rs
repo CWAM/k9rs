@@ -165,3 +165,26 @@ fn log_keys_mark_widen_to_all_containers_and_save_with_ctrl_s() {
     let screen = s.term.expect("saved ");
     assert!(screen.contains(".log"), "{screen}");
 }
+
+#[test]
+fn shift_j_asks_among_several_owners_without_a_controller() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let owner = |kind: &str, name: &str| serde_json::json!({"apiVersion": "apps/v1", "kind": kind, "name": name});
+    s.api
+        .store()
+        .seed(serde_json::json!({"apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {"name": "shared", "namespace": "default", "ownerReferences": [
+                owner("Deployment", "web"), owner("StatefulSet", "db")]}}))
+        .expect("seed");
+    s.term.send(":cm\r");
+    s.term.expect("shared");
+    s.term.send("/shared\r");
+    s.term.expect_gone("app-config");
+    s.term.send("J");
+    s.term.expect("Jump to");
+    s.term.expect("Deployment: web");
+    s.term.send("j\r");
+    s.term.expect("metadata.name=db[1]");
+}

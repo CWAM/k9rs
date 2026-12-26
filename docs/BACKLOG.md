@@ -26,12 +26,6 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
-## k9s keys not built
-
-See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
-
-- `shift-j` with several owners goes to the controlling one without asking.
-
 ## App correctness (left from the final audit)
 
 - **Awaits still inline in the controller loop:** `:ctx` (connect and discovery) and the refresh of discovery and permissions. A slow API server delays other messages for as long as those take.
