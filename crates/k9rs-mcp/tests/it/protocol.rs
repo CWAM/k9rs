@@ -264,6 +264,10 @@ async fn contexts_and_listing() {
     assert_eq!(selected["items"][0]["kind"], "Deployment");
     assert_eq!(selected["count"], 1);
 
+    // Kinds without a built-in descriptor use the server's printer columns.
+    let widgets = c.json("list_resources", json!({"kind": "widgets"})).await;
+    assert!(!column(&widgets, "NAME").is_empty(), "{widgets}");
+
     let e = c
         .call("list_resources", json!({"kind": "frobnicators"}))
         .await
@@ -274,17 +278,6 @@ async fn contexts_and_listing() {
         .await
         .unwrap_err();
     assert!(e.starts_with("InvalidArgument:"), "{e}");
-}
-
-/// Kinds without a built-in descriptor use the server's printer columns.
-#[tokio::test]
-async fn custom_resources_use_server_columns() {
-    let mut f = start(&[], ServerOptions::default()).await;
-    let widgets = f
-        .client
-        .json("list_resources", json!({"kind": "widgets"}))
-        .await;
-    assert!(!column(&widgets, "NAME").is_empty(), "{widgets}");
 }
 
 #[tokio::test]
@@ -649,6 +642,18 @@ async fn responses_are_capped_with_a_marker() {
     assert!(logs.starts_with("…[truncated:"), "{logs}");
     assert!(logs.len() <= 2048);
     assert!(yaml.len() <= 2048 + 64);
+
+    // Resources are capped the same way.
+    let (kinds, _) = f.client.resource(KINDS).await.unwrap();
+    let kinds: Value = serde_json::from_str(&kinds).unwrap();
+    assert_eq!(kinds["truncated"], true);
+    assert!(kinds.to_string().len() <= 2048);
+    let (yaml, _) = f
+        .client
+        .resource("k8s://k9rs-fake/kube-system/deployments.apps/coredns")
+        .await
+        .unwrap();
+    assert!(yaml.len() <= 2048 + 64, "{}", yaml.len());
 }
 
 #[tokio::test]
@@ -707,7 +712,7 @@ impl Client {
 }
 
 #[tokio::test]
-async fn resources_are_listed_with_templates() {
+async fn resources_are_listed_and_read() {
     let mut f = start(&[], ServerOptions::default()).await;
     let list = f.client.request("resources/list", json!({})).await;
     let uris: Vec<&str> = list["result"]["resources"]
@@ -740,11 +745,7 @@ async fn resources_are_listed_with_templates() {
             "k8s://k9rs-fake/{namespace}/{resource}"
         ]
     );
-}
 
-#[tokio::test]
-async fn resources_read_indexes_and_objects() {
-    let mut f = start(&[], ServerOptions::default()).await;
     let c = &mut f.client;
     let (kinds, mime) = c.resource(KINDS).await.unwrap();
     assert_eq!(mime, "application/json");
@@ -812,28 +813,6 @@ async fn resources_never_reveal_secrets() {
         let (text, _) = f.client.resource(uri).await.unwrap();
         assert_no_secret_values(&text);
     }
-}
-
-#[tokio::test]
-async fn resources_respect_the_size_limit() {
-    let mut f = start(
-        &[],
-        ServerOptions {
-            max_response_bytes: 2048,
-            ..ServerOptions::default()
-        },
-    )
-    .await;
-    let (kinds, _) = f.client.resource(KINDS).await.unwrap();
-    let kinds: Value = serde_json::from_str(&kinds).unwrap();
-    assert_eq!(kinds["truncated"], true);
-    assert!(kinds.to_string().len() <= 2048);
-    let (yaml, _) = f
-        .client
-        .resource("k8s://k9rs-fake/kube-system/deployments.apps/coredns")
-        .await
-        .unwrap();
-    assert!(yaml.len() <= 2048 + 64, "{}", yaml.len());
 }
 
 #[tokio::test]

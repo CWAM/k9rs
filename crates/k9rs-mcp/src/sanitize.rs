@@ -60,10 +60,8 @@ mod tests {
         assert!(!text.contains("managedFields"));
         assert_eq!(s["data"]["k"], "<redacted>");
         assert_eq!(s["metadata"]["annotations"]["a"], "b");
-    }
 
-    #[test]
-    fn other_objects_keep_data() {
+        // Only secrets are redacted.
         let mut c = json!({"kind": "ConfigMap", "metadata": {}, "data": {"k": "v"}});
         sanitize(&mut c, &Gvr::core("v1", "configmaps"), false);
         assert_eq!(c["data"]["k"], "v");
