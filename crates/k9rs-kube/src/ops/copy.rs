@@ -220,7 +220,16 @@ pub fn extract(
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(local(parent))?;
-        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(local(parent))?;
+        let mut staged = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // Permission bits only (never setuid, setgid or sticky), asked
+            // for at creation so that the umask applies, as with `tar`.
+            let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
+            staged.permissions(fs::Permissions::from_mode(mode));
+        }
+        let mut file = staged.tempfile_in(parent).map_err(local(parent))?;
         let size = entry.header().size().map_err(bad)?;
         let mut buf = vec![0; CHUNK];
         let mut got = 0;
@@ -235,15 +244,6 @@ pub fn extract(
         }
         if got != size {
             return Err(CopyError::Remote("the archive ended early".into()));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            // Permission bits only: never setuid, setgid or sticky.
-            let mode = entry.header().mode().unwrap_or(0o644) & 0o777;
-            file.as_file()
-                .set_permissions(fs::Permissions::from_mode(mode))
-                .map_err(local(&target))?;
         }
         file.persist(&target)
             .map_err(|e| CopyError::Local(format!("{}: {}", target.display(), e.error)))?;
@@ -799,6 +799,30 @@ mod tests {
             assert!(matches!(got, Err(CopyError::Unsafe(_))), "{bad}: {got:?}");
         }
         assert!(!tmp.path().join("evil").exists() && !tmp.path().join("out/evil").exists());
+    }
+
+    /// SEC-7: a container cannot make files the umask would not allow.
+    #[cfg(unix)]
+    #[test]
+    fn downloaded_permission_bits_go_through_the_umask() {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+        let probe = tmp.path().join("probe");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o777)
+            .open(&probe)
+            .unwrap();
+        let mut h = tar::Header::new_gnu();
+        h.set_size(2);
+        h.set_mode(0o777);
+        let mut b = tar::Builder::new(Vec::new());
+        b.append_data(&mut h, "x", &b"ok"[..]).unwrap();
+        let f = tmp.path().join("f");
+        extract(&b.into_inner().unwrap()[..], "x", &f, &AtomicU64::new(0)).unwrap();
+        assert_eq!(mode(&f), mode(&probe));
     }
 
     #[cfg(unix)]
