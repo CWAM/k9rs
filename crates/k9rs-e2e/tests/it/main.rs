@@ -9,7 +9,6 @@ mod pty_basic;
 mod pty_config;
 mod pty_describe;
 mod pty_exec;
-mod pty_explain;
 mod pty_gaps;
 mod pty_helm_xray_diff;
 mod pty_keys;
