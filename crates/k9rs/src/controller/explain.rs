@@ -104,10 +104,10 @@ impl AppController {
                 let _ = actions.send(Action::Render);
             })
         };
-        self.views.push(super::ViewState {
+        let state = super::ViewState {
             task: Some(TaskGuard(task)),
             ..extras::blank(ViewKind::Panel, gvr.clone())
-        });
-        self.ui(UiCmd::PushSchema(view));
+        };
+        self.push_view(state, UiCmd::PushSchema(view));
     }
 }

@@ -286,7 +286,7 @@ async fn x_decodes_a_secret_and_toggles_back() {
         a.ui_cmds()
             .into_iter()
             .find_map(|c| match c {
-                UiCmd::SetDetailText(t) => Some(t),
+                UiCmd::SetDetailText { text, .. } => Some(text),
                 _ => None,
             })
             .expect("text replaced")
@@ -329,7 +329,7 @@ async fn an_applied_secret_shows_no_value_in_yaml_or_diff_until_decoded() {
         .ui_cmds()
         .into_iter()
         .filter_map(|c| match c {
-            UiCmd::SetDetailText(t) => Some(t),
+            UiCmd::SetDetailText { text, .. } => Some(text),
             _ => None,
         })
         .last()
@@ -364,4 +364,17 @@ async fn failed_connect_keeps_the_attempted_context_in_the_header() {
     assert!(screen.contains("Context: prod"), "{screen}");
     assert!(screen.contains("Cluster: eks-prod"), "{screen}");
     assert!(screen.contains("✖"), "failure badge: {screen}");
+}
+
+#[test]
+fn settings_read_again_replace_the_old_ones() {
+    let mut cfg =
+        k9rs::controller::ControllerConfig::new(k9rs_kube::Kubeconfigs::load::<&str>(&[]).unwrap());
+    let mut file = k9rs_config::K9rsConfig::default();
+    file.k9rs.restore_port_forwards = true;
+    file.k9rs.allow_read_only_override = true;
+    cfg.apply_config(&file, None);
+    assert!(cfg.exec.restore_port_forwards && cfg.allow_read_only_override);
+    cfg.apply_config(&k9rs_config::K9rsConfig::default(), None);
+    assert!(!cfg.exec.restore_port_forwards && !cfg.allow_read_only_override);
 }

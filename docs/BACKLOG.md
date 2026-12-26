@@ -34,6 +34,13 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 - Log views: mark (`m`), all containers (`a`), `ctrl-s` to save, column lock.
 - `shift-j` with several owners goes to the controlling one without asking.
 
+## App correctness (left from the final audit)
+
+- **Awaits still inline in the controller loop:** `:ctx` (connect and discovery) and the refresh of discovery and permissions. A slow API server delays other messages for as long as those take.
+- **A quiet watch after an error** counts as live again after 20 s of silence (`ReflectorConfig::recovery_quiet`). A server that takes longer than that to fail a request would show "live" between attempts.
+- **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
+- **`:cp` and `~` on Windows** *(unverified)*: `cp.rs` reads only `HOME`, the other two home lookups differ (ARC-8).
+
 ## Safety (left over from the final audit)
 
 - **Node pods after a crash:** a panic or SIGKILL leaves a node shell or debug pod until its deadline (4 h) or the next node shell. Where there is no machine id (macOS, Windows) the sweep still tells machines apart by host name alone.

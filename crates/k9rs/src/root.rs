@@ -47,7 +47,7 @@ use crate::diff_view::Gutter;
 use crate::hotkeys::{self, Hotkeys};
 use crate::keys::{Keys, Press, Scope};
 use crate::logs::{SharedLogView, Window};
-use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::msg::{CtlMsg, Intent, UiCmd, ViewId};
 use crate::multi;
 use crate::prefs::Prefs;
 use crate::terminal_title::TerminalTitle;
@@ -80,6 +80,9 @@ const COLUMNS_TOKEN: u64 = u64::MAX;
 /// Per-view bookkeeping parallel to the shell's view stack.
 struct ViewMeta {
     kind: Kind,
+    /// The controller's name for the view; `None` for views it does not know
+    /// (the placeholder, plugin output).
+    id: Option<ViewId>,
     /// The unique view GVR of a table (hints are addressed by it).
     gvr: Option<Gvr>,
     hints: Vec<KeyHint>,
@@ -99,6 +102,7 @@ impl ViewMeta {
     fn new(kind: Kind) -> Self {
         Self {
             kind,
+            id: None,
             gvr: None,
             hints: Vec::new(),
             title: String::new(),
@@ -116,6 +120,24 @@ struct PaneViews {
     /// Only the placeholder: the first real view replaces it, so the depth
     /// matches the controller's view list.
     fresh: bool,
+    /// The identity announced for the next push ([`UiCmd::Tag`]).
+    tag: Option<Tag>,
+    /// The last push was refused: what follows it is not for the top view.
+    refused: bool,
+}
+
+/// See [`UiCmd::Tag`].
+struct Tag {
+    id: ViewId,
+    under: Option<ViewId>,
+    replaces: Option<ViewId>,
+}
+
+impl PaneViews {
+    /// The identity of the topmost view that has one.
+    fn identified(&self) -> Option<ViewId> {
+        self.views.iter().rev().find_map(|v| v.id)
+    }
 }
 
 impl PaneViews {
@@ -123,6 +145,8 @@ impl PaneViews {
         Self {
             views: vec![ViewMeta::new(Kind::Detail)],
             fresh: true,
+            tag: None,
+            refused: false,
         }
     }
 }
@@ -395,10 +419,31 @@ impl Root {
         )
     }
 
-    fn push(&mut self, meta: ViewMeta, view: Box<dyn Component>) {
+    fn push(&mut self, mut meta: ViewMeta, view: Box<dyn Component>) {
         let target = self.target;
         let Some(pane) = self.panes.get_mut(&target) else {
             // Closed while the controller was opening this.
+            return;
+        };
+        if let Some(tag) = pane.tag.take() {
+            let belongs = pane.fresh
+                || match (tag.replaces, tag.under) {
+                    (Some(old), _) => pane.identified() == Some(old),
+                    (None, Some(under)) => pane.identified() == Some(under),
+                    (None, None) => true,
+                };
+            pane.refused = !belongs;
+            if !belongs {
+                // The user left the view this was opened from.
+                let _ = self.ctl.send(CtlMsg::Closed(vec![tag.id]));
+                return;
+            }
+            meta.id = Some(tag.id);
+            if let Some(old) = tag.replaces.filter(|_| !pane.fresh) {
+                self.pop_view(target, old);
+            }
+        }
+        let Some(pane) = self.panes.get_mut(&target) else {
             return;
         };
         if std::mem::replace(&mut pane.fresh, false) {
@@ -408,6 +453,25 @@ impl Root {
         }
         pane.views.push(meta);
         self.shell.push_in(target, view);
+        self.sync_hints();
+    }
+
+    /// Drop view `id` of `pane` and whatever is above it.
+    fn pop_view(&mut self, pane: PaneId, id: ViewId) {
+        let Some(views) = self.panes.get_mut(&pane) else {
+            return;
+        };
+        let Some(at) = views.views.iter().position(|v| v.id == Some(id)) else {
+            return;
+        };
+        if at == 0 {
+            // Nothing is left below: the next push takes over.
+            views.fresh = true;
+            return;
+        }
+        while views.views.len() > at && self.shell.pop_in(pane) {
+            views.views.pop();
+        }
         self.sync_hints();
     }
 
@@ -511,9 +575,19 @@ impl Root {
     }
 
     /// The shell owns the view; replace it in place (keeps depth).
-    fn replace_detail(&mut self, text: String, gutter: Option<Gutter>, feed: Option<DetailFeed>) {
+    fn replace_detail(
+        &mut self,
+        view: Option<ViewId>,
+        text: String,
+        gutter: Option<Gutter>,
+        feed: Option<DetailFeed>,
+    ) {
         let target = self.target;
         let top = self.top_mut(target);
+        // Closed (or covered) while the new text was on its way.
+        if top.as_ref().is_none_or(|m| m.id != view) {
+            return;
+        }
         // A live view is rebuilt, or its feed would write over the new text.
         let live = top.as_ref().is_some_and(|m| m.feed.is_some());
         let title = top.map_or_else(|| "yaml".to_owned(), |v| v.title.clone());
@@ -524,6 +598,7 @@ impl Root {
             }
             return;
         }
+        let id = view;
         if !self.shell.pop_in(target) {
             // `pop` keeps the last view; drop it so depth holds.
             self.shell.reset_views_in(target);
@@ -537,6 +612,7 @@ impl Root {
         }
         self.shell.push_in(target, Box::new(v));
         if let Some(m) = self.top_mut(target) {
+            m.id = id;
             m.text = Some(text);
             m.feed = feed;
         }
@@ -611,9 +687,28 @@ impl Root {
                     v.lock().set_levels(self.prefs.levels);
                     self.push(ViewMeta::new(Kind::Panel), Box::new(v));
                 }
-                UiCmd::SetDetailText(text) => self.replace_detail(text, None, None),
-                UiCmd::SetDiff { text, gutter, feed } => {
-                    self.replace_detail(text, Some(gutter), Some(feed));
+                UiCmd::SetDetailText { view, text } => {
+                    self.replace_detail(view, text, None, None);
+                }
+                UiCmd::SetDiff {
+                    view,
+                    text,
+                    gutter,
+                    feed,
+                } => self.replace_detail(view, text, Some(gutter), Some(feed)),
+                UiCmd::Tag {
+                    id,
+                    under,
+                    replaces,
+                } => {
+                    if let Some(p) = self.panes.get_mut(&self.target) {
+                        p.tag = Some(Tag {
+                            id,
+                            under,
+                            replaces,
+                        });
+                        p.refused = false;
+                    }
                 }
                 UiCmd::PushDiff {
                     title,
@@ -650,6 +745,9 @@ impl Root {
                     self.later.extend(out);
                 }
                 UiCmd::SetFilter(text) => {
+                    if self.panes.get(&self.target).is_some_and(|p| p.refused) {
+                        continue;
+                    }
                     let out = self.shell.set_filter_in(self.target, &text);
                     self.later.extend(out);
                 }
@@ -658,15 +756,11 @@ impl Root {
                         p.fresh = true;
                     }
                     self.busy = false;
+                    self.prepared = Prepared::default();
+                    self.sort = None;
+                    self.sort_probe = None;
                 }
-                UiCmd::PopView => {
-                    if self.shell.pop_in(self.target) {
-                        if let Some(p) = self.panes.get_mut(&self.target) {
-                            p.views.pop();
-                        }
-                        self.sync_hints();
-                    }
-                }
+                UiCmd::PopView(id) => self.pop_view(self.target, id),
                 UiCmd::PrepareTable {
                     filter,
                     is_default,
@@ -749,9 +843,9 @@ impl Root {
             return;
         };
         if !pane.fresh && depth < pane.views.len() {
-            pane.views.truncate(depth);
+            let closed = pane.views.drain(depth..).filter_map(|v| v.id).collect();
             self.sync_hints();
-            let _ = self.ctl.send(CtlMsg::Depth(depth));
+            let _ = self.ctl.send(CtlMsg::Closed(closed));
         }
     }
 
@@ -767,10 +861,26 @@ impl Root {
         }]
     }
 
+    /// Send `msg` as being about the view on screen.
+    fn send_on_view(&self, msg: CtlMsg) {
+        let pane = self.focused_pane();
+        let top = pane.and_then(|p| p.views.last()).and_then(|v| v.id);
+        // A view the controller does not know (plugin output) over ones it
+        // does: it matches none of them.
+        let view = top.or_else(|| pane.and_then(PaneViews::identified).map(|_| 0));
+        let _ = self.ctl.send(match view {
+            Some(view) => CtlMsg::On {
+                view,
+                msg: Box::new(msg),
+            },
+            None => msg,
+        });
+    }
+
     /// Tell the controller where the cursor is before leaving the view.
     fn snapshot(&self) {
         if let Some(s) = self.shell.selection() {
-            let _ = self.ctl.send(CtlMsg::Snapshot {
+            self.send_on_view(CtlMsg::Snapshot {
                 filter: s.filter,
                 selected: s.key,
             });
@@ -792,7 +902,7 @@ impl Root {
                     let _ = self.ctl.send(CtlMsg::Command(c));
                 }
                 Action::Select(key) if self.top().is_some_and(|v| v.kind == Kind::Tree) => {
-                    let _ = self.ctl.send(CtlMsg::Node(key));
+                    self.send_on_view(CtlMsg::Node(key));
                 }
                 Action::Select(key) => {
                     self.snapshot();
@@ -805,7 +915,7 @@ impl Root {
                         .map(|k| k.name)
                         .collect();
                     let namespaces = self.top_gvr().is_some_and(|g| g.resource == "namespaces");
-                    let _ = self.ctl.send(if namespaces && !marked.is_empty() {
+                    self.send_on_view(if namespaces && !marked.is_empty() {
                         CtlMsg::Namespaces(marked)
                     } else {
                         CtlMsg::Select {
@@ -858,7 +968,7 @@ impl Root {
             let row = selection.key.as_ref();
             let row = row.map(|key| multi::row_ref(self.top_gvr(), key));
             self.snapshot();
-            let _ = self.ctl.send(CtlMsg::Explain(row));
+            self.send_on_view(CtlMsg::Explain(row));
             return Vec::new();
         }
         let msg = match (intent, &selection.key) {
@@ -892,7 +1002,7 @@ impl Root {
             }
             (None, _) => CtlMsg::Key { press, selection },
         };
-        let _ = self.ctl.send(msg);
+        self.send_on_view(msg);
         Vec::new()
     }
 
@@ -1047,7 +1157,7 @@ impl Root {
         }
         if prompt == Some(PromptMode::Filter) && k.ctrl && k.code == KeyCode::Char('s') {
             let text = self.shell.prompt().text().to_owned();
-            let _ = self.ctl.send(CtlMsg::SaveFilter(text));
+            self.send_on_view(CtlMsg::SaveFilter(text));
             // Accept the filter too: the prompt would hide the confirmation.
             let out = self
                 .shell
@@ -1120,7 +1230,10 @@ impl Root {
             let _ = self.ctl.send(CtlMsg::PinnedContext(usize::from(n - 1)));
             return Vec::new();
         }
-        if is("-", "history.last") {
+        // In a tree `-` collapses; the history keeps it everywhere else (or on
+        // whatever key `history.last` was moved to).
+        let collapses = top == Kind::Tree && press.allows("xray.collapse");
+        if is("-", "history.last") && !collapses {
             self.snapshot();
             let _ = self.ctl.send(CtlMsg::LastView);
             return Vec::new();
@@ -1191,7 +1304,7 @@ impl Root {
             }
             (Kind::Log, KeyCode::Char(c)) => match Window::from_key(c) {
                 Some(w) => {
-                    let _ = self.ctl.send(CtlMsg::LogWindow(w));
+                    self.send_on_view(CtlMsg::LogWindow(w));
                     return vec![Action::Render];
                 }
                 None => None,
@@ -1199,7 +1312,7 @@ impl Root {
             _ => None,
         };
         if let Some(msg) = msg {
-            let _ = self.ctl.send(msg);
+            self.send_on_view(msg);
             return Vec::new();
         }
         let out = self.shell.handle_action(&Action::Key(k));
@@ -1418,7 +1531,7 @@ fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
 mod tests {
     use super::*;
     use k9rs_core::{CellValue, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row};
-    use tokio::sync::mpsc::unbounded_channel;
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
     fn key(c: char) -> Action {
         Action::Key(Key::new(KeyCode::Char(c)))
@@ -1472,6 +1585,133 @@ mod tests {
             intent,
         });
         assert_eq!(ctl_msgs(&mut rx), want);
+    }
+
+    /// A table (view 1) with a detail view (view 2) on it.
+    fn root_with_detail() -> (Root, UnboundedSender<UiCmd>, UnboundedReceiver<CtlMsg>) {
+        let (ctl_tx, ctl_rx) = unbounded_channel();
+        let (ui_tx, ui_rx) = unbounded_channel();
+        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false);
+        ui_tx.send(tag(1, None, None)).unwrap();
+        ui_tx
+            .send(UiCmd::PushTable {
+                gvr: Gvr::new("k9rs.view", "1", "pods"),
+                title: "pods".into(),
+            })
+            .unwrap();
+        ui_tx.send(tag(2, Some(1), None)).unwrap();
+        ui_tx.send(detail("yaml web")).unwrap();
+        root.handle_action(&Action::Render);
+        (root, ui_tx, ctl_rx)
+    }
+
+    fn tag(id: ViewId, under: Option<ViewId>, replaces: Option<ViewId>) -> UiCmd {
+        UiCmd::Tag {
+            id,
+            under,
+            replaces,
+        }
+    }
+
+    fn detail(title: &str) -> UiCmd {
+        UiCmd::PushDetail {
+            title: title.into(),
+            text: "a: 1".into(),
+        }
+    }
+
+    /// Esc closes the detail view before what the controller sent for it arrives.
+    fn closed_detail() -> (Root, UnboundedSender<UiCmd>, UnboundedReceiver<CtlMsg>) {
+        let (mut root, ui_tx, mut rx) = root_with_detail();
+        root.handle_action(&Action::Key(Key::new(KeyCode::Esc)));
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Closed(vec![2])]);
+        (root, ui_tx, rx)
+    }
+
+    #[test]
+    fn a_push_onto_a_closed_view_is_refused() {
+        let (mut root, ui_tx, mut rx) = closed_detail();
+        ui_tx.send(tag(3, Some(2), None)).unwrap();
+        ui_tx.send(detail("describe web")).unwrap();
+        root.handle_action(&Action::Render);
+        assert_eq!(root.depth(), 1);
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Closed(vec![3])]);
+    }
+
+    #[test]
+    fn new_text_for_a_closed_view_leaves_the_one_below_alone() {
+        let (mut root, ui_tx, _rx) = closed_detail();
+        ui_tx
+            .send(UiCmd::SetDetailText {
+                view: Some(2),
+                text: "a: 2".into(),
+            })
+            .unwrap();
+        root.handle_action(&Action::Render);
+        assert_eq!(root.depth(), 1);
+        assert_eq!(root.title(), "pods");
+    }
+
+    #[test]
+    fn a_replacement_of_a_closed_view_is_refused() {
+        // What a permission change does to the view it reopens.
+        let (mut root, ui_tx, mut rx) = closed_detail();
+        ui_tx.send(tag(3, Some(1), Some(2))).unwrap();
+        ui_tx.send(detail("yaml web")).unwrap();
+        root.handle_action(&Action::Render);
+        assert_eq!(root.depth(), 1);
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Closed(vec![3])]);
+        // And one still there is swapped.
+        let (mut root, ui_tx, mut rx) = root_with_detail();
+        ui_tx.send(tag(3, Some(1), Some(2))).unwrap();
+        ui_tx.send(detail("yaml web-2")).unwrap();
+        root.handle_action(&Action::Render);
+        assert_eq!((root.depth(), root.title().as_str()), (2, "yaml web-2"));
+        assert!(ctl_msgs(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn minus_collapses_in_xray_and_goes_back_elsewhere() {
+        use k9rs_resources::tree::TreeNode;
+        use k9rs_tui::TreeView;
+        let node = |name: &str, children| TreeNode {
+            key: ObjectKey::new(Gvr::pods(), Some("ns".into()), name),
+            kind: "Pod".into(),
+            name: name.into(),
+            status: Health::Ok,
+            children,
+            edge: None,
+        };
+        let (mut root, mut rx) = root_with_table();
+        root.handle_action(&key('-'));
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::LastView]);
+        let tree = crate::xray::SharedTree::new(TreeView::new(vec![node(
+            "parent",
+            vec![node("child", Vec::new())],
+        )]));
+        let (ui_tx, ui_rx) = unbounded_channel();
+        root.ui_rx = ui_rx;
+        ui_tx.send(UiCmd::PushTree(tree)).unwrap();
+        root.handle_action(&Action::Render);
+        let screen =
+            |root: &mut Root| k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));
+        assert!(screen(&mut root).contains("child"));
+        root.handle_action(&key('-'));
+        assert!(!screen(&mut root).contains("child"), "collapsed");
+        assert!(ctl_msgs(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn keys_say_which_view_they_were_pressed_in() {
+        let (mut root, _ui, mut rx) = root_with_detail();
+        root.handle_action(&key('m'));
+        assert_eq!(
+            ctl_msgs(&mut rx),
+            [CtlMsg::On {
+                view: 2,
+                msg: Box::new(CtlMsg::ToggleManaged),
+            }]
+        );
     }
 
     #[test]
@@ -1593,7 +1833,12 @@ mod tests {
             [CtlMsg::ToggleDecode, CtlMsg::ToggleManaged]
         );
         // Replacing the text keeps the title and updates what `c` copies.
-        ui_tx.send(UiCmd::SetDetailText("a: 1\n".into())).unwrap();
+        ui_tx
+            .send(UiCmd::SetDetailText {
+                view: None,
+                text: "a: 1\n".into(),
+            })
+            .unwrap();
         root.handle_action(&Action::Render);
         assert_eq!(root.title(), "yaml ns/web");
         root.handle_action(&key('c'));
@@ -1631,7 +1876,7 @@ mod tests {
         );
         // Esc drops the view (and with it the stream).
         root.handle_action(&Action::Key(Key::new(KeyCode::Esc)));
-        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Depth(1)]);
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Closed(Vec::new())]);
     }
 
     #[test]

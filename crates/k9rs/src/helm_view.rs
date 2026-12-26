@@ -120,6 +120,8 @@ impl Storage {
 struct Feed {
     /// Drivers that may not be listed.
     forbidden: HashSet<Driver>,
+    /// The state of each driver's watch.
+    conn: [ConnState; 2],
     synced: bool,
 }
 
@@ -154,12 +156,13 @@ impl Feed {
     /// A user allowed to read only one of the two resources still sees what is
     /// in it: the header reports `Forbidden` only when both are refused.
     fn status(&mut self, driver: Driver, c: ConnState) -> Action {
-        if !matches!(c, ConnState::Forbidden(_)) {
-            return Action::ConnState(c);
+        let refused = matches!(c, ConnState::Forbidden(_));
+        self.conn[usize::from(driver == Driver::ConfigMap)] = c;
+        if refused {
+            self.forbidden.insert(driver);
         }
-        self.forbidden.insert(driver);
-        if self.forbidden.len() == 2 {
-            Action::ConnState(c)
+        if !refused || self.forbidden.len() == 2 {
+            Action::ConnState(crate::live::combined(self.conn.iter()))
         } else {
             Action::Status(format!(
                 "helm: may not list {}; releases stored there are not shown",
@@ -367,6 +370,11 @@ pub async fn run_table(mut a: TableArgs) {
                 let (changed, action) = feed.apply(&mut a.data.lock().index, driver, ev);
                 dirty |= changed;
                 if let Some(action) = action {
+                    // The feed reports its watches; they feed this view only.
+                    let action = match action {
+                        Action::ConnState(c) => Action::ViewConn(a.view.clone(), c),
+                        other => other,
+                    };
                     let _ = a.tx.send(action);
                 }
             }

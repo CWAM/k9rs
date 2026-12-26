@@ -968,6 +968,38 @@ mod tests {
         Keys::load(Preset::K9s, &file)
     }
 
+    /// A view's own default key that is also a global one: one of the two is
+    /// dead unless the root knows which wins. `gone` are the pairs it does.
+    #[test]
+    fn default_keys_do_not_clash_with_the_global_ones() {
+        let known = [(Scope::Xray, "xray.collapse", "history.last")];
+        let mut clashes = Vec::new();
+        for preset in [Preset::K9s, Preset::Vim, Preset::Emacs] {
+            let keys = Keys::new(preset);
+            let global = keys.entries.iter().filter(|e| e.scope == Scope::Global);
+            for g in global.filter(|e| !soft(e)) {
+                for e in keys.entries.iter().filter(|e| e.scope != Scope::Global) {
+                    let shared = e.keys.iter().any(|s| {
+                        g.keys.iter().any(|t| {
+                            let n = s.keys().len().min(t.keys().len());
+                            s.keys()[..n] == t.keys()[..n]
+                        })
+                    });
+                    // The same action under the same name is one binding.
+                    if shared && g.id != e.id && !known.contains(&(e.scope, e.id, g.id)) {
+                        clashes.push(format!(
+                            "{preset:?} {}: {} and {}",
+                            e.scope.name(),
+                            e.id,
+                            g.id
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "{clashes:#?}");
+    }
+
     #[test]
     fn a_remapped_action_answers_to_the_new_key_only() {
         let (keys, problems) = load("table:\n  delete: ctrl-x\nlogs:\n  logs.follow: [shift-f]\n");

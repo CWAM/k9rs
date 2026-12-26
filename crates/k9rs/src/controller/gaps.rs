@@ -106,39 +106,27 @@ impl AppController {
         let real = events_tab::events_gvr();
         let vg = view_gvr(id, &real);
         let store: Arc<Mutex<Store>> = Arc::default();
-        let task = tokio::spawn(events_tab::run(
-            vg.clone(),
-            sub,
-            store.clone(),
-            self.actions.clone(),
-        ));
-        self.views.push(ViewState {
-            kind: ViewKind::Table,
-            view_gvr: vg.clone(),
+        let view = ViewState {
             scope_ns: namespace,
             special: Special::Events,
             gvr: real,
-            containers_of: None,
-            partial: false,
-            store,
-            detail: None,
-            decoded: false,
-            log: None,
-            extra: super::Extra::None,
-            task: Some(TaskGuard(task)),
-            opened: None,
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
+            store: Arc::clone(&store),
+            ..super::extras::blank(ViewKind::Table, vg.clone())
+        };
         self.ui(UiCmd::PrepareSort {
             column: events_tab::SORT_COLUMN.into(),
             newest_first: true,
         });
-        self.ui(UiCmd::PushTable {
-            gvr: vg,
-            title: format!("events({name})"),
-        });
+        let title = format!("events({name})");
+        self.push_view(
+            view,
+            UiCmd::PushTable {
+                gvr: vg.clone(),
+                title,
+            },
+        );
+        let task = tokio::spawn(events_tab::run(vg, sub, store, self.actions.clone()));
+        self.set_task(TaskGuard(task));
     }
 
     // ------------------------------------------------------------- warnings
@@ -217,6 +205,9 @@ impl AppController {
         self.context_read_only = context;
         if before != after && after != self.state.read_only {
             self.set_read_only(after);
+        } else if !self.state.read_only && self.read_only_lock().is_some() {
+            // Leave to lift it was taken back.
+            self.set_read_only(true);
         }
     }
 

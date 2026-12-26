@@ -20,7 +20,7 @@ use super::gaps::Reopen;
 use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::helm_view::{self, Content, Page, SharedHelm};
-use crate::history::{HelmPage, ObjectView, Target};
+use crate::history::{HelmPage, Target};
 use crate::live::{Store, TaskGuard, packed_key};
 use crate::live_diff::{LiveDiff, PairSide, live_pair};
 use crate::msg::{Intent, UiCmd};
@@ -46,6 +46,7 @@ pub(super) enum Extra {
 /// A view with every field at rest.
 pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
     ViewState {
+        id: 0,
         kind,
         view_gvr: gvr.clone(),
         scope_ns: None,
@@ -61,6 +62,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         task: None,
         opened: None,
         loc: None,
+        listed: Vec::new(),
         mixed: Vec::new(),
         limits: None,
     }
@@ -119,32 +121,38 @@ impl AppController {
             (Page::Releases, None) => "helm".to_owned(),
             (Page::History(r), _) => format!("history({})", r.name),
         };
-        let task = tokio::spawn(helm_view::run_table(helm_view::TableArgs {
+
+        let hints = helm_view::hints(&page, !self.state.read_only && helm_available());
+        let revisions = match &page {
+            Page::History(id) => Some(id.clone()),
+            Page::Releases => None,
+        };
+        let args = helm_view::TableArgs {
             view: vg.clone(),
             page: page.clone(),
             storage,
             data: data.clone(),
             client: live.session.client().clone(),
             tx: task_actions,
-        }));
-        let hints = helm_view::hints(&page, !self.state.read_only && helm_available());
-        let revisions = match &page {
-            Page::History(id) => Some(id.clone()),
-            Page::Releases => None,
         };
-        self.views.push(ViewState {
+        let view = ViewState {
             view_gvr: vg.clone(),
             scope_ns: ns,
             special: Special::Helm,
             extra: Extra::Helm { page, data },
-            task: Some(TaskGuard(task)),
             limits: Some(limits.clone()),
             ..blank(ViewKind::Table, helm_view::storage_gvr(Driver::Secret))
-        });
-        self.ui(UiCmd::PushTable {
-            gvr: vg.clone(),
-            title: limits.title(title),
-        });
+        };
+        self.push_view(
+            view,
+            UiCmd::PushTable {
+                gvr: vg.clone(),
+                title: limits.title(title),
+            },
+        );
+        // After the push, so that no row can arrive before the table.
+        let task = tokio::spawn(helm_view::run_table(args));
+        self.set_task(TaskGuard(task));
         self.ui(UiCmd::Hints { view: vg, hints });
         self.send_header(k9rs_tui::chrome::Rbac::Unknown);
         self.check_rbac(&helm_view::storage_gvr(Driver::Secret), &listed);
@@ -189,23 +197,23 @@ impl AppController {
                     self.open_helm_table(Page::History(meta.id), scope, data)
                         .await;
                 } else {
-                    self.helm_detail(key, HelmPage::Values).await;
+                    self.helm_detail(key, HelmPage::Values);
                 }
             }
-            Intent::Yaml => self.helm_detail(key, HelmPage::Manifest).await,
-            Intent::Describe => self.helm_detail(key, HelmPage::Notes).await,
+            Intent::Yaml => self.helm_detail(key, HelmPage::Manifest),
+            Intent::Describe => self.helm_detail(key, HelmPage::Notes),
             _ => {}
         }
     }
 
-    async fn helm_detail(&mut self, key: &str, page: HelmPage) {
+    fn helm_detail(&mut self, key: &str, page: HelmPage) {
         let Some((_, data, meta)) = self.helm_row(key) else {
             return;
         };
-        self.show_helm_page(data, meta, page).await;
+        self.show_helm_page(data, meta, page);
     }
 
-    async fn helm_diff(&mut self, key: &str) {
+    fn helm_diff(&mut self, key: &str) {
         let Some((table, data, meta)) = self.helm_row(key) else {
             return;
         };
@@ -224,8 +232,7 @@ impl AppController {
             return;
         };
         let latest = table == Page::Releases;
-        self.show_helm_page(data, meta, HelmPage::Diff { old, latest })
-            .await;
+        self.show_helm_page(data, meta, HelmPage::Diff { old, latest });
     }
 
     pub(super) fn push_helm_detail(
@@ -243,20 +250,21 @@ impl AppController {
             (feed, TaskGuard(task))
         });
         let (feed, task) = feed.unzip();
-        self.views.push(ViewState {
+        let view = ViewState {
             task,
             extra: Extra::HelmDetail { release, content },
             ..blank(ViewKind::Detail, helm_view::storage_gvr(Driver::Secret))
-        });
-        match gutter {
-            Some(gutter) => self.ui(UiCmd::PushDiff {
+        };
+        let push = match gutter {
+            Some(gutter) => UiCmd::PushDiff {
                 title,
                 text,
                 gutter,
                 feed,
-            }),
-            None => self.ui(UiCmd::PushDetail { title, text }),
-        }
+            },
+            None => UiCmd::PushDetail { title, text },
+        };
+        self.push_view(view, push);
     }
 
     /// `a` in a values view: all values / user values.
@@ -271,7 +279,8 @@ impl AppController {
         };
         *all = !*all;
         let (_, text, _) = helm_view::render(release, content);
-        self.ui(UiCmd::SetDetailText(text));
+        let view = self.top_id();
+        self.ui(UiCmd::SetDetailText { view, text });
     }
 
     fn helm_mutate(&mut self, key: &str, rollback: bool) {
@@ -340,12 +349,10 @@ impl AppController {
             };
             match key.code {
                 _ if !bound => {}
-                KeyCode::Char('v') => {
-                    self.helm_detail(&row, HelmPage::Values).await;
-                }
-                KeyCode::Char('m') => self.helm_detail(&row, HelmPage::Manifest).await,
-                KeyCode::Char('n') => self.helm_detail(&row, HelmPage::Notes).await,
-                KeyCode::Char('D') => self.helm_diff(&row).await,
+                KeyCode::Char('v') => self.helm_detail(&row, HelmPage::Values),
+                KeyCode::Char('m') => self.helm_detail(&row, HelmPage::Manifest),
+                KeyCode::Char('n') => self.helm_detail(&row, HelmPage::Notes),
+                KeyCode::Char('D') => self.helm_diff(&row),
                 KeyCode::Char('r') => self.helm_mutate(&row, true),
                 _ => self.helm_mutate(&row, false),
             }
@@ -477,17 +484,17 @@ impl AppController {
             .with_note(limits.note.clone());
         let tree = SharedTree::new(view);
         let task = tokio::spawn(xray.run(tree.clone(), task_actions));
-        self.views.push(ViewState {
+        let view = ViewState {
             task: Some(TaskGuard(task)),
             limits: Some(limits),
             ..blank(ViewKind::Tree, gvr)
-        });
-        self.ui(UiCmd::PushTree(tree));
+        };
+        self.push_view(view, UiCmd::PushTree(tree.clone()));
     }
 
     /// An action key on a tree node: the same actions as on a table row of
     /// its kind. With nodes marked, the tree acts as a mixed-kind table does.
-    pub(super) async fn node_key(&mut self, press: Press, mut selection: Selection) {
+    pub(super) fn node_key(&mut self, press: Press, selection: Selection) {
         let Some(cursor) = selection.key.clone() else {
             return;
         };
@@ -496,11 +503,29 @@ impl AppController {
         };
         let mut wanted = vec![cursor.clone()];
         wanted.extend(selection.marked.iter().filter(|k| **k != cursor).cloned());
-        let fetched = futures::future::join_all(wanted.iter().map(|key| {
-            let ns = key.namespace.as_deref();
-            k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name)
-        }))
-        .await;
+        let get = {
+            let wanted = wanted.clone();
+            async move {
+                futures::future::join_all(wanted.iter().map(|key| {
+                    let ns = key.namespace.as_deref();
+                    k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name)
+                }))
+                .await
+            }
+        };
+        self.fetch(get, move |c, fetched| {
+            Box::pin(async move { c.node_action(press, selection, &wanted, fetched) })
+        });
+    }
+
+    /// The action of `press` on the tree nodes `wanted`, now read.
+    fn node_action(
+        &mut self,
+        press: Press,
+        mut selection: Selection,
+        wanted: &[ObjectKey],
+        fetched: Vec<k9rs_kube::Result<serde_json::Value>>,
+    ) {
         let mut kinds: Vec<(Gvr, Store)> = Vec::new();
         for (key, obj) in wanted.iter().zip(fetched) {
             let obj = match obj {
@@ -529,7 +554,11 @@ impl AppController {
             return;
         }
         if selection.marked.is_empty() {
-            let ctx = peers.swap_remove(0);
+            let mut ctx = peers.swap_remove(0);
+            // Actions refuse rows of another view than their context's.
+            if let Some(key) = &selection.key {
+                ctx.view_gvr = (*key.gvr).clone();
+            }
             self.svc.on_key(ctx, press, selection);
             return;
         }
@@ -566,41 +595,30 @@ impl AppController {
         else {
             return;
         };
-        let client = live.session.client().clone();
-        let (ns, name) = match key.split_once('/') {
+        let (namespace, name) = match key.split_once('/') {
             Some((ns, n)) => (Some(ns.to_owned()), n),
             None => (None, key),
         };
-        match k9rs_kube::fetch::get_object(&client, &gvr, ns.as_deref(), name).await {
-            Ok(obj) => {
-                self.open_intent(intent, gvr, Arc::new(obj), key, false, ns)
-                    .await;
-            }
-            Err(e) => self.err(e.to_string()),
-        }
+        let row = super::RowRef {
+            gvr,
+            namespace,
+            name: name.to_owned(),
+            key: key.to_owned(),
+            in_containers: false,
+        };
+        self.show(intent, row, None).await;
     }
 
     /// Enter on a tree node: its YAML.
     pub(super) async fn open_node(&mut self, key: ObjectKey) {
-        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
-            return;
+        let row = super::RowRef {
+            gvr: (*key.gvr).clone(),
+            namespace: key.namespace.clone(),
+            name: key.name.clone(),
+            key: key.to_string(),
+            in_containers: false,
         };
-        let ns = key.namespace.as_deref();
-        match k9rs_kube::fetch::get_object(&client, &key.gvr, ns, &key.name).await {
-            Ok(obj) => {
-                let title = format!("yaml {key}");
-                self.push_detail(
-                    title,
-                    Arc::unwrap_or_clone(key.gvr.clone()),
-                    &obj,
-                    Intent::Yaml,
-                    false,
-                    k9rs_core::Related::default(),
-                );
-                self.record_object(&key.gvr, &obj, ObjectView::Yaml { decoded: false });
-            }
-            Err(e) => self.err(e.to_string()),
-        }
+        self.show(Intent::Yaml, row, None).await;
     }
 
     // -------------------------------------------------------------- diff
@@ -637,7 +655,13 @@ impl AppController {
         if let Some(top) = self.views.last_mut() {
             top.extra = Extra::LastApplied(diff);
         }
-        self.ui(UiCmd::SetDiff { text, gutter, feed });
+        let view = self.top_id();
+        self.ui(UiCmd::SetDiff {
+            view,
+            text,
+            gutter,
+            feed,
+        });
     }
 
     /// The YAML view shows plain text again, of the object as the diff last saw
@@ -784,16 +808,19 @@ impl AppController {
                     follow.await;
                     drop(sessions);
                 });
-                self.views.push(ViewState {
+                let view = ViewState {
                     task: Some(TaskGuard(task)),
                     ..blank(ViewKind::Detail, d.gvr)
-                });
-                self.ui(UiCmd::PushDiff {
-                    title: d.title,
-                    text,
-                    gutter,
-                    feed: Some(feed),
-                });
+                };
+                self.push_view(
+                    view,
+                    UiCmd::PushDiff {
+                        title: d.title,
+                        text,
+                        gutter,
+                        feed: Some(feed),
+                    },
+                );
                 let scope = self.active();
                 self.record(Target::Diff(cmd), scope);
             }

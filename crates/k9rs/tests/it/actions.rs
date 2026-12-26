@@ -371,6 +371,45 @@ async fn a_reload_to_read_only_voids_an_open_delete_dialog() {
 }
 
 #[tokio::test]
+async fn a_reload_that_takes_back_the_override_restores_read_only() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/k9rs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.yaml");
+    let locked = "k9s:\n  readOnly: true\n";
+    let may_lift = format!("{locked}k9rs:\n  allowReadOnlyOverride: true\n");
+    std::fs::write(&path, may_lift).unwrap();
+    let env = k9rs_config::Env::new(k9rs_config::Os::Linux, home.path());
+    let mut h = harness_with(&[], no_extra(), |cfg| {
+        cfg.state.read_only = true;
+        cfg.allow_read_only_override = true;
+        cfg.config_dir = Some(dir.clone());
+        cfg.source = Some(k9rs::controller::ConfigSource {
+            env,
+            cli: k9rs_config::CliOverrides::default(),
+        });
+    })
+    .await;
+    h.open("po", "web-1").await;
+    h.ctl.handle(CtlMsg::Command("readonly off".into())).await;
+    h.settle("the question", |h| h.root.has_dialog()).await;
+    h.press(Key::new(KeyCode::Left));
+    h.press(enter());
+    h.settle("writes on", |h| h.screen().contains("<ctrl-d>"))
+        .await;
+
+    std::fs::write(&path, locked).unwrap();
+    h.ctl.handle(CtlMsg::ConfigChanged).await;
+    h.pump().await;
+    h.press(Key::ctrl('d'));
+    h.settle("the read-only flash", |h| {
+        h.screen().contains("read-only mode")
+    })
+    .await;
+    assert!(!h.root.has_dialog());
+}
+
+#[tokio::test]
 async fn scale_dialog_is_prefilled_and_patches_the_scale_subresource() {
     let mut h = harness(false, &[], no_extra()).await;
     h.open("deploy", "web").await;

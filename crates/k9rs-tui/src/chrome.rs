@@ -87,6 +87,7 @@ pub struct Header {
     /// Custom ASCII art drawn instead of [`LOGO`] (`ui.logo`); empty for none.
     pub art: Vec<String>,
     conn: ConnState,
+    view_conn: Option<ConnState>,
     tz: TimeZone,
 }
 
@@ -107,6 +108,7 @@ impl Header {
             logo: true,
             art: Vec::new(),
             conn: ConnState::default(),
+            view_conn: None,
             tz: TimeZone::system(),
         }
     }
@@ -130,14 +132,24 @@ impl Header {
         self.conn = conn;
     }
 
-    /// The connection state shown.
+    /// Report the watch of the view in focus. While the session is live the
+    /// badge shows this; `None` for a view without a watch of its own.
+    pub fn set_view_conn(&mut self, conn: Option<ConnState>) {
+        self.view_conn = conn;
+    }
+
+    /// The connection state shown: the session's, or while that is live the
+    /// one of the view in focus.
     pub fn conn(&self) -> &ConnState {
-        &self.conn
+        match &self.view_conn {
+            Some(view) if self.conn == ConnState::Live => view,
+            _ => &self.conn,
+        }
     }
 
     /// The connection badge text and style, per ADR-0001.
     pub fn conn_label(&self, theme: &Theme) -> (String, Style) {
-        match &self.conn {
+        match self.conn() {
             ConnState::Connecting => ("◌ connecting…".into(), theme.conn_warn),
             ConnState::Live => ("● live".into(), theme.conn_ok),
             ConnState::Reconnecting { attempt } if *attempt > 1 => (

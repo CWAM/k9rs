@@ -163,7 +163,7 @@ pub async fn run(
                 {
                     let _ = tx.send(Action::Error(format!("cannot watch events: {why}")));
                 }
-                let _ = tx.send(Action::ConnState(c));
+                let _ = tx.send(Action::ViewConn(view_gvr.clone(), c));
                 continue;
             }
         };

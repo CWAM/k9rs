@@ -92,6 +92,33 @@ async fn namespace_subscriber_filters_cluster_wide_watch() {
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
 }
 
+/// A watch resumed on a quiet resource sends nothing.
+#[tokio::test]
+async fn a_quiet_watch_is_live_again_after_an_error() {
+    let (client, handle) = mock_client();
+    let cfg = ReflectorConfig {
+        recovery_quiet: Duration::from_millis(100),
+        ..ReflectorConfig::default()
+    };
+    let mgr = ReflectorManager::new(client, cfg);
+    let mut watches = 0;
+    let _server = FakeServer::spawn(handle, move |req| {
+        if !req.is_watch() {
+            return Reply::list(vec![pod("a", "p1", "5")], "10");
+        }
+        watches += 1;
+        match watches {
+            1 => Reply::status(500, "InternalError", "a blip"),
+            _ => Reply::Hang,
+        }
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let reconnecting =
+        |e: &WatchEvent| matches!(e, WatchEvent::Status(ConnState::Reconnecting { .. }));
+    recv_until(&mut sub.rx, reconnecting).await;
+    recv_until(&mut sub.rx, |e| e == &WatchEvent::Status(ConnState::Live)).await;
+}
+
 #[tokio::test]
 async fn gone_triggers_relist() {
     let (mgr, handle) = manager(30_000);

@@ -108,6 +108,7 @@ impl AppController {
         if id == self.panes.current {
             return true;
         }
+        self.flush_replacing();
         let Some(mut state) = self.panes.parked.remove(&id) else {
             return false;
         };
@@ -195,6 +196,10 @@ impl AppController {
                 None => {
                     if let Some(loc) = origin {
                         self.go(loc).await;
+                        // What is shown may have to be read first.
+                        if self.views.is_empty() {
+                            self.settle().await;
+                        }
                     }
                 }
             }
@@ -258,8 +263,7 @@ impl AppController {
         let home = self.current_pane();
         for id in self.other_panes() {
             self.switch_pane(id);
-            self.views.clear();
-            self.ui(UiCmd::ResetAll);
+            self.reset_views();
         }
         self.switch_pane(home);
     }
