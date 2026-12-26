@@ -81,6 +81,11 @@ fn a_pod_forward_is_marked_listed_survives_a_resize_and_stops() {
     forward(&mut s);
     s.term.expect("●");
     expect_marked(&s, "web-7d9f8b6", true);
+    // k9s' `f`: the forwards, from a row that has one.
+    s.term.send("f");
+    s.term.expect("CONNS");
+    s.term.send(ESC);
+    s.term.expect_gone("CONNS");
     // Its container list marks the forwarded container.
     s.term.send("\r");
     expect_marked(&s, "nginx:1.27", true);

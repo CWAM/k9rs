@@ -217,6 +217,14 @@ impl Forwards {
         (ok, failed)
     }
 
+    /// Does the object `name` (a `resource` plural, or
+    /// [`container_resource`]) have an active forward?
+    #[must_use]
+    pub fn holds(&self, resource: &str, namespace: &str, name: &str) -> bool {
+        let key = (resource.to_owned(), namespace.to_owned(), name.to_owned());
+        self.marks().contains(&key)
+    }
+
     /// Snapshots of the forwards.
     pub fn list(&self) -> Vec<ForwardInfo> {
         self.manager.list()
