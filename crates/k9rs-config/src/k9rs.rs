@@ -132,11 +132,17 @@ impl Default for NodeShellSection {
 pub struct LogsSection {
     /// Start log views with JSON records rendered in pretty form (`J` toggles).
     pub json_pretty: bool,
+    /// Longest log line kept, in bytes; the rest of a longer one is discarded
+    /// and the line is marked. At least 1024.
+    pub max_line_bytes: usize,
 }
 
 impl Default for LogsSection {
     fn default() -> Self {
-        Self { json_pretty: true }
+        Self {
+            json_pretty: true,
+            max_line_bytes: 64 * 1024,
+        }
     }
 }
 

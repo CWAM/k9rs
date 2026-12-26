@@ -105,8 +105,8 @@ pub struct ControllerConfig {
     pub connect: ConnectOptions,
     /// `logger:` settings (tail, buffer, window, wrapping, …).
     pub logger: Logger,
-    /// `k9rs.logs.json_pretty`: log views start with JSON pretty-printed.
-    pub json_pretty: bool,
+    /// The `k9rs.logs:` section.
+    pub logs: k9rs_config::k9rs::LogsSection,
     /// `k9rs.sparklines`: pod tables draw a CPU sparkline.
     pub sparklines: bool,
     /// `k9rs.restore_tabs`: remember tabs and panes per context.
@@ -170,7 +170,7 @@ impl ControllerConfig {
             kubeconfig_files: Vec::new(),
             connect: ConnectOptions::default(),
             logger: Logger::default(),
-            json_pretty: true,
+            logs: k9rs_config::k9rs::LogsSection::default(),
             sparklines: false,
             restore_tabs: false,
             options: k9rs_tui::LiveOptions::default(),
@@ -2120,7 +2120,7 @@ impl AppController {
             &self.cfg.logger,
             window,
             &self.cfg.theme,
-            self.cfg.json_pretty,
+            &self.cfg.logs,
             task_actions,
         );
         self.set_log_save_dir(&shared);

@@ -38,7 +38,7 @@ impl ControllerConfig {
         self.default_filters
             .clone_from(&config.k9rs.default_filters);
         self.logger = config.logger.clone();
-        self.json_pretty = config.k9rs.logs.json_pretty;
+        self.logs = config.k9rs.logs.clone();
         self.sparklines = config.k9rs.sparklines;
         self.kubeconfig_files = match &self.source {
             Some(s) => config

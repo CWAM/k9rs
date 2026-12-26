@@ -274,3 +274,36 @@ async fn dropping_the_stream_stops_requests() {
     tokio::time::sleep(Duration::from_millis(80)).await;
     assert_eq!(server.requests().len(), n);
 }
+
+#[tokio::test]
+async fn bytes_that_are_not_utf8_do_not_end_the_log() {
+    for follow in [false, true] {
+        let (client, handle) = mock_client();
+        let _server = FakeServer::spawn(handle, |r: &RecordedRequest| {
+            if r.path == LOG {
+                Reply::Bytes(b"2026-12-21T10:00:00Z caf\xe9\n2026-12-21T10:00:01Z after\n".to_vec())
+            } else {
+                Reply::ok(pod_json(true))
+            }
+        });
+        let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &fast(follow));
+        let ev = collect(&mut s, 1).await;
+        assert_eq!(lines(&ev), ["caf\u{fffd}", "after"], "follow {follow}");
+    }
+}
+
+#[tokio::test]
+async fn long_lines_are_cut_and_marked() {
+    let (client, handle) = mock_client();
+    let long = "x".repeat(5000);
+    let body = format!("2026-12-21T10:00:00Z {long}\nnext\n{long}");
+    let _server = FakeServer::spawn(handle, move |_| Reply::text(body.clone()));
+    let opts = LogOptions {
+        max_line: 100,
+        ..fast(false)
+    };
+    let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &opts);
+    let ev = collect(&mut s, 1).await;
+    let cut = format!("{} …[4900 bytes truncated]", "x".repeat(100));
+    assert_eq!(lines(&ev), [cut.as_str(), "next", cut.as_str()]);
+}

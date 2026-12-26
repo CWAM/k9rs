@@ -182,6 +182,10 @@ are refused, lines over 32 KiB are not evaluated and at most 16 outputs are take
 per line. The expression runs on its own thread (the status line shows `…` while
 lines are waiting) and is switched off when it finishes no line for 2 s.
 
+Bytes that are not UTF-8 show as `�`. A line longer than
+`k9rs.logs.max_line_bytes` (65536) is cut there and ends in
+`…[N bytes truncated]`; the rest is not kept, so `s` saves the cut line.
+
 ## Other views
 
 | View | Keys |

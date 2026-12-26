@@ -86,6 +86,8 @@ pub enum Reply {
     /// A plain-text body (e.g. pod logs, one line per `\n`) with a status code;
     /// the stream ends after the body, as when the server closes the connection.
     Text(u16, String),
+    /// Like [`Reply::Text`] with `200`, for bodies that are not UTF-8.
+    Bytes(Vec<u8>),
     /// Never answer (a quiet, open watch connection). The request stays pending
     /// until the server is dropped.
     Hang,
@@ -201,6 +203,7 @@ impl FakeServer {
                         (200, out.into_bytes())
                     }
                     Reply::Text(code, text) => (code, text.into_bytes()),
+                    Reply::Bytes(bytes) => (200, bytes),
                     Reply::Hang => {
                         parked.push(send);
                         continue;
