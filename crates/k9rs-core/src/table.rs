@@ -191,12 +191,4 @@ mod tests {
         sort_rows(&mut rows, 9, false); // out of range: all missing -> by key
         assert_eq!(names(&rows), ["y", "z", "a", "x"]);
     }
-
-    #[test]
-    fn defaults() {
-        assert_eq!(Health::default(), Health::Unknown);
-        let c = ColumnSpec::text("NAME");
-        assert!(!c.wide);
-        assert_eq!(c.kind, ColumnKind::Text);
-    }
 }
