@@ -57,7 +57,7 @@ written until the user confirms. Headless use: `k9rs config import --yes` or `--
   prefix (#4465). Plugin shortcuts that clash with built-in keys are reported (#4234).
 - **Compatibility tests:** run the importer against k9s's own `testdata/` and the bundled skins and plugins,
   pinned to a k9s version per k9rs release.
-- The 44 k9s skins can be bundled as built-in themes. They are Apache-2.0, so they live in
+- The 44 k9s skins can be bundled as built-in themes. They are Apache-2.0, so they would live in
   `third_party/k9s-skins/` with k9s's `LICENSE` beside them ([ADR-0009](0009-license.md)).
 
 ## Consequences

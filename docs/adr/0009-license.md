@@ -27,8 +27,10 @@ with `UNLICENSE`, `LICENSE-MIT` and `COPYING` at the repo root).
 
 - No explicit patent grant (Apache-2.0 has one, MIT and the Unlicense don't). This matches ripgrep and is acceptable for a client tool.
 - **Third-party material keeps its own license.** k9s is Apache-2.0. k9rs contains no k9s code, because the
-  design was learned by reading it. But anything copied verbatim (such as the 44 skins) goes in `third_party/`
-  with k9s's `LICENSE` and a `NOTICE` entry.
+  design was learned by reading it. What is copied verbatim today is test data: the k9s config, skin
+  and plugin files in `crates/k9rs-config/tests/fixtures/`, beside k9s's licence (`LICENSE-k9s`) and a README
+  naming the commit, and left out of the published crate. Anything copied into what k9rs ships (bundled skins,
+  say) goes in `third_party/` with k9s's `LICENSE` and a `NOTICE` entry, listed in `COPYING`.
 - `cargo-deny` allows only licences compatible with distributing a binary (MIT, Apache-2.0, BSD, ISC,
   Unicode, Zlib, MPL-2.0 file-level), so every dependency stays permissive.
 

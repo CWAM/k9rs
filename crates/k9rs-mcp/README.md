@@ -90,9 +90,12 @@ k9rs-mcp --context my-dev-cluster --http 127.0.0.1:8080 \
 
 The endpoint is `http://127.0.0.1:8080/mcp` (MCP Streamable HTTP, stateless:
 no session ids, each `POST` is answered with JSON, `GET` is not offered).
-Without `--http-token-file` a random 256-bit token is generated at start and
-printed to stderr once; it changes on every restart. Port `0` picks a free
-port, printed at start.
+A token file that group or others can read or write is refused. Without
+`--http-token-file` a random 256-bit token is generated at start; it changes on
+every restart. On a terminal it is printed to stderr; otherwise (a supervisor or
+IDE that logs stderr) it is written, readable by you only, to
+`<k9rs state dir>/mcp-token-<port>`, and the path is printed. Port `0` picks a
+free port, printed at start.
 
 Claude Code:
 
@@ -123,7 +126,7 @@ it; a port can be reached by others, so:
 * **Bearer token** on every request, compared in constant time. Whoever has it
   has everything this server offers, with your RBAC rights. Other local users
   can reach a loopback port, so the token is what keeps them out: keep the file
-  private, and mind that a printed token stays in terminal scrollback and logs.
+  private, and mind that a printed token stays in terminal scrollback.
 * **`Origin`** must be absent (non-browser clients) or a `localhost`,
   `127.0.0.1` or `[::1]` page, and on a loopback bind **`Host`** must be a
   loopback name too. Together they stop web pages and DNS rebinding from
@@ -140,11 +143,12 @@ it; a port can be reached by others, so:
 | `--context <name>` | current context | The one cluster this server talks to. |
 | `--allow-write` | off | Offer the mutating tools, unless the k9rs config says [read-only](#safety-model). |
 | `--allow-secrets` | off | Let `get_resource` return Secret values. |
+| `--list-all-contexts` | off | Let `list_contexts` show every kubeconfig context, not only the server's. |
 | `--connect-timeout <s>` | 10 | Connecting and API discovery. |
 | `--request-timeout <s>` | 30 | One tool call. |
 | `--max-response-bytes <n>` | 100000 | Longer results are cut and marked. |
 | `--http <addr>` | off (stdio) | Serve [Streamable HTTP](#http-transport) on this IP and port. |
-| `--http-token-file <path>` | generated | Bearer token, at least 16 characters. |
+| `--http-token-file <path>` | generated | Bearer token, at least 16 characters, in a file only you can read (`chmod 600`). |
 | `--http-allow-remote` | off | Let `--http` use a non-loopback address. |
 
 ## Tools
@@ -165,7 +169,7 @@ it; a port can be reached by others, so:
 | `can_i` | `verb`, `resource` (`pods`, `pods/exec`), `namespace?` |
 | `scale` ✎ | `kind`, `name`, `namespace`, `replicas`, `confirm` |
 | `restart` ✎ | `kind`, `name`, `namespace`, `confirm` |
-| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm` |
+| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm_name?`, `confirm` |
 | `cordon` ✎ | `node`, `uncordon?`, `confirm` |
 
 ✎ only with `--allow-write`.
@@ -212,6 +216,9 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
 * **`confirm: true`** is required on every mutating call. It is a guard against
   accidents, not against a determined model: the model supplies the argument.
   Keep your client's per-tool approval on for the ✎ tools.
+* **`confirm_name`** must repeat the object's name to delete a namespace, node,
+  CRD, persistent volume, cluster role or cluster role binding. It is the same
+  list the TUI asks a typed name for.
 * **Audit:** each mutating call is written to stderr when requested and again
   with its outcome.
 * **Secrets:** values are shown as `<redacted>`. Seeing them takes both

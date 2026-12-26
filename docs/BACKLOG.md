@@ -24,6 +24,13 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
+## Safety (left over from the final audit)
+
+- **Node pods after a crash:** a panic or SIGKILL leaves a node shell or debug pod until its deadline (4 h) or the next node shell. Where there is no machine id (macOS, Windows) the sweep still tells machines apart by host name alone.
+- **ctrl-c sweep without `/proc`** (macOS, BSD): every process k9rs starts in its own process group and does not keep apart is interrupted with the stuck foreground child (background plugins and the jaq worker are apart).
+- **Shell plugins:** the warning covers shells given `-c` (also nested, as in `kubectl exec … -- sh -c`), not scripts run by `ssh`, `watch` or another interpreter; `$INPUT_*` is pasted unquoted with only a flash warning.
+- **MCP:** a k9s configuration that was never imported is not read, so its `readOnly` does not count.
+
 ## Release readiness
 
 - **Repository home:** every URL says `github.com/k9rs/k9rs`; pick the real owner first ([PUBLISHING.md](PUBLISHING.md) section 0).

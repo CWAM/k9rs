@@ -1,5 +1,6 @@
 # Vendored metrics-server, modelled on upstream components.yaml v0.7.2
 # (https://github.com/kubernetes-sigs/metrics-server/releases/tag/v0.7.2).
+# Licence: Apache-2.0 (the metrics-server project).
 # Local change: `--kubelet-insecure-tls` (kind kubelets use self-signed certs).
 # Written from memory of upstream because the sandbox could not fetch it:
 # if it misbehaves, diff against the upstream release asset and update this file.

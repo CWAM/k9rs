@@ -100,7 +100,7 @@ command palette.
 | `x` | decode | secrets |
 | `l` / `p` | logs / previous logs | pods, containers, workloads |
 | `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
-| `ctrl-d` | delete ✎ | deletable kinds |
+| `ctrl-d` | delete ✎ (type the name, or `delete N` for several: namespaces, nodes, CRDs, persistent volumes, cluster roles and bindings, and any multi-row delete) | deletable kinds |
 | `ctrl-k` | kill ✎ | pods |
 | `s` | shell ✎ | pods, containers |
 | `s` | node shell ✎ (needs the `nodeShell` feature gate; type the node name) | nodes |
@@ -131,9 +131,9 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `up`/`k`, `down`/`j`, `left`/`h`, `right`/`l` | scroll |
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
-| `x` | decode or encode a secret (YAML) |
+| `x` | decode or encode a secret (YAML). Until then the `last-applied-configuration` annotation, which repeats the values, is left out of the view, the copy and the diff (editing with `e` shows the object as it is) |
 | `ctrl-o` | explain: browse the schema of the object's kind |
-| `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line |
+| `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line. A Secret's values are redacted unless the view was decoded |
 | `m` | show managed fields (YAML); in the diff: hide or show the field managers |
 | `a` | all values (Helm values) |
 
@@ -170,7 +170,7 @@ or a port name.
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
 | `E` (or `:jaq`) | run a `jaq` (jq) expression on JSON lines; an empty one switches it off |
 | `/`, `n`, `N` | search |
-| `c` / `s` | clear / save |
+| `c` / `s` | clear / save (to a new file readable by you only) |
 | `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`). `up` recalls earlier commands, which are kept in `state.yaml` (so do not type secrets into them) |
 
 The `jaq` expression replaces each JSON line with what it yields (strings as
@@ -229,6 +229,18 @@ this is reported at start. `ctrl-c` cannot be taken. The footer lists the hot
 keys. `$NAME`, `$NAMESPACE`,
 `$CONTEXT` and `$CLUSTER` in the command stand for the selected row and the
 connection. Bound hot keys are listed in `:help`.
+
+### Plugins that run shell scripts
+
+`$NAME`, `$COL-…`, `$FILTER` and the other variables are pasted into plugin
+arguments as they are, as in k9s; k9rs does not quote them, because a quoted
+value would break the scripts that already quote the reference. Without a shell
+that is harmless. For a script (`bash -c …`, or `sh -c` among the arguments) a
+value from the cluster or the filter that holds anything but letters, digits and
+`._-:/@=+,%` could run as code, so k9rs shows the command and the value and asks
+first. It does not check `$INPUT_…` (you typed it; a warning says it is pasted
+unquoted), the context, cluster and user names of your kubeconfig, or scripts a
+program other than a shell runs.
 
 ### When a plugin or hot key wants a built-in key
 

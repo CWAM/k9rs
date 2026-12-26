@@ -31,6 +31,24 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
   default.
 
+## Safety
+
+- **Read-only** (`--readonly`, `readOnly` globally or per context, `:readonly`)
+  removes every action that changes the cluster, and each one checks again right
+  before it acts, so switching it on also stops an open dialog. The MCP server
+  honours the same settings over `--allow-write`.
+- **Typed names** confirm drains, node shells, helm uninstalls, dangerous
+  plugins, multi-row deletes and deletes of namespaces, nodes, CRDs, persistent
+  volumes and cluster roles and bindings.
+- **Secrets** are shown decoded only after `x`; until then the
+  last-applied annotation, which repeats them, is hidden too. Editing a Secret
+  shows the object as it is.
+- **Files** that may hold credentials (saved logs, table dumps, drafts,
+  `state.yaml`) are readable by you only.
+- **Plugins** are programs you configure. Before a shell script receives a value
+  from the cluster that contains shell syntax, k9rs asks
+  ([details](docs/KEYBINDINGS.md#plugins-that-run-shell-scripts)).
+
 ## Install
 
 k9rs has no release yet (`0.0.1` is the first planned tag, see
