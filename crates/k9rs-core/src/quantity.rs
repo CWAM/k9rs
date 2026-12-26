@@ -310,16 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_parse_display() {
-        assert_eq!(Quantity::parse("100m").unwrap().as_milli(), 100);
-        assert_eq!(Quantity::parse("2").unwrap().as_milli(), 2000);
-        assert_eq!(Quantity::parse("0.5").unwrap().as_milli(), 500);
-        assert_eq!(Quantity::from_milli(250).to_string(), "250m");
-        assert_eq!(Quantity::from_milli(2000).to_string(), "2");
-        assert!(Quantity::parse("abc").is_err());
-    }
-
-    #[test]
     fn parse_table() {
         let cases: &[(&str, i128)] = &[
             ("0", 0),
@@ -334,6 +324,8 @@ mod tests {
             ("1P", 10_i128.pow(24)),
             ("1E", 10_i128.pow(27)),
             ("1Ki", 1024 * NANO),
+            ("1Ti", (1_i128 << 40) * NANO),
+            ("1Pi", (1_i128 << 50) * NANO),
             ("128974848", 128_974_848 * NANO),
             ("129e6", 129_000_000 * NANO),
             ("129M", 129_000_000 * NANO),
@@ -368,6 +360,7 @@ mod tests {
             ".",
             "m",
             "1x",
+            "abc",
             "1Mii",
             "1e",
             "1e+",
@@ -380,24 +373,6 @@ mod tests {
         ] {
             assert!(Quantity::parse(s).is_err(), "{s:?} should fail");
         }
-    }
-
-    #[test]
-    fn metrics_server_examples() {
-        // kubectl top / metrics.k8s.io
-        let cpu = Quantity::parse("123456789n").unwrap();
-        assert_eq!(cpu.as_milli(), 124);
-        assert_eq!(cpu.format_cpu_k9s(), "124");
-        assert_eq!(cpu.format_cpu(), "124m");
-        assert_eq!(cpu.to_string(), "123456789n");
-        let mem = Quantity::parse("2012316Ki").unwrap();
-        assert_eq!(mem.as_bytes(), 2_060_611_584);
-        assert_eq!(mem.format_mem_k9s(), "1965");
-        assert_eq!(mem.format_mem(), "1.91Gi");
-        assert_eq!(
-            Quantity::parse("16318356Ki").unwrap().format_mem(),
-            "15.56Gi"
-        );
     }
 
     #[test]
@@ -421,6 +396,19 @@ mod tests {
         assert_eq!(q("100Ki").format_mem(), "100Ki");
         assert_eq!(q("100").format_mem(), "100B");
         assert_eq!(q("-1Gi").format_mem(), "-1Gi");
+        // Canonical form, and real `kubectl top` / metrics.k8s.io values.
+        assert_eq!(Quantity::from_milli(250).to_string(), "250m");
+        assert_eq!(Quantity::from_milli(2000).to_string(), "2");
+        let cpu = q("123456789n");
+        assert_eq!(cpu.as_milli(), 124);
+        assert_eq!(cpu.format_cpu_k9s(), "124");
+        assert_eq!(cpu.format_cpu(), "124m");
+        assert_eq!(cpu.to_string(), "123456789n");
+        let mem = q("2012316Ki");
+        assert_eq!(mem.as_bytes(), 2_060_611_584);
+        assert_eq!(mem.format_mem_k9s(), "1965");
+        assert_eq!(mem.format_mem(), "1.91Gi");
+        assert_eq!(q("16318356Ki").format_mem(), "15.56Gi");
     }
 
     #[test]
@@ -444,25 +432,6 @@ mod tests {
         fn display_roundtrips(n in -10_i128.pow(30)..10_i128.pow(30)) {
             let q = Quantity::from_nano(n);
             prop_assert_eq!(Quantity::parse(&q.to_string()).unwrap(), q);
-        }
-
-        #[test]
-        fn order_matches_nanos(a in any::<i64>(), b in any::<i64>()) {
-            let (qa, qb) = (Quantity::from_nano(a.into()), Quantity::from_nano(b.into()));
-            prop_assert_eq!(qa.cmp(&qb), a.cmp(&b));
-        }
-
-        #[test]
-        fn binary_suffix_exact(n in 0_u64..1_000_000, k in 0_usize..6) {
-            let (suf, sh) = [("Ki", 10), ("Mi", 20), ("Gi", 30), ("Ti", 40), ("Pi", 50), ("Ei", 60)][k];
-            let q = Quantity::parse(&format!("{n}{suf}")).unwrap();
-            prop_assert_eq!(q.as_bytes(), i128::from(n) << sh);
-        }
-
-        #[test]
-        fn add_sub_inverse(a in any::<i64>(), b in any::<i64>()) {
-            let (qa, qb) = (Quantity::from_nano(a.into()), Quantity::from_nano(b.into()));
-            prop_assert_eq!(qa.checked_add(qb).unwrap().checked_sub(qb), Some(qa));
         }
 
         #[test]

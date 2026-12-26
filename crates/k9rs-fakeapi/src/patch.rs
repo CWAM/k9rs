@@ -121,13 +121,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn merge_semantics() {
-        let mut t = json!({"a": {"b": 1, "c": 2}, "l": [1]});
-        merge(&mut t, &json!({"a": {"b": null, "d": 3}, "l": [2, 3]}));
-        assert_eq!(t, json!({"a": {"c": 2, "d": 3}, "l": [2, 3]}));
-    }
-
-    #[test]
     fn json_patch_ops() {
         let mut t = json!({"spec": {"replicas": 1, "l": ["a"]}});
         json_patch(

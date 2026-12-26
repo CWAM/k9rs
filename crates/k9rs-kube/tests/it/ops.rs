@@ -47,7 +47,7 @@ async fn delete_sends_options_in_body() {
 }
 
 #[tokio::test]
-async fn force_delete_is_grace_zero_with_warning_and_rejects_negative_grace() {
+async fn force_delete_and_kill_are_grace_zero_and_errors_are_typed() {
     let (client, handle) = mock_client();
     let server = FakeServer::spawn(handle, |_| status_ok());
     let opts = DeleteOpts {
@@ -71,33 +71,20 @@ async fn force_delete_is_grace_zero_with_warning_and_rejects_negative_grace() {
         Err(OpError::Invalid(_))
     ));
     assert_eq!(server.requests().len(), 1);
-}
 
-#[tokio::test]
-async fn delete_maps_errors() {
-    let (client, handle) = mock_client();
-    let _server = FakeServer::spawn(handle, |_| Reply::forbidden());
-    let err = ops::delete(
-        &client,
-        &Gvr::pods(),
-        Some("ns"),
-        "p",
-        DeleteOpts::default(),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(err, OpError::Forbidden(_)), "{err}");
-}
-
-#[tokio::test]
-async fn kill_is_grace_zero_delete() {
-    let (client, handle) = mock_client();
-    let server = FakeServer::spawn(handle, |_| status_ok());
     let out = ops::kill(&client, "ns", "p").await.unwrap();
     assert_eq!(out.message, "Killed pod ns/p");
-    let r = &server.requests()[0];
+    let r = &server.requests()[1];
     assert_eq!(r.path, "/api/v1/namespaces/ns/pods/p");
     assert_eq!(r.json_body().unwrap()["gracePeriodSeconds"], 0);
+
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| Reply::forbidden());
+    let opts = DeleteOpts::default();
+    let err = ops::delete(&client, &Gvr::pods(), Some("ns"), "p", opts)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OpError::Forbidden(_)), "{err}");
 }
 
 #[tokio::test]
@@ -613,10 +600,8 @@ async fn apply_conflict_is_structured() {
         }
         e => panic!("{e}"),
     }
-}
 
-#[tokio::test]
-async fn stale_resource_version_is_not_a_field_conflict() {
+    // A 409 without field causes is a stale resourceVersion instead.
     let (client, handle) = mock_client();
     let _server = FakeServer::spawn(handle, |_| {
         Reply::status(

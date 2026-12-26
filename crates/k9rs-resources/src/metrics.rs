@@ -132,22 +132,20 @@ mod tests {
         let (key, s) = node_usage("n1", "1", "2");
         assert_eq!(key, ObjectKey::new(Gvr::nodes(), None, "n1"));
         assert_eq!(s.cpu, Quantity::from_milli(1000));
-    }
 
-    #[test]
-    fn pod_sum() {
-        let k = ObjectKey::new(Gvr::core("v1", "pods"), Some("ns".into()), "p");
+        // A pod's sample is the sum of its containers'.
+        let k = ObjectKey::new(Gvr::pods(), Some("ns".into()), "p");
         let s = |c, m| MetricsSample {
             cpu: Quantity::from_milli(c),
             memory: Quantity::from_units(m),
         };
-        let mut m = MetricsSet::new();
-        m.insert_pod_containers(
+        let mut set = MetricsSet::new();
+        set.insert_pod_containers(
             k.clone(),
             [("a".into(), s(10, 100)), ("b".into(), s(5, 50))],
         );
-        assert_eq!(m.sample(&k), Some(s(15, 150)));
-        assert_eq!(m.container_sample(&k, "b"), Some(s(5, 50)));
-        assert_eq!(m.container_sample(&k, "zz"), None);
+        assert_eq!(set.sample(&k), Some(s(15, 150)));
+        assert_eq!(set.container_sample(&k, "b"), Some(s(5, 50)));
+        assert_eq!(set.container_sample(&k, "zz"), None);
     }
 }

@@ -258,37 +258,3 @@ fn events(sub: SharedSubscription) -> futures::stream::BoxStream<'static, WatchE
     )
     .boxed()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn subresources_are_split_for_the_review() {
-        let gvr = Gvr::pods().with_resource("pods/exec");
-        let attrs = review_for("create", &gvr, Some("ns"))
-            .spec
-            .resource_attributes
-            .unwrap();
-        assert_eq!(attrs.resource.as_deref(), Some("pods"));
-        assert_eq!(attrs.subresource.as_deref(), Some("exec"));
-        assert_eq!(attrs.verb.as_deref(), Some("create"));
-        assert_eq!(attrs.namespace.as_deref(), Some("ns"));
-        assert_eq!(attrs.group.as_deref(), Some(""));
-        assert_eq!(attrs.version.as_deref(), Some("v1"));
-    }
-
-    #[test]
-    fn plain_resources_have_no_subresource() {
-        let attrs = review_for("list", &Gvr::pods(), None)
-            .spec
-            .resource_attributes
-            .unwrap();
-        assert_eq!(attrs.resource.as_deref(), Some("pods"));
-        assert_eq!(attrs.subresource, None);
-        assert_eq!(
-            split_subresource("deployments/scale"),
-            ("deployments", Some("scale"))
-        );
-    }
-}

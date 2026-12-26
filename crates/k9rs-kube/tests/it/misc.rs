@@ -22,28 +22,25 @@ fn pod_metrics() -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn metrics_unavailable_is_not_an_error() {
-    for code in [404, 503] {
+async fn missing_or_forbidden_metrics_are_states_not_errors() {
+    for (code, state) in [
+        (404, MetricsState::Unavailable),
+        (503, MetricsState::Unavailable),
+        (403, MetricsState::Forbidden),
+    ] {
         let (client, handle) = mock_client();
-        let _s = FakeServer::spawn(handle, move |_| Reply::status(code, "x", "no metrics"));
+        let server = FakeServer::spawn(handle, move |_| Reply::status(code, "x", "no metrics"));
         let m = MetricsClient::new(client, MetricsConfig::default());
-        assert_eq!(m.fetch_pods(None).await.unwrap(), None);
-        assert_eq!(m.fetch_nodes().await.unwrap(), None);
+        assert_eq!(m.fetch_pods(Some("ns")).await.unwrap(), None, "{code}");
+        assert_eq!(m.fetch_nodes().await.unwrap(), None, "{code}");
+        assert_eq!(
+            server.requests()[0].path,
+            "/apis/metrics.k8s.io/v1beta1/namespaces/ns/pods"
+        );
         let mut sub = m.subscribe(MetricsTarget::Nodes);
         sub.rx.changed().await.unwrap();
-        assert_eq!(sub.latest(), MetricsState::Unavailable);
+        assert_eq!(sub.latest(), state, "{code}");
     }
-}
-
-#[tokio::test]
-async fn forbidden_metrics_are_told_apart() {
-    let (client, handle) = mock_client();
-    let _s = FakeServer::spawn(handle, |_| Reply::status(403, "Forbidden", "no"));
-    let m = MetricsClient::new(client, MetricsConfig::default());
-    assert_eq!(m.fetch_nodes().await.unwrap(), None);
-    let mut sub = m.subscribe(MetricsTarget::Nodes);
-    sub.rx.changed().await.unwrap();
-    assert_eq!(sub.latest(), MetricsState::Forbidden);
 }
 
 #[tokio::test]
@@ -87,37 +84,6 @@ async fn metrics_poll_only_while_subscribed() {
 }
 
 #[tokio::test]
-async fn namespaced_pod_metrics_path() {
-    let (client, handle) = mock_client();
-    let server = FakeServer::spawn(handle, |_| Reply::ok(json!({"items":[]})));
-    let m = MetricsClient::new(client, MetricsConfig::default());
-    assert_eq!(
-        m.fetch_pods(Some("kube-system")).await.unwrap(),
-        Some(vec![])
-    );
-    assert_eq!(
-        server.requests()[0].path,
-        "/apis/metrics.k8s.io/v1beta1/namespaces/kube-system/pods"
-    );
-}
-
-#[tokio::test]
-async fn subresource_access_review_sends_resource_and_subresource() {
-    let (client, handle) = mock_client();
-    let server = FakeServer::spawn(handle, |req| {
-        let mut out = req.json_body().unwrap();
-        out["status"] = json!({"allowed": false});
-        Reply::Json(201, out)
-    });
-    let cache = AccessCache::new(client);
-    let exec = Gvr::pods().with_resource("pods/exec");
-    assert!(!cache.can_i("create", &exec, Some("ns")).await);
-    let sent = server.requests()[0].json_body().unwrap();
-    assert_eq!(sent["spec"]["resourceAttributes"]["resource"], "pods");
-    assert_eq!(sent["spec"]["resourceAttributes"]["subresource"], "exec");
-}
-
-#[tokio::test]
 async fn access_reviews_are_cached() {
     let (client, handle) = mock_client();
     let server = FakeServer::spawn(handle, |req| {
@@ -148,9 +114,18 @@ async fn access_reviews_are_cached() {
     let sent = server.requests()[0].json_body().unwrap();
     assert_eq!(sent["spec"]["resourceAttributes"]["resource"], "pods");
     assert_eq!(sent["spec"]["resourceAttributes"]["namespace"], "ns");
+    assert_eq!(sent["spec"]["resourceAttributes"]["verb"], "list");
+    assert_eq!(sent["spec"]["resourceAttributes"]["group"], "");
+    assert_eq!(sent["spec"]["resourceAttributes"]["version"], "v1");
     cache.invalidate_all();
     assert!(cache.can_i("list", &pods, Some("ns")).await);
     assert_eq!(server.requests().len(), 4);
+    // A subresource is reviewed as resource plus subresource.
+    let exec = Gvr::pods().with_resource("pods/exec");
+    cache.can_i("create", &exec, Some("ns")).await;
+    let sent = server.requests()[4].json_body().unwrap();
+    assert_eq!(sent["spec"]["resourceAttributes"]["resource"], "pods");
+    assert_eq!(sent["spec"]["resourceAttributes"]["subresource"], "exec");
 }
 
 #[tokio::test]
@@ -183,7 +158,7 @@ async fn access_cache_expires_and_fails_open() {
 }
 
 #[tokio::test]
-async fn probed_session_reports_version_and_namespace() {
+async fn probed_session_reports_version_and_times_out() {
     let (client, handle) = mock_client();
     let _s = FakeServer::spawn(handle, |req| {
         assert_eq!(req.path, "/version");
@@ -197,10 +172,8 @@ async fn probed_session_reports_version_and_namespace() {
         .unwrap();
     assert_eq!(s.server_version().unwrap().git_version, "v1.30.2");
     assert_eq!(s.default_namespace(), "default");
-}
 
-#[tokio::test]
-async fn probe_times_out_instead_of_hanging() {
+    // A server that never answers does not hang the probe.
     let (client, handle) = mock_client();
     let _s = FakeServer::spawn(handle, |_| Reply::Hang);
     let opts = ConnectOptions {

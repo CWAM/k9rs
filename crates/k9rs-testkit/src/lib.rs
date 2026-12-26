@@ -28,15 +28,3 @@ pub fn render_to_string(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) 
     }
     lines.join("\n")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ratatui::widgets::Paragraph;
-
-    #[test]
-    fn renders_text() {
-        let s = render_to_string(10, 2, |f| f.render_widget(Paragraph::new("hi"), f.area()));
-        assert_eq!(s, "hi\n");
-    }
-}

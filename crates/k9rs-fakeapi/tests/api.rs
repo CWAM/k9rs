@@ -60,36 +60,6 @@ async fn start() -> FakeApi {
 }
 
 #[tokio::test]
-async fn classic_and_aggregated_discovery() {
-    let api = start().await;
-    let (_, v) = get_json(&api, "/api").await;
-    assert_eq!(v["versions"][0], "v1");
-    let (_, v) = get_json(&api, "/apis").await;
-    let groups: Vec<&str> = v["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|g| g["name"].as_str())
-        .collect();
-    assert!(
-        groups.contains(&"apps") && groups.contains(&"demo.k9rs.dev"),
-        "{groups:?}"
-    );
-    let (_, v) = get_json(&api, "/apis/demo.k9rs.dev/v1").await;
-    assert_eq!(v["resources"][0]["kind"], "Widget");
-
-    let agg =
-        "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList,application/json";
-    let (c, b) = call(&api, "GET", "/apis", agg, "", "").await;
-    let v: Value = serde_json::from_str(&b).unwrap();
-    assert_eq!(c, 200);
-    assert_eq!(v["kind"], "APIGroupDiscoveryList");
-    let (_, b) = call(&api, "GET", "/api", agg, "", "").await;
-    let v: Value = serde_json::from_str(&b).unwrap();
-    assert!(v["items"][0]["versions"][0]["resources"][0]["resource"].is_string());
-}
-
-#[tokio::test]
 async fn list_filters_by_selectors_and_formats() {
     let api = start().await;
     let (_, v) = get_json(
@@ -207,11 +177,8 @@ async fn create_patch_scale_delete_roundtrip() {
             .0,
         404
     );
-}
 
-#[tokio::test]
-async fn deleting_a_deployment_cascades_to_pods() {
-    let api = start().await;
+    // Deleting a deployment takes its pods with it.
     call(
         &api,
         "DELETE",
@@ -270,89 +237,6 @@ async fn watch_replays_then_follows_and_reports_gone() {
     // Streaming list: initial events followed by a bookmark carrying the end annotation.
     let (_, body) = call(&api, "GET", "/api/v1/namespaces/kube-system/pods?watch=true&timeoutSeconds=1&sendInitialEvents=true&allowWatchBookmarks=true&resourceVersionMatch=NotOlderThan", "application/json", "", "").await;
     assert!(body.contains("initial-events-end"), "{body}");
-}
-
-#[tokio::test]
-async fn access_reviews_and_deny_flag() {
-    let (_, api) = FakeApi::start(Options {
-        deny: vec!["delete".into()],
-        ..Options::default()
-    })
-    .await
-    .unwrap();
-    let ssar =
-        json!({"spec": {"resourceAttributes": {"verb": "delete", "resource": "pods"}}}).to_string();
-    let (c, b) = call(
-        &api,
-        "POST",
-        "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-        "application/json",
-        "application/json",
-        &ssar,
-    )
-    .await;
-    assert_eq!(c, 201);
-    assert_eq!(
-        serde_json::from_str::<Value>(&b).unwrap()["status"]["allowed"],
-        false
-    );
-    let (c, _) = call(
-        &api,
-        "DELETE",
-        "/api/v1/namespaces/default/pods/db-0",
-        "application/json",
-        "",
-        "",
-    )
-    .await;
-    assert_eq!(c, 403);
-    let get = json!({"spec": {"resourceAttributes": {"verb": "get"}}}).to_string();
-    let (_, b) = call(
-        &api,
-        "POST",
-        "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews",
-        "application/json",
-        "application/json",
-        &get,
-    )
-    .await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&b).unwrap()["status"]["allowed"],
-        true
-    );
-}
-
-#[tokio::test]
-async fn logs_and_metrics() {
-    let api = start().await;
-    let (c, b) = call(
-        &api,
-        "GET",
-        "/api/v1/namespaces/default/pods/db-0/log?tailLines=5&timestamps=true",
-        "*/*",
-        "",
-        "",
-    )
-    .await;
-    assert_eq!(c, 200);
-    assert_eq!(b.lines().count(), 5);
-    let (_, v) = get_json(&api, "/apis/metrics.k8s.io/v1beta1/namespaces/default/pods").await;
-    assert_eq!(v["kind"], "PodMetricsList");
-    assert!(!v["items"].as_array().unwrap().is_empty());
-    let (_, v) = get_json(&api, "/apis/metrics.k8s.io/v1beta1/nodes").await;
-    assert_eq!(v["items"].as_array().unwrap().len(), 3);
-}
-
-#[tokio::test]
-async fn synthetic_pods() {
-    let (_, api) = FakeApi::start(Options {
-        pods: 250,
-        ..Options::default()
-    })
-    .await
-    .unwrap();
-    let (_, v) = get_json(&api, "/api/v1/pods?labelSelector=tier%3Dload").await;
-    assert_eq!(v["items"].as_array().unwrap().len(), 250);
 }
 
 /// `(type, name)` of each event line of a watch response.

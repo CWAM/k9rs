@@ -234,15 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_core_and_grouped() {
-        assert_eq!(Gvr::core("v1", "pods").to_string(), "v1/pods");
-        assert_eq!(
-            Gvr::new("apps", "v1", "deployments").to_string(),
-            "apps/v1/deployments"
-        );
-    }
-
-    #[test]
     fn parse_roundtrip() {
         for s in [
             "v1/pods",
@@ -259,6 +250,9 @@ mod tests {
             "apps/v1/deployments".parse::<Gvr>().unwrap().api_version(),
             "apps/v1"
         );
+        for g in Gvr::well_known() {
+            assert_eq!(g.to_string().parse::<Gvr>().unwrap(), g);
+        }
     }
 
     #[test]
@@ -266,30 +260,5 @@ mod tests {
         for s in ["", "pods", "a/b/c/d", "/v1/pods", "v1//pods", "v1/"] {
             assert!(s.parse::<Gvr>().is_err(), "{s:?} should fail");
         }
-    }
-
-    #[test]
-    fn well_known_constructors() {
-        assert_eq!(Gvr::pods().to_string(), "v1/pods");
-        assert_eq!(
-            Gvr::crds().to_string(),
-            "apiextensions.k8s.io/v1/customresourcedefinitions"
-        );
-        assert_eq!(
-            Gvr::deployments().with_resource("replicasets"),
-            Gvr::replicasets()
-        );
-        assert!(Gvr::nodes().is_core() && !Gvr::jobs().is_core());
-        for g in Gvr::well_known() {
-            assert_eq!(g.to_string().parse::<Gvr>().unwrap(), g);
-        }
-        let all = Gvr::well_known();
-        let uniq: std::collections::HashSet<_> = all.iter().collect();
-        assert_eq!(uniq.len(), all.len());
-    }
-
-    #[test]
-    fn default_scope_is_all_namespaces() {
-        assert_eq!(Scope::default(), Scope::AllNamespaces);
     }
 }

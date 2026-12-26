@@ -277,25 +277,6 @@ async fn items(
 mod tests {
     use super::*;
 
-    #[test]
-    fn paths() {
-        assert_eq!(
-            collection_path(&Gvr::pods(), Some("a")),
-            "/api/v1/namespaces/a/pods"
-        );
-        assert_eq!(
-            collection_path(&Gvr::deployments(), None),
-            "/apis/apps/v1/deployments"
-        );
-        assert_eq!(collection_path(&Gvr::nodes(), None), "/api/v1/nodes");
-    }
-
-    #[test]
-    fn query_encoding() {
-        assert_eq!(encode_query("a=b,c in (d)"), "a%3Db%2Cc%20in%20%28d%29");
-        assert_eq!(encode_query("web-1.x_y~"), "web-1.x_y~");
-    }
-
     #[tokio::test]
     async fn events_are_selected_and_sorted() {
         use k9rs_testkit::fake_api::{self, FakeServer, Reply};

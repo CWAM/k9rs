@@ -70,17 +70,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn labels() {
+    fn label_and_field_selectors() {
         let o = json!({"metadata": {"labels": {"app": "web", "tier": "fe"}}});
         assert!(Selector::parse("app=web,tier in (fe,be)").matches(&o));
         assert!(Selector::parse("app!=db,!zone,tier").matches(&o));
         assert!(!Selector::parse("app notin (web)").matches(&o));
         assert!(Selector::parse("").matches(&o));
         assert!(!Selector::parse("app in web").matches(&o));
-    }
 
-    #[test]
-    fn fields() {
         let o = json!({"metadata": {"name": "a"}, "spec": {"nodeName": "n1"}});
         assert!(FieldSelector::parse("metadata.name=a,spec.nodeName==n1").matches(&o));
         assert!(FieldSelector::parse("spec.nodeName!=n2,status.phase=").matches(&o));

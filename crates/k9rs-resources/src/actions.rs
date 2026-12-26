@@ -268,6 +268,29 @@ mod tests {
         assert_eq!(key("kill"), "ctrl-k");
         assert_eq!(key("port_forward"), "shift-f");
         assert_eq!(key("shell"), "s");
+
+        // Other kinds offer their own.
+        for (resource, has, lacks) in [
+            ("nodes", &["cordon", "uncordon", "drain"][..], "restart"),
+            (
+                "deployments",
+                &["scale", "restart", "rollback"][..],
+                "drain",
+            ),
+            ("statefulsets", &["scale"][..], "kill"),
+        ] {
+            let got = ids(&available_actions(
+                &desc(resource),
+                Some("d"),
+                false,
+                |_, _, _| true,
+            ));
+            assert!(has.iter().all(|a| got.contains(a)), "{resource}: {got:?}");
+            assert!(!got.contains(&lacks), "{resource}: {got:?}");
+        }
+        // Draining asks for the node's name.
+        let drain = ACTIONS.iter().find(|a| a.id == "drain").unwrap();
+        assert!(drain.dangerous && drain.confirm == Confirm::TypeName);
     }
 
     #[test]
@@ -323,42 +346,6 @@ mod tests {
         seen.borrow_mut().clear();
         available_actions(&desc("nodes"), Some("d"), false, rec);
         assert!(seen.borrow().iter().all(|(_, _, n)| n.is_none()));
-    }
-
-    #[test]
-    fn node_and_workload_actions() {
-        let node = ids(&available_actions(
-            &desc("nodes"),
-            None,
-            false,
-            |_, _, _| true,
-        ));
-        assert!(
-            ["cordon", "uncordon", "drain"]
-                .iter()
-                .all(|a| node.contains(a))
-        );
-        assert!(!node.contains(&"restart"));
-        let drain = ACTIONS.iter().find(|a| a.id == "drain").unwrap();
-        assert!(drain.dangerous && drain.confirm == Confirm::TypeName);
-        let dp = ids(&available_actions(
-            &desc("deployments"),
-            Some("d"),
-            false,
-            |_, _, _| true,
-        ));
-        assert!(
-            ["scale", "restart", "rollback"]
-                .iter()
-                .all(|a| dp.contains(a))
-        );
-        let sts_kill = ids(&available_actions(
-            &desc("statefulsets"),
-            Some("d"),
-            false,
-            |_, _, _| true,
-        ));
-        assert!(!sts_kill.contains(&"kill"));
     }
 
     #[test]

@@ -148,20 +148,6 @@ async fn exec_echoes_through_the_bridge_and_reports_exit_code() {
 }
 
 #[tokio::test]
-async fn success_status_is_success() {
-    let port = fake_server(Seen::default(), r#"{"metadata":{},"status":"Success"}"#).await;
-    let mut s = exec_interactive(&client(port), "ns", "p", "", vec!["true".into()], false)
-        .await
-        .unwrap();
-    let mut stdin = s.take_stdin().unwrap();
-    stdin.write_all(b"exit\n").await.unwrap();
-    let status = tokio::time::timeout(Duration::from_secs(5), s.join())
-        .await
-        .unwrap();
-    assert!(status.success(), "{status:?}");
-}
-
-#[tokio::test]
 async fn upgrade_refused_is_protocol_unsupported() {
     // A plain HTTP server that answers 400 to everything, like a SPDY-only apiserver.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

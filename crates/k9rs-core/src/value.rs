@@ -217,68 +217,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_sorts_last() {
-        let mut v = [
-            CellValue::Missing,
-            CellValue::Int(3),
-            CellValue::Int(1),
-            CellValue::Missing,
-        ];
-        v.sort_by(CellValue::sort_cmp);
-        assert_eq!(
-            v,
-            [
-                CellValue::Int(1),
-                CellValue::Int(3),
-                CellValue::Missing,
-                CellValue::Missing
-            ]
-        );
-    }
-
-    #[test]
-    fn typed_not_lexical() {
+    fn typed_not_lexical_and_text_folds_case() {
         assert_eq!(q(9).sort_cmp(&q(100)), Ordering::Less); // "9m" < "100m" numerically
         assert_eq!(
             CellValue::Int(10).sort_cmp(&CellValue::Int(9)),
             Ordering::Greater
         );
-        assert_eq!(
-            CellValue::Text("Apple".into()).sort_cmp(&CellValue::Text("banana".into())),
-            Ordering::Less
-        );
-    }
-
-    #[test]
-    fn text_folds_case_then_compares_exactly() {
+        // Text folds case first, then compares exactly.
         let t = |a: &str, b: &str| CellValue::Text(a.into()).sort_cmp(&CellValue::Text(b.into()));
+        assert_eq!(t("Apple", "banana"), Ordering::Less);
         assert_eq!(t("abc", "ABD"), Ordering::Less);
         assert_eq!(t("Abc", "abc"), Ordering::Less);
         assert_eq!(t("ÄB", "äa"), Ordering::Greater);
         assert_eq!(t("é", "É"), Ordering::Greater);
-    }
-
-    #[test]
-    fn percent_total_order() {
-        let nan = CellValue::Percent(f64::NAN);
-        assert_ne!(nan.sort_cmp(&CellValue::Percent(1.0)), Ordering::Equal);
-        assert_eq!(
-            CellValue::Percent(1.0).sort_cmp(&CellValue::Percent(2.0)),
-            Ordering::Less
-        );
-    }
-
-    #[test]
-    fn display_ages() {
-        let now: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
-        let t = |s: &str| CellValue::Timestamp(s.parse().unwrap()).display(now);
-        assert_eq!(t("2026-01-01T23:59:15Z"), "45s");
-        assert_eq!(t("2026-01-01T23:54:30Z"), "5m30s");
-        assert_eq!(t("2026-01-01T21:00:00Z"), "3h");
-        assert_eq!(t("2025-12-31T20:00:00Z"), "28h");
-        assert_eq!(t("2025-12-01T00:00:00Z"), "32d");
-        assert_eq!(CellValue::Missing.display(now), "");
-        assert_eq!(CellValue::Percent(42.4).display(now), "42%");
     }
 
     #[test]
@@ -303,15 +254,14 @@ mod tests {
         assert_eq!(f(730 * 86_400), "2y");
         assert_eq!(f(740 * 86_400), "2y10d");
         assert_eq!(f(8 * 365 * 86_400), "8y");
-    }
 
-    #[test]
-    fn unknown_timestamp() {
+        // The same ages as cells, and the cells that are not ages.
         let now: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
-        assert_eq!(
-            CellValue::Timestamp(Timestamp::UNIX_EPOCH).display(now),
-            "<unknown>"
-        );
+        let cell = |t: Timestamp| CellValue::Timestamp(t).display(now);
+        assert_eq!(cell("2026-01-01T23:54:30Z".parse().unwrap()), "5m30s");
+        assert_eq!(cell(Timestamp::UNIX_EPOCH), "<unknown>");
+        assert_eq!(CellValue::Missing.display(now), "");
+        assert_eq!(CellValue::Percent(42.4).display(now), "42%");
     }
 
     #[test]
@@ -343,21 +293,16 @@ mod tests {
             CellValue::parse_typed(K::Duration, "1h30m"),
             CellValue::Duration(SignedDuration::from_secs(5400))
         );
-    }
-
-    #[test]
-    fn cpu_and_memory_display_like_k9s() {
+        // CPU and memory display like k9s and sort among all quantity variants.
         let now: Timestamp = "2026-01-02T00:00:00Z".parse().unwrap();
-        let cpu = CellValue::parse_typed(ColumnKind::Cpu, "250m");
+        let cpu = CellValue::parse_typed(K::Cpu, "250m");
         assert_eq!(cpu, CellValue::Cpu(Quantity::from_milli(250)));
         assert_eq!(cpu.display(now), "250");
-        let mem = CellValue::parse_typed(ColumnKind::Memory, "128Mi");
-        assert_eq!(mem.display(now), "128");
-        // They still sort by value among all quantity variants.
         assert_eq!(
-            CellValue::Cpu(Quantity::from_milli(9)).sort_cmp(&q(100)),
-            Ordering::Less
+            CellValue::parse_typed(K::Memory, "128Mi").display(now),
+            "128"
         );
+        assert_eq!(cpu.sort_cmp(&q(100)), Ordering::Greater);
     }
 
     fn arb() -> impl proptest::strategy::Strategy<Value = CellValue> {

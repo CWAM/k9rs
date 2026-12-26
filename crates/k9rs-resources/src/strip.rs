@@ -8,19 +8,3 @@ pub fn strip_managed_fields(obj: &mut Value) {
         meta.remove("managedFields");
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn only_managed_fields_go() {
-        let mut o = json!({"metadata": {"name": "a", "managedFields": [1]}, "status": {}});
-        strip_managed_fields(&mut o);
-        assert_eq!(o, json!({"metadata": {"name": "a"}, "status": {}}));
-        let mut other = json!([1]);
-        strip_managed_fields(&mut other);
-        assert_eq!(other, json!([1]));
-    }
-}

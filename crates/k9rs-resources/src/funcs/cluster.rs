@@ -285,191 +285,128 @@ mod tests {
     }
 
     #[test]
-    fn ingress_class_parameters() {
-        assert_eq!(
-            run("ingressclass_parameters", &json!({"spec": {}})),
-            CellValue::Text(NONE.into())
-        );
-        let p = json!({"spec": {"parameters": {
-            "apiGroup": "example.io", "kind": "Params", "name": "default",
-            "scope": "Namespace", "namespace": "infra"}}});
-        assert_eq!(
-            run("ingressclass_parameters", &p),
-            CellValue::Text("infra/Params.example.io/default".into())
-        );
-        let cluster = json!({"spec": {"parameters": {
-            "apiGroup": "example.io", "kind": "Params", "name": "c"}}});
-        assert_eq!(
-            run("ingressclass_parameters", &cluster),
-            CellValue::Text("Params.example.io/c".into())
-        );
-    }
-
-    #[test]
-    fn webhook_counts() {
-        let w = json!({"webhooks": [{"name": "a"}, {"name": "b"}]});
-        assert_eq!(run("webhook_count", &w), CellValue::Int(2));
-        assert_eq!(run("webhook_count", &json!({})), CellValue::Int(0));
-    }
-
-    #[test]
-    fn quota_request_and_limit_columns() {
-        let q = json!({"status": {
+    fn cell_functions() {
+        let text = |s: &str| CellValue::Text(s.into());
+        let quota = json!({"status": {
             "hard": {"limits.cpu": "4", "requests.cpu": "2", "requests.memory": "4Gi", "pods": "10"},
             "used": {"requests.cpu": "500m", "limits.cpu": "1", "pods": "3"}}});
-        assert_eq!(
-            run("quota_requests", &q),
-            CellValue::Text("pods: 3/10, requests.cpu: 500m/2, requests.memory: 0/4Gi".into())
-        );
-        assert_eq!(
-            run("quota_limits", &q),
-            CellValue::Text("limits.cpu: 1/4".into())
-        );
-        assert_eq!(
-            run("quota_limits", &json!({"status": {}})),
-            CellValue::Text(NONE.into())
-        );
-    }
-
-    #[test]
-    fn quota_key_with_slash_is_escaped() {
-        let q = json!({"status": {
-            "hard": {"count/pods": "5"}, "used": {"count/pods": "2"}}});
-        assert_eq!(
-            run("quota_requests", &q),
-            CellValue::Text("count/pods: 2/5".into())
-        );
-    }
-
-    #[test]
-    fn csi_columns() {
-        let d = json!({"spec": {"volumeLifecycleModes": ["Persistent", "Ephemeral"],
+        let slash = json!({"status": {"hard": {"count/pods": "5"}, "used": {"count/pods": "2"}}});
+        let params = json!({"spec": {"parameters": {
+            "apiGroup": "example.io", "kind": "Params", "name": "default",
+            "scope": "Namespace", "namespace": "infra"}}});
+        let cluster_params = json!({"spec": {"parameters": {
+            "apiGroup": "example.io", "kind": "Params", "name": "c"}}});
+        let csi = json!({"spec": {"volumeLifecycleModes": ["Persistent", "Ephemeral"],
             "tokenRequests": [{"audience": "x"}]}});
-        assert_eq!(
-            run("csi_modes", &d),
-            CellValue::Text("Persistent,Ephemeral".into())
-        );
-        assert_eq!(run("csi_token_requests", &d), CellValue::Bool(true));
-        assert_eq!(
-            run("csi_modes", &json!({"spec": {}})),
-            CellValue::Text(NONE.into())
-        );
-        assert_eq!(
-            run("csi_token_requests", &json!({"spec": {}})),
-            CellValue::Bool(false)
-        );
-        let n = json!({"spec": {"drivers": [{"name": "a"}, {"name": "b"}, {"name": "c"}]}});
-        assert_eq!(run("csinode_drivers", &n), CellValue::Int(3));
-    }
-
-    #[test]
-    fn volume_attachment_health_reports_attach_errors() {
-        let ok = json!({"status": {"attached": true}});
-        assert_eq!(health("volumeattachment_health", &ok), HealthReport::ok());
-        let pending = json!({"status": {"attached": false}});
-        let r = health("volumeattachment_health", &pending);
-        assert_eq!(r.health, Health::Warn);
-        let failed = json!({"status": {"attached": false,
-            "attachError": {"message": "node gone"}}});
-        let r = health("volumeattachment_health", &failed);
-        assert_eq!((r.health, r.message.as_str()), (Health::Error, "node gone"));
-    }
-
-    #[test]
-    fn csr_condition_and_health() {
-        let none = json!({});
-        assert_eq!(
-            run("csr_condition", &none),
-            CellValue::Text("Pending".into())
-        );
-        assert_eq!(health("csr_health", &none).health, Health::Warn);
-        let approved = json!({"status": {"conditions": [{"type": "Approved"}]}});
-        assert_eq!(
-            run("csr_condition", &approved),
-            CellValue::Text("Approved".into())
-        );
-        assert_eq!(health("csr_health", &approved).health, Health::Ok);
-        let denied = json!({"status": {"conditions": [{"type": "Denied"}]}});
-        let r = health("csr_health", &denied);
-        assert_eq!(
-            (r.health, r.message.as_str()),
-            (Health::Error, "certificate request Denied")
-        );
-    }
-
-    #[test]
-    fn controller_reference() {
-        let o = json!({"metadata": {"ownerReferences": [
+        let csinode = json!({"spec": {"drivers": [{"name": "a"}, {"name": "b"}]}});
+        let owned = json!({"metadata": {"ownerReferences": [
             {"kind": "Other", "name": "x"},
             {"kind": "DaemonSet", "name": "agent", "controller": true}]}});
-        assert_eq!(
-            run("controller_ref", &o),
-            CellValue::Text("DaemonSet/agent".into())
-        );
-        assert_eq!(
-            run("controller_ref", &json!({"metadata": {}})),
-            CellValue::Text(NONE.into())
-        );
-    }
-
-    #[test]
-    fn api_service_columns_and_health() {
+        let approved = json!({"status": {"conditions": [{"type": "Approved"}]}});
         let remote = json!({"spec": {"service": {"namespace": "kube-system", "name": "metrics"}},
-            "status": {"conditions": [{"type": "Available", "status": "False",
-                "message": "endpoints not found"}]}});
-        assert_eq!(
-            run("apiservice_service", &remote),
-            CellValue::Text("kube-system/metrics".into())
-        );
-        assert_eq!(
-            run("apiservice_available", &remote),
-            CellValue::Text("False".into())
-        );
-        let r = health("apiservice_health", &remote);
-        assert_eq!(
-            (r.health, r.message.as_str()),
-            (Health::Error, "endpoints not found")
-        );
-
-        let local = json!({"spec": {}, "status": {"conditions": [{"type": "Available", "status": "True"}]}});
-        assert_eq!(
-            run("apiservice_service", &local),
-            CellValue::Text("Local".into())
-        );
-        assert_eq!(health("apiservice_health", &local), HealthReport::ok());
-        assert_eq!(
-            run("apiservice_available", &json!({})),
-            CellValue::Text(NA.into())
-        );
-        assert_eq!(
-            health("apiservice_health", &json!({})).health,
-            Health::Unknown
-        );
+            "status": {"conditions": [{"type": "Available", "status": "False"}]}});
+        let dangling = json!({"status": {"conditions": [{"type": "Dangling", "status": "True"}]}});
+        let by_user = json!({"spec": {"distinguisherMethod": {"type": "ByUser"}}});
+        let empty = json!({"spec": {}, "status": {}, "metadata": {}});
+        for (name, obj, want) in [
+            ("ingressclass_parameters", &empty, text(NONE)),
+            (
+                "ingressclass_parameters",
+                &params,
+                text("infra/Params.example.io/default"),
+            ),
+            (
+                "ingressclass_parameters",
+                &cluster_params,
+                text("Params.example.io/c"),
+            ),
+            ("webhook_count", &empty, CellValue::Int(0)),
+            (
+                "quota_requests",
+                &quota,
+                text("pods: 3/10, requests.cpu: 500m/2, requests.memory: 0/4Gi"),
+            ),
+            ("quota_limits", &quota, text("limits.cpu: 1/4")),
+            ("quota_limits", &empty, text(NONE)),
+            // A slash in the resource name must not be read as a JSON pointer.
+            ("quota_requests", &slash, text("count/pods: 2/5")),
+            ("csi_modes", &csi, text("Persistent,Ephemeral")),
+            ("csi_modes", &empty, text(NONE)),
+            ("csi_token_requests", &csi, CellValue::Bool(true)),
+            ("csi_token_requests", &empty, CellValue::Bool(false)),
+            ("csinode_drivers", &csinode, CellValue::Int(2)),
+            ("controller_ref", &owned, text("DaemonSet/agent")),
+            ("controller_ref", &empty, text(NONE)),
+            ("csr_condition", &empty, text("Pending")),
+            ("csr_condition", &approved, text("Approved")),
+            ("apiservice_service", &remote, text("kube-system/metrics")),
+            ("apiservice_service", &empty, text("Local")),
+            ("apiservice_available", &remote, text("False")),
+            ("apiservice_available", &empty, text(NA)),
+            ("flowschema_missing_pl", &dangling, text("True")),
+            ("flowschema_missing_pl", &empty, text("False")),
+            ("flowschema_distinguisher", &empty, text(NONE)),
+            ("flowschema_distinguisher", &by_user, text("ByUser")),
+        ] {
+            assert_eq!(run(name, obj), want, "{name} of {obj}");
+        }
     }
 
     #[test]
-    fn flow_schema_columns_and_health() {
-        let fs = json!({"spec": {"priorityLevelConfiguration": {"name": "global-default"}},
-            "status": {"conditions": [{"type": "Dangling", "status": "True"}]}});
-        assert_eq!(
-            run("flowschema_missing_pl", &fs),
-            CellValue::Text("True".into())
-        );
-        let r = health("flowschema_health", &fs);
-        assert_eq!(r.health, Health::Warn);
-        assert_eq!(r.message, "priority level global-default is missing");
-        assert_eq!(
-            run("flowschema_missing_pl", &json!({})),
-            CellValue::Text("False".into())
-        );
-        assert_eq!(
-            run("flowschema_distinguisher", &json!({"spec": {}})),
-            CellValue::Text(NONE.into())
-        );
-        let d = json!({"spec": {"distinguisherMethod": {"type": "ByUser"}}});
-        assert_eq!(
-            run("flowschema_distinguisher", &d),
-            CellValue::Text("ByUser".into())
-        );
+    fn health_functions() {
+        for (name, obj, want, message) in [
+            (
+                "volumeattachment_health",
+                json!({"status": {"attached": true}}),
+                Health::Ok,
+                None,
+            ),
+            (
+                "volumeattachment_health",
+                json!({"status": {"attached": false}}),
+                Health::Warn,
+                None,
+            ),
+            (
+                "volumeattachment_health",
+                json!({"status": {"attached": false, "attachError": {"message": "node gone"}}}),
+                Health::Error,
+                Some("node gone"),
+            ),
+            ("csr_health", json!({}), Health::Warn, None),
+            (
+                "csr_health",
+                json!({"status": {"conditions": [{"type": "Approved"}]}}),
+                Health::Ok,
+                None,
+            ),
+            (
+                "csr_health",
+                json!({"status": {"conditions": [{"type": "Denied"}]}}),
+                Health::Error,
+                Some("certificate request Denied"),
+            ),
+            (
+                "apiservice_health",
+                json!({"status": {"conditions": [{"type": "Available", "status": "False",
+                    "message": "endpoints not found"}]}}),
+                Health::Error,
+                Some("endpoints not found"),
+            ),
+            ("apiservice_health", json!({}), Health::Unknown, None),
+            (
+                "flowschema_health",
+                json!({"spec": {"priorityLevelConfiguration": {"name": "global-default"}},
+                    "status": {"conditions": [{"type": "Dangling", "status": "True"}]}}),
+                Health::Warn,
+                Some("priority level global-default is missing"),
+            ),
+        ] {
+            let got = health(name, &obj);
+            assert_eq!(got.health, want, "{name} of {obj}");
+            if let Some(message) = message {
+                assert_eq!(got.message, message, "{name} of {obj}");
+            }
+        }
     }
 }

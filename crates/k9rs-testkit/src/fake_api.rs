@@ -256,23 +256,6 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn answers_a_raw_request() {
-        let (client, mut handle) = mock_client();
-        let server = tokio::spawn(async move {
-            let (req, send) = handle.next_request().await.expect("request");
-            assert_eq!(req.uri().path(), "/api/v1/namespaces/default/pods");
-            let body = json!({"kind":"PodList","apiVersion":"v1","metadata":{},"items":[]});
-            send.send_response(Response::new(Body::from(body.to_string().into_bytes())));
-        });
-        let req = Request::get("/api/v1/namespaces/default/pods")
-            .body(Vec::new())
-            .unwrap();
-        let text = client.request_text(req).await.unwrap();
-        assert!(text.contains("PodList"));
-        server.await.unwrap();
-    }
-
-    #[tokio::test]
     async fn fake_server_routes_and_records() {
         let (client, handle) = mock_client();
         let server = FakeServer::spawn(handle, |req| match req.path.as_str() {

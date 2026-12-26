@@ -474,72 +474,60 @@ mod classify_tests {
     }
 
     #[test]
-    fn managed_pod_is_evicted() {
-        assert_eq!(
-            classify(&pod(&json!({})), &DrainOpts::default()),
-            Disposition::Evict
-        );
-    }
-
-    #[test]
-    fn daemonset_needs_flag() {
-        let p = pod(&json!({"metadata": {"name": "p", "namespace": "n",
-            "ownerReferences": [{"kind": "DaemonSet", "controller": true}]}}));
-        assert!(matches!(
-            classify(&p, &DrainOpts::default()),
-            Disposition::Block(_)
-        ));
-        let o = DrainOpts {
-            ignore_daemonsets: true,
-            ..DrainOpts::default()
-        };
-        assert!(matches!(classify(&p, &o), Disposition::Skip(_)));
-    }
-
-    #[test]
-    fn unmanaged_and_emptydir_need_flags() {
-        let bare = pod(&json!({"metadata": {"name": "p", "namespace": "n"}}));
-        assert!(matches!(
-            classify(&bare, &DrainOpts::default()),
-            Disposition::Block(_)
-        ));
-        let o = DrainOpts {
-            force: true,
-            ..DrainOpts::default()
-        };
-        assert_eq!(classify(&bare, &o), Disposition::Evict);
-        let ed = pod(&json!({"spec": {"volumes": [{"name": "v", "emptyDir": {}}]}}));
-        assert!(matches!(
-            classify(&ed, &DrainOpts::default()),
-            Disposition::Block(_)
-        ));
-        let o = DrainOpts {
-            delete_emptydir_data: true,
-            ..DrainOpts::default()
-        };
-        assert_eq!(classify(&ed, &o), Disposition::Evict);
-    }
-
-    #[test]
-    fn mirror_and_terminating_are_skipped() {
-        let m = pod(&json!({"metadata": {"name": "p", "namespace": "n",
-            "annotations": {MIRROR_POD: "x"}}}));
-        assert!(matches!(
-            classify(&m, &DrainOpts::default()),
-            Disposition::Skip(_)
-        ));
-        let t = pod(&json!({"metadata": {"name": "p", "namespace": "n",
-            "deletionTimestamp": "2026-01-01T00:00:00Z"}}));
-        assert!(matches!(
-            classify(&t, &DrainOpts::default()),
-            Disposition::Skip(_)
-        ));
-    }
-
-    #[test]
-    fn finished_pods_are_always_evictable() {
-        let done = pod(&json!({"metadata": {"name": "p", "namespace": "n"},
-            "status": {"phase": "Succeeded"}}));
-        assert_eq!(classify(&done, &DrainOpts::default()), Disposition::Evict);
+    fn drain_evicts_skips_or_blocks_each_kind_of_pod() {
+        let daemon = json!({"metadata": {"name": "p", "namespace": "n",
+            "ownerReferences": [{"kind": "DaemonSet", "controller": true}]}});
+        let bare = json!({"metadata": {"name": "p", "namespace": "n"}});
+        let empty_dir = json!({"spec": {"volumes": [{"name": "v", "emptyDir": {}}]}});
+        let mirror = json!({"metadata": {"name": "p", "namespace": "n",
+            "annotations": {MIRROR_POD: "x"}}});
+        let terminating = json!({"metadata": {"name": "p", "namespace": "n",
+            "deletionTimestamp": "2026-01-01T00:00:00Z"}});
+        let done = json!({"metadata": {"name": "p", "namespace": "n"},
+            "status": {"phase": "Succeeded"}});
+        let none = DrainOpts::default;
+        for (case, extra, opts, want) in [
+            ("managed", json!({}), none(), "evict"),
+            ("daemonset", daemon.clone(), none(), "block"),
+            (
+                "ignored daemonset",
+                daemon,
+                DrainOpts {
+                    ignore_daemonsets: true,
+                    ..none()
+                },
+                "skip",
+            ),
+            ("unmanaged", bare.clone(), none(), "block"),
+            (
+                "forced",
+                bare,
+                DrainOpts {
+                    force: true,
+                    ..none()
+                },
+                "evict",
+            ),
+            ("emptyDir", empty_dir.clone(), none(), "block"),
+            (
+                "deletable emptyDir",
+                empty_dir,
+                DrainOpts {
+                    delete_emptydir_data: true,
+                    ..none()
+                },
+                "evict",
+            ),
+            ("mirror", mirror, none(), "skip"),
+            ("terminating", terminating, none(), "skip"),
+            ("finished", done, none(), "evict"),
+        ] {
+            let got = match classify(&pod(&extra), &opts) {
+                Disposition::Evict => "evict",
+                Disposition::Skip(_) => "skip",
+                Disposition::Block(_) => "block",
+            };
+            assert_eq!(got, want, "{case}");
+        }
     }
 }

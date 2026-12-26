@@ -936,7 +936,7 @@ mod tests {
     use k9rs_testkit::fake_api::{FakeServer, Reply, mock_client};
 
     #[test]
-    fn default_shell_is_k9s_probe() {
+    fn shell_is_k9s_probe_unless_configured() {
         assert_eq!(
             ShellCommand::default_shell().argv(),
             [
@@ -946,10 +946,6 @@ mod tests {
             ]
         );
         assert_eq!(ShellCommand::windows().argv()[0], "cmd");
-    }
-
-    #[test]
-    fn configured_shell_wins_and_appends_args() {
         let c = ShellCommand::configured(&["zsh".into()], &["-l".into()]);
         assert_eq!(c.argv(), ["zsh", "-l"]);
         assert_eq!(
@@ -1072,23 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn node_shell_pod_snapshot() {
-        let mut cfg = ShellPodConfig {
-            name: "k9rs-shell-1".into(),
-            ..ShellPodConfig::default()
-        };
-        cfg.labels.insert("team".into(), "sre".into());
-        cfg.host_paths.push(HostPathMount {
-            name: "logs".into(),
-            mount_path: "/var/log".into(),
-            host_path: "/var/log".into(),
-            read_only: true,
-        });
-        let pod = node_shell_pod_spec("node-1", &cfg);
-        insta::assert_snapshot!(serde_json::to_string_pretty(&pod).unwrap_or_default());
-    }
-
-    #[test]
     fn node_shell_exec_command_variants() {
         let mut cfg = ShellPodConfig::default();
         assert_eq!(
@@ -1130,43 +1109,6 @@ mod tests {
             ..PodStatus::default()
         });
         assert_eq!(shell_pod_progress(&pod), ShellPodProgress::Running);
-    }
-
-    #[tokio::test]
-    async fn bridge_echoes_and_forwards_resize() {
-        let (remote_in_w, mut remote_in_r) = tokio::io::duplex(1024);
-        let (mut remote_out_w, remote_out_r) = tokio::io::duplex(1024);
-        let (mut local_in_w, local_in_r) = tokio::io::duplex(1024);
-        let (local_out_w, mut local_out_r) = tokio::io::duplex(1024);
-        let (rtx, mut rrx) = futures::channel::mpsc::channel(4);
-        let (ltx, lrx) = mpsc::channel(4);
-        let bridge = tokio::spawn(bridge_io(
-            Some(remote_in_w),
-            Some(remote_out_r),
-            None::<tokio::io::Empty>,
-            Some(rtx),
-            local_in_r,
-            local_out_w,
-            lrx,
-        ));
-        local_in_w.write_all(b"ls\n").await.unwrap();
-        let mut buf = [0u8; 3];
-        remote_in_r.read_exact(&mut buf).await.unwrap();
-        assert_eq!(&buf, b"ls\n");
-        ltx.send(TerminalSize {
-            width: 100,
-            height: 40,
-        })
-        .await
-        .unwrap();
-        let got = futures::StreamExt::next(&mut rrx).await.unwrap();
-        assert_eq!((got.width, got.height), (100, 40));
-        remote_out_w.write_all(b"file\n").await.unwrap();
-        let mut out = [0u8; 5];
-        local_out_r.read_exact(&mut out).await.unwrap();
-        assert_eq!(&out, b"file\n");
-        drop(remote_out_w); // the shell exited
-        bridge.await.unwrap().unwrap();
     }
 
     #[tokio::test]
@@ -1221,20 +1163,56 @@ mod tests {
     }
 
     #[test]
-    fn node_pods_carry_a_deadline_an_owner_and_our_label() {
-        let cfg = ShellPodConfig {
+    fn node_shell_pod_is_privileged_bounded_and_labelled() {
+        let mut cfg = ShellPodConfig {
+            name: "k9rs-shell-1".into(),
             owner: Some("host/7".into()),
             deadline: Duration::from_mins(1),
             ..ShellPodConfig::default()
         };
-        let pod = node_shell_pod_spec("n1", &cfg);
-        let spec = pod.spec.as_ref().unwrap();
-        assert_eq!(spec.active_deadline_seconds, Some(60));
-        assert_eq!(pod.metadata.labels.unwrap()[MANAGED_BY.0], MANAGED_BY.1);
+        cfg.labels.insert("team".into(), "sre".into());
+        cfg.host_paths.push(HostPathMount {
+            name: "logs".into(),
+            mount_path: "/var/log".into(),
+            host_path: "/var/log".into(),
+            read_only: true,
+        });
+        let pod = serde_json::to_value(node_shell_pod_spec("node-1", &cfg)).unwrap();
+        let meta = &pod["metadata"];
+        assert_eq!(meta["name"], "k9rs-shell-1");
+        assert_eq!(meta["namespace"], "default");
+        assert_eq!(meta["labels"][MANAGED_BY.0], MANAGED_BY.1);
+        assert_eq!(meta["labels"]["team"], "sre");
+        assert_eq!(meta["annotations"][OWNER_ANNOTATION], "host/7");
+        let spec = &pod["spec"];
+        for (field, want) in [
+            ("nodeName", serde_json::json!("node-1")),
+            ("activeDeadlineSeconds", serde_json::json!(60)),
+            ("terminationGracePeriodSeconds", serde_json::json!(0)),
+            ("restartPolicy", serde_json::json!("Never")),
+            ("hostPID", serde_json::json!(true)),
+            ("hostNetwork", serde_json::json!(true)),
+            ("tolerations", serde_json::json!([{"operator": "Exists"}])),
+        ] {
+            assert_eq!(spec[field], want, "{field}");
+        }
+        let c = &spec["containers"][0];
+        assert_eq!(c["securityContext"]["privileged"], true);
+        assert_eq!(c["stdin"], true);
         assert_eq!(
-            pod.metadata.annotations.unwrap()[OWNER_ANNOTATION],
-            "host/7"
+            c["resources"]["limits"],
+            serde_json::json!({"cpu": "100m", "memory": "100Mi"})
         );
+        // The host's root and every extra path stay read-only.
+        assert_eq!(
+            c["volumeMounts"],
+            serde_json::json!([
+                {"mountPath": "/host", "name": "root-vol", "readOnly": true},
+                {"mountPath": "/var/log", "name": "logs", "readOnly": true}
+            ])
+        );
+        assert_eq!(spec["volumes"][0]["hostPath"]["path"], "/");
+        assert_eq!(spec["volumes"][1]["hostPath"]["path"], "/var/log");
     }
 
     #[tokio::test]

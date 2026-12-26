@@ -336,34 +336,22 @@ mod tests {
     }
 
     #[test]
-    fn last_applied_parses_annotation() {
+    fn last_applied_is_read_from_the_annotation_when_it_is_json() {
         let obj = deployment(2, Some(applied_spec(2)));
         assert_eq!(last_applied(&obj), Some(applied_spec(2)));
-    }
-
-    #[test]
-    fn last_applied_absent_or_invalid_is_none() {
         assert_eq!(last_applied(&deployment(2, None)), None);
+        assert!(diff_live_vs_last_applied(&deployment(2, None)).is_none());
         let mut bad = deployment(2, None);
         bad["metadata"]["annotations"] = json!({LAST_APPLIED_ANNOTATION: "{not json"});
         assert_eq!(last_applied(&bad), None);
     }
 
     #[test]
-    fn no_diff_without_last_applied() {
-        assert!(diff_live_vs_last_applied(&deployment(2, None)).is_none());
-    }
-
-    #[test]
-    fn identical_live_and_applied_has_no_changes() {
+    fn live_drift_shows_and_server_fields_are_ignored() {
         // The live object carries server fields, which the default ignore list drops.
-        let lines = diff_live_vs_last_applied(&deployment(2, Some(applied_spec(2))))
+        let same = diff_live_vs_last_applied(&deployment(2, Some(applied_spec(2))))
             .expect("annotation present");
-        assert!(lines.iter().all(|l| l.kind == LineKind::Same));
-    }
-
-    #[test]
-    fn live_drift_shows_added_and_removed_lines() {
+        assert!(same.iter().all(|l| l.kind == LineKind::Same));
         let lines = diff_live_vs_last_applied(&deployment(5, Some(applied_spec(2))))
             .expect("annotation present");
         assert_eq!(texts(&lines, LineKind::Removed), ["  replicas: 2"]);
@@ -371,75 +359,47 @@ mod tests {
     }
 
     #[test]
-    fn ignore_list_is_configurable() {
-        let obj = deployment(2, Some(applied_spec(2)));
-        // Without the defaults, server-owned fields show up as changes.
-        let lines = diff_live_vs_last_applied_with(&obj, &IgnoreList::none()).expect("annotation");
-        assert!(
-            texts(&lines, LineKind::Added)
-                .iter()
-                .any(|t| t.contains("uid"))
-        );
-        assert!(
-            texts(&lines, LineKind::Added)
-                .iter()
-                .any(|t| t.contains("status"))
-        );
+    fn ignore_pointers_unescape_and_prune_only_what_they_empty() {
+        for (pointer, before, after) in [
+            (
+                "/metadata/annotations/a~1b",
+                json!({"metadata": {"annotations": {"a/b": "1", "keep": "2"}}}),
+                json!({"metadata": {"annotations": {"keep": "2"}}}),
+            ),
+            ("/metadata/uid", json!({"spec": {}}), json!({"spec": {}})),
+            // `spec: {}` was already empty and is not on the removal path, so it stays.
+            (
+                "/metadata/annotations/only",
+                json!({"metadata": {"annotations": {"only": "one"}}, "spec": {}}),
+                json!({"spec": {}}),
+            ),
+        ] {
+            let mut v = before;
+            IgnoreList::none().with(pointer).apply(&mut v);
+            assert_eq!(v, after, "{pointer}");
+        }
     }
 
     #[test]
-    fn ignore_pointer_with_escaped_key_is_removed() {
-        let mut v = json!({"metadata": {"annotations": {"a/b": "1", "keep": "2"}}});
-        IgnoreList::none()
-            .with("/metadata/annotations/a~1b")
-            .apply(&mut v);
-        assert_eq!(v, json!({"metadata": {"annotations": {"keep": "2"}}}));
-    }
-
-    #[test]
-    fn ignore_pointer_with_missing_parent_is_a_noop() {
-        let mut v = json!({"spec": {}});
-        IgnoreList::none().with("/metadata/uid").apply(&mut v);
-        assert_eq!(v, json!({"spec": {}}));
-    }
-
-    #[test]
-    fn diff_values_line_numbers_are_one_based() {
-        let lines = diff_values(&json!({"a": 1}), &json!({"a": 2}));
-        let removed = lines
-            .iter()
-            .find(|l| l.kind == LineKind::Removed)
-            .expect("removed line");
-        assert_eq!((removed.old_no, removed.new_no), (Some(1), None));
-        let added = lines
-            .iter()
-            .find(|l| l.kind == LineKind::Added)
-            .expect("added line");
-        assert_eq!((added.old_no, added.new_no), (None, Some(1)));
-    }
-
-    #[test]
-    fn far_unchanged_lines_are_same_and_near_ones_are_context() {
+    fn diff_lines_are_numbered_from_one_and_classed_by_distance() {
         // YAML is "a: 1" .. "g: 1" (indices 0..=6), then the changed "h" line at 7.
         let old = json!({"a": 1, "b": 1, "c": 1, "d": 1, "e": 1, "f": 1, "g": 1, "h": 1});
         let mut new = old.clone();
         new["h"] = json!(2);
         let lines = diff_values(&old, &new);
-        assert_eq!(lines[0].kind, LineKind::Same);
-        assert_eq!(lines[3].kind, LineKind::Same);
-        assert_eq!(lines[4].kind, LineKind::Context);
-        assert_eq!(lines[6].kind, LineKind::Context);
-        assert_eq!(lines[7].kind, LineKind::Removed);
-    }
-
-    #[test]
-    fn ignore_removal_prunes_parents_it_empties() {
-        let mut v = json!({"metadata": {"annotations": {"only": "one"}}, "spec": {}});
-        IgnoreList::none()
-            .with("/metadata/annotations/only")
-            .apply(&mut v);
-        // `spec: {}` was already empty and is not on the removal path, so it stays.
-        assert_eq!(v, json!({"spec": {}}));
+        let kinds: Vec<LineKind> = [0, 3, 4, 6, 7].iter().map(|&i| lines[i].kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                LineKind::Same,
+                LineKind::Same,
+                LineKind::Context,
+                LineKind::Context,
+                LineKind::Removed
+            ]
+        );
+        assert_eq!((lines[7].old_no, lines[7].new_no), (Some(8), None));
+        assert_eq!((lines[8].old_no, lines[8].new_no), (None, Some(8)));
     }
 
     #[test]
@@ -491,26 +451,5 @@ mod tests {
         assert!(!d.lines.iter().any(|l| l.text.contains("namespace")));
         assert_eq!(texts(&d.lines, LineKind::Removed), ["  replicas: 1"]);
         assert_eq!(texts(&d.lines, LineKind::Added), ["  replicas: 3"]);
-    }
-
-    #[test]
-    fn snapshot_cross_object_diff_with_gutter() {
-        let a = json!({
-            "metadata": {"name": "web", "namespace": "prod", "labels": {"app": "web"}},
-            "spec": {"replicas": 3, "strategy": {"type": "RollingUpdate"}},
-        });
-        let b = json!({
-            "metadata": {"name": "web", "namespace": "staging", "labels": {"app": "web"}},
-            "spec": {"replicas": 1, "strategy": {"type": "RollingUpdate"}, "paused": true},
-        });
-        let d = diff_objects_across("prod/web", &a, "staging/web", &b);
-        let marks = gutter(&d.lines);
-        let out: Vec<String> = d
-            .lines
-            .iter()
-            .zip(marks)
-            .map(|(line, (marker, no))| format!("{marker} {no:>3} {}", line.text))
-            .collect();
-        insta::assert_snapshot!(out.join("\n"));
     }
 }

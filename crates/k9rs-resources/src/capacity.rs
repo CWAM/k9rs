@@ -461,75 +461,53 @@ mod tests {
     }
 
     #[test]
-    fn scoped_usage_is_that_of_the_nodes_in_use() {
-        let nodes = [node("a", "4", "8Gi", "10"), node("b", "4", "8Gi", "10")];
-        let pods = [pod(
-            "ns",
-            "p",
-            Some("a"),
-            "Running",
-            &json!([res("1", "1Gi")]),
-        )];
-        let mut set = MetricsSet::new();
-        for (name, cpu) in [("a", "1"), ("b", "2")] {
-            set.insert_object(
-                ObjectKey::new(nodes_gvr(), None, name),
-                MetricsSample::parse(cpu, "1Gi"),
-            );
+    fn effective_resources_follow_the_scheduler_rule() {
+        let sidecar =
+            json!({"restartPolicy": "Always", "resources": {"requests": {"cpu": "200m"}}});
+        let one_core = json!({"resources": {"requests": {"cpu": "1"}}});
+        for (case, containers, init, which, cpu) in [
+            (
+                "app containers add up",
+                json!([res("100m", "0"), res("250m", "0")]),
+                json!([]),
+                "requests",
+                "350m",
+            ),
+            // An init container runs alone before the app, so the largest one counts.
+            (
+                "large init container",
+                json!([res("300m", "0")]),
+                json!([res("2", "0"), res("500m", "0")]),
+                "requests",
+                "2",
+            ),
+            // A sidecar runs for the whole pod life: init peak 1 + 0.2 beats 0.5 + 0.2.
+            (
+                "sidecar, init peak",
+                json!([res("500m", "0")]),
+                json!([sidecar, one_core]),
+                "requests",
+                "1200m",
+            ),
+            (
+                "sidecar, steady state",
+                json!([res("3", "0")]),
+                json!([sidecar, one_core]),
+                "requests",
+                "3200m",
+            ),
+            (
+                "limits",
+                json!([res("100m", "0")]),
+                json!([{"resources": {"limits": {"cpu": "4"}}}]),
+                "limits",
+                "4",
+            ),
+        ] {
+            let mut p = pod("ns", "p", None, "Running", &containers);
+            p["spec"]["initContainers"] = init;
+            assert_eq!(effective_pod_resources(&p, which).cpu, q(cpu), "{case}");
         }
-        let mut report = CapacityReport::build(&nodes, &pods, Some(&set));
-        report.usage_of_occupied_nodes_only();
-        assert!(report.nodes[0].usage.is_some());
-        assert!(report.nodes[1].usage.is_none());
-        assert_eq!(report.totals.usage.map(|u| u.cpu), Some(q("1")));
-    }
-
-    #[test]
-    fn effective_is_sum_of_app_containers_without_init() {
-        let p = pod(
-            "ns",
-            "p",
-            None,
-            "Running",
-            &json!([res("100m", "64Mi"), res("250m", "128Mi")]),
-        );
-        let r = effective_pod_resources(&p, "requests");
-        assert_eq!(r.cpu, q("350m"));
-        assert_eq!(r.memory, q("192Mi"));
-    }
-
-    #[test]
-    fn effective_uses_largest_init_container_when_it_dominates() {
-        // A 2-core init container runs alone before the 300m app: the pod reserves 2 cores.
-        let mut p = pod("ns", "p", None, "Running", &json!([res("300m", "100Mi")]));
-        p["spec"]["initContainers"] = json!([res("2", "1Gi"), res("500m", "512Mi")]);
-        let r = effective_pod_resources(&p, "requests");
-        assert_eq!(r.cpu, q("2"));
-        assert_eq!(r.memory, q("1Gi"));
-    }
-
-    #[test]
-    fn effective_adds_sidecars_to_init_and_steady_state() {
-        // Sidecar (restartPolicy Always) of 200m runs for the whole pod life:
-        // init peak = 1 core init + 200m sidecar started before it = 1.2 cores;
-        // steady = 500m app + 200m sidecar = 700m. The maximum is 1.2 cores.
-        let mut p = pod("ns", "p", None, "Running", &json!([res("500m", "0")]));
-        p["spec"]["initContainers"] = json!([
-            {"restartPolicy": "Always", "resources": {"requests": {"cpu": "200m"}}},
-            {"resources": {"requests": {"cpu": "1"}}}
-        ]);
-        assert_eq!(effective_pod_resources(&p, "requests").cpu, q("1200m"));
-
-        // With a large app container the steady state wins.
-        p["spec"]["containers"] = json!([res("3", "0")]);
-        assert_eq!(effective_pod_resources(&p, "requests").cpu, q("3200m"));
-    }
-
-    #[test]
-    fn effective_limits_follow_the_same_rule() {
-        let mut p = pod("ns", "p", None, "Running", &json!([res("100m", "1Mi")]));
-        p["spec"]["initContainers"] = json!([{"resources": {"limits": {"cpu": "4"}}}]);
-        assert_eq!(effective_pod_resources(&p, "limits").cpu, q("4"));
     }
 
     #[test]
@@ -581,29 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn percentages_are_relative_to_allocatable() {
-        let alloc = Amounts {
-            cpu: q("4"),
-            memory: q("8Gi"),
-        };
-        let req = Amounts {
-            cpu: q("1"),
-            memory: q("2Gi"),
-        };
-        let p = req.percent_of(alloc);
-        assert_eq!(p.cpu, Some(25.0));
-        assert_eq!(p.memory, Some(25.0));
-        let zero = req.percent_of(Amounts::default());
-        assert_eq!(
-            zero,
-            Percents {
-                cpu: None,
-                memory: None
-            }
-        );
-    }
-
-    #[test]
     fn usage_comes_from_metrics_when_supplied() {
         let nodes = [node("n1", "4", "8Gi", "110")];
         let pods = [pod(
@@ -651,6 +606,21 @@ mod tests {
                 memory: q("4Gi")
             })
         );
+
+        // Scoped to the nodes in use, an empty node's usage is left out.
+        let nodes = [nodes[0].clone(), node("idle", "4", "8Gi", "10")];
+        m.insert_object(
+            ObjectKey::new(nodes_gvr(), None, "idle"),
+            MetricsSample::parse("3", "1Gi"),
+        );
+        let mut r = CapacityReport::build(&nodes, &pods, Some(&m));
+        r.usage_of_occupied_nodes_only();
+        assert!(
+            r.nodes
+                .iter()
+                .any(|n| n.name == "idle" && n.usage.is_none())
+        );
+        assert_eq!(r.totals.usage.map(|u| u.cpu), Some(q("2")));
     }
 
     #[test]
@@ -679,6 +649,14 @@ mod tests {
         assert_eq!(
             ns_rows[0].cells.len(),
             CapacityReport::namespace_columns().len()
+        );
+        // Nothing allocatable gives no percentage rather than a division by zero.
+        assert_eq!(
+            r.totals.requests.percent_of(Amounts::default()),
+            Percents {
+                cpu: None,
+                memory: None
+            }
         );
     }
 }

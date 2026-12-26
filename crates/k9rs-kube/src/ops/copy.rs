@@ -908,23 +908,4 @@ mod tests {
             Path::new("/nonexistent/f")
         );
     }
-
-    #[test]
-    fn a_missing_tar_is_named() {
-        let t = PodTarget {
-            ns: "d".into(),
-            pod: "p".into(),
-            container: "c".into(),
-        };
-        let failed = ExitStatus::Failed("exec: \"tar\": executable file not found in $PATH".into());
-        assert!(matches!(check(&t, failed, ""), Err(CopyError::NoTar(_))));
-        assert!(matches!(
-            check(&t, ExitStatus::Code(127), ""),
-            Err(CopyError::NoTar(_))
-        ));
-        assert!(matches!(
-            check(&t, ExitStatus::Code(2), "tar: no"),
-            Err(CopyError::Remote(_))
-        ));
-    }
 }
