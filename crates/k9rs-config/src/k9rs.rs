@@ -247,10 +247,9 @@ impl K9rsConfig {
                     ));
                 }
             }
-            Err(e) => out.warnings.push(Warning::new(
-                path.display().to_string(),
-                format!("skipped: {}", e.summary()),
-            )),
+            Err(e) => out
+                .warnings
+                .push(Warning::skipped(path.display().to_string(), e.summary())),
         }
         out
     }
@@ -412,7 +411,7 @@ fn load_keymap(path: &Path, warnings: &mut Vec<Warning>) -> KeymapFile {
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::new(name, format!("skipped: {}", e.summary())));
+            warnings.push(Warning::skipped(name, e.summary()));
             KeymapFile::default()
         }
     }
@@ -431,10 +430,7 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::new(
-                path.display().to_string(),
-                format!("skipped: {}", e.summary()),
-            ));
+            warnings.push(Warning::skipped(path.display().to_string(), e.summary()));
             T::default()
         }
     }
@@ -507,5 +503,14 @@ mod tests {
             config.apply_env(&env);
             assert_eq!(config.k9rs.allow_read_only_override, allowed, "{value}");
         }
+    }
+
+    #[test]
+    fn a_broken_file_is_marked_as_left_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join(CONFIG_FILE), "k9s: [").expect("write");
+        let out = K9rsConfig::load_dir(Some(dir.path()));
+        assert!(out.warnings.iter().any(|w| w.skipped), "{:?}", out.warnings);
+        assert!(!Warning::new("f", "unknown field").skipped);
     }
 }

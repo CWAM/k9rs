@@ -234,10 +234,7 @@ impl AppController {
         let mut problems: Vec<Problem> =
             loaded.warnings.iter().map(Problem::from_warning).collect();
         // A broken file (often half-written) changes nothing.
-        let broken = loaded
-            .warnings
-            .iter()
-            .any(|w| w.message.starts_with("skipped: "));
+        let broken = loaded.warnings.iter().any(|w| w.skipped);
         let files = self.cfg.kubeconfig_files.clone();
         if !broken {
             let mut config = loaded.config;
