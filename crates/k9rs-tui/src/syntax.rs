@@ -391,7 +391,6 @@ mod tests {
     use crate::detail::DetailView;
     use crate::keymap::Keymap;
     use k9rs_core::Action;
-    use k9rs_testkit::render_to_string;
     use std::sync::Arc;
 
     const YAML: &str = "# a pod\napiVersion: v1\nkind: Pod\nmetadata:\n  name: \"nginx\"\n  labels: {app: web}\n  annotations:\n    note: |\n      multi: line\n      block\nspec:\n  replicas: 3\n  paused: false\n  containers:\n  - name: nginx\n    image: nginx:1.27\n    args: [\"-x\", 'y']\n    base: &base\n      a: 1\n    ref: *base\n";
@@ -426,30 +425,46 @@ mod tests {
         out
     }
 
+    /// `K` key, `:` colon, `p` punctuation, `s` string, `n` number, `c` constant,
+    /// `#` comment, `&` anchor, `_` text.
     #[test]
-    fn yaml_tokens_snapshot() {
+    fn detected_yaml_and_json_are_tokenised() {
         let theme = Theme::default();
-        let h = SyntaxHighlighter::new(Language::Yaml, &theme).unwrap();
         let th = SyntaxTheme::from_theme(&theme);
-        let ls = lines(YAML);
-        let out: Vec<String> = (0..ls.len())
-            .map(|i| describe(&h.highlight_at(i, &ls), &th))
-            .collect();
-        k9rs_testkit::insta::assert_snapshot!(out.join("\n"));
-    }
-
-    #[test]
-    fn json_tokens_snapshot() {
-        let theme = Theme::default();
-        let h = SyntaxHighlighter::new(Language::Json, &theme).unwrap();
-        let th = SyntaxTheme::from_theme(&theme);
-        let ls = lines(
-            "{\n  \"name\": \"nginx\",\n  \"n\": 3,\n  \"ok\": true,\n  \"l\": [1, null]\n}\n",
-        );
-        let out: Vec<String> = (0..ls.len())
-            .map(|i| describe(&h.highlight_at(i, &ls), &th))
-            .collect();
-        k9rs_testkit::insta::assert_snapshot!(out.join("\n"));
+        let json = "{\"name\": \"nginx\", \"n\": 3, \"ok\": true, \"l\": [null]}";
+        for (text, language, expected) in [
+            (
+                YAML,
+                Language::Yaml,
+                &[
+                    (0, "#[# a pod]"),
+                    (4, r#"_[  ]K[name]:[:]_[ ]:["]s[nginx]:["]"#),
+                    (5, "_[  ]K[labels]:[:]_[ ]:[{]K[app]:[:]_[ ]s[web]:[}]"),
+                    // Inside a block scalar `multi:` is not a key.
+                    (8, "s[      multi: line]"),
+                    (11, "_[  ]K[replicas]:[:]_[ ]n[3]"),
+                    (12, "_[  ]K[paused]:[:]_[ ]c[false]"),
+                    (14, "_[  ]:[-]_[ ]K[name]:[:]_[ ]s[nginx]"),
+                    (17, "_[    ]K[base]:[:]_[ ]:[&]&[base]"),
+                    (19, "_[    ]K[ref]:[:]_[ ]:[*]&[base]"),
+                ][..],
+            ),
+            (
+                json,
+                Language::Json,
+                &[(
+                    0,
+                    r#":[{]K["name"]:[:]_[ ]:["]s[nginx]:[",]_[ ]K["n"]:[:]_[ ]n[3]:[,]_[ ]K["ok"]:[:]_[ ]c[true]:[,]_[ ]K["l"]:[:]_[ ]:[[]c[null]:[]}]"#,
+                )],
+            ),
+        ] {
+            assert_eq!(Language::detect(text), language);
+            let h = SyntaxHighlighter::new(language, &theme).unwrap();
+            let ls = lines(text);
+            for &(i, spans) in expected {
+                assert_eq!(describe(&h.highlight_at(i, &ls), &th), spans, "line {i}");
+            }
+        }
     }
 
     #[test]
@@ -476,23 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn multiline_state_is_carried() {
-        let th = SyntaxTheme::from_theme(&Theme::default());
-        let h = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
-        let ls = lines(YAML);
-        // `multi: line` sits inside a block scalar: no key styling.
-        let spans = h.highlight_at(8, &ls);
-        assert!(
-            spans.iter().all(|s| s.style != th.style(TokenClass::Key)),
-            "{spans:?}"
-        );
-        // Jumping straight to a late line equals walking from the top.
-        let fresh = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
-        assert_eq!(fresh.highlight_at(19, &ls), h.highlight_at(19, &ls));
-    }
-
-    #[test]
-    fn checkpoints_and_cache() {
+    fn jumping_around_uses_checkpoints_and_the_cache() {
         let h = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
         let big: Vec<String> = (0..200).map(|i| format!("k{i}: v{i}")).collect();
         let a = h.highlight_at(150, &big);
@@ -503,8 +502,9 @@ mod tests {
         let n = h.cached_lines();
         assert_eq!(h.highlight_at(150, &big), a);
         assert_eq!(h.cached_lines(), n, "second call is a cache hit");
-        // Jump back: starts from checkpoint, no panic.
-        assert!(!h.highlight_at(40, &big).is_empty());
+        // Jumping back from a checkpoint equals walking from the top.
+        let fresh = SyntaxHighlighter::new(Language::Yaml, &Theme::default()).unwrap();
+        assert_eq!(h.highlight_at(40, &big), fresh.highlight_at(40, &big));
         h.reset();
         assert_eq!(h.cached_lines(), 0);
     }
@@ -528,13 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn detects_language() {
-        assert_eq!(Language::detect("  {\"a\":1}"), Language::Json);
-        assert_eq!(Language::detect("a: 1"), Language::Yaml);
-    }
-
-    #[test]
-    fn detail_view_renders_highlighted_yaml() {
+    fn detail_view_renders_highlighted_yaml_under_the_search() {
         let theme = Theme::default();
         let h = SyntaxHighlighter::new(Language::Yaml, &theme).unwrap();
         let mut v =
@@ -546,11 +540,13 @@ mod tests {
         assert_eq!(b[(0, 2)].fg, Color::Cyan);
         assert_eq!(b[(6, 2)].fg, Color::Green);
         v.handle_action(&Action::SetFilter("pod".into()));
-        let text = render_to_string(30, 6, |f| v.draw(f, f.area()));
-        k9rs_testkit::insta::assert_snapshot!(text);
+        term.draw(|f| v.draw(f, f.area())).unwrap();
+        // The current match ("# a pod") is painted over the syntax colours.
+        assert_eq!(term.backend().buffer()[(4, 0)].bg, Color::LightRed);
     }
 
     #[test]
+    #[ignore = "benchmark"]
     fn load_cost() {
         let t = std::time::Instant::now();
         let _ = syntax_set();

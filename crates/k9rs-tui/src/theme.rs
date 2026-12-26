@@ -429,30 +429,6 @@ mod tests {
     }
 
     #[test]
-    fn all_k9s_skins_convert() {
-        let dir = std::path::Path::new("/home/claude/k9s-src/skins");
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut n = 0;
-        for e in rd.flatten() {
-            let path = e.path();
-            if path.extension().is_none_or(|x| x != "yaml") {
-                continue;
-            }
-            let src = std::fs::read_to_string(&path).unwrap();
-            let l = k9rs_config::k9s::parse_skin("skin", &src)
-                .unwrap_or_else(|e| panic!("skin {path:?} fails to parse: {e}"));
-            let t = Theme::from_skin(&l.value.k9s);
-            for m in [ColorMode::TrueColor, ColorMode::Ansi256, ColorMode::Ansi16] {
-                let _ = t.clone().downsampled(m);
-            }
-            n += 1;
-        }
-        assert!(n >= 40, "expected the 44 stock skins, saw {n}");
-    }
-
-    #[test]
     fn inverting_keeps_hues_and_flips_lightness() {
         use ratatui::style::Color;
         let dark = Color::Rgb(0, 0, 80);

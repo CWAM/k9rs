@@ -408,18 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn enter_emits_command_and_records_history() {
-        let mut p = Prompt::new();
-        p.open(PromptMode::Command, "");
-        type_str(&mut p, "pods");
-        let out = p.handle_key(&code(KeyCode::Enter));
-        assert_eq!(out[0], Action::Command("pods".into()));
-        assert!(!p.is_active());
-        assert_eq!(p.history(PromptMode::Command).entries(), ["pods"]);
-    }
-
-    #[test]
-    fn esc_cancels_without_command() {
+    fn enter_emits_the_command_and_esc_does_not() {
         let mut p = Prompt::new();
         p.open(PromptMode::Command, "");
         type_str(&mut p, "xx");
@@ -427,6 +416,13 @@ mod tests {
         assert!(!out.iter().any(|a| matches!(a, Action::Command(_))));
         assert!(!p.is_active());
         assert!(p.history(PromptMode::Command).entries().is_empty());
+
+        p.open(PromptMode::Command, "");
+        type_str(&mut p, "pods");
+        let out = p.handle_key(&code(KeyCode::Enter));
+        assert_eq!(out[0], Action::Command("pods".into()));
+        assert!(!p.is_active());
+        assert_eq!(p.history(PromptMode::Command).entries(), ["pods"]);
     }
 
     #[test]
@@ -462,16 +458,19 @@ mod tests {
         let mut p = Prompt::new();
         p.set_completions(words());
         p.open(PromptMode::Command, "");
+        type_str(&mut p, "dep");
+        // The completion is shown before it is accepted.
+        let shown = render_to_string(30, 1, |f| p.draw(f, f.area(), &Theme::default()));
+        assert_eq!(shown.trim_end(), ":deployments");
+        assert_eq!(p.text(), "dep");
+
+        p.open(PromptMode::Command, "");
         type_str(&mut p, "p");
-        p.handle_key(&code(KeyCode::Tab));
-        assert_eq!(p.text(), "pods");
-        p.handle_key(&code(KeyCode::Tab));
-        assert_eq!(p.text(), "po");
-        p.handle_key(&code(KeyCode::Tab));
-        assert_eq!(p.text(), "pv");
-        p.handle_key(&code(KeyCode::Tab));
-        assert_eq!(p.text(), "pods");
-        // typing resets the cycle
+        for word in ["pods", "po", "pv", "pods"] {
+            p.handle_key(&code(KeyCode::Tab));
+            assert_eq!(p.text(), word);
+        }
+        // Typing resets the cycle.
         p.handle_key(&key('x'));
         p.handle_key(&code(KeyCode::Tab));
         assert_eq!(p.text(), "podsx");
@@ -515,15 +514,5 @@ mod tests {
         let a = p.handle_paste("foo\nbar\n");
         assert_eq!(p.text(), "foo bar");
         assert_eq!(a, vec![Action::SetFilter("foo bar".into())]);
-    }
-
-    #[test]
-    fn command_prompt_with_completion_snapshot() {
-        let mut p = Prompt::new();
-        p.set_completions(words());
-        p.open(PromptMode::Command, "");
-        type_str(&mut p, "dep");
-        let out = render_to_string(30, 1, |f| p.draw(f, f.area(), &Theme::default()));
-        k9rs_testkit::insta::assert_snapshot!(out);
     }
 }

@@ -134,44 +134,36 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_c_quits() {
-        let ev = Event::Key(KeyEvent::new(CtCode::Char('c'), KeyModifiers::CONTROL));
-        assert_eq!(map_event(&ev), Some(Action::Quit));
-    }
-
-    #[test]
-    fn paste_and_mouse_become_actions() {
-        assert_eq!(
-            map_event(&Event::Paste("a\nb".into())),
-            Some(Action::Paste("a\nb".into()))
-        );
+    fn terminal_events_become_actions() {
+        let key = |c, mods| Event::Key(KeyEvent::new(CtCode::Char(c), mods));
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 3,
             row: 4,
             modifiers: KeyModifiers::NONE,
         };
-        assert_eq!(
-            map_event(&Event::Mouse(click)),
-            Some(Action::Mouse(MouseAction::Click { col: 3, row: 4 }))
-        );
         let moved = MouseEvent {
             kind: MouseEventKind::Moved,
             ..click
         };
-        assert_eq!(map_event(&Event::Mouse(moved)), None);
-    }
-
-    #[test]
-    fn plain_key_and_resize() {
-        let ev = Event::Key(KeyEvent::new(CtCode::Char('q'), KeyModifiers::NONE));
-        assert_eq!(
-            map_event(&ev),
-            Some(Action::Key(Key::new(KeyCode::Char('q'))))
-        );
-        assert_eq!(
-            map_event(&Event::Resize(80, 24)),
-            Some(Action::Resize(80, 24))
-        );
+        for (event, action) in [
+            (key('c', KeyModifiers::CONTROL), Some(Action::Quit)),
+            (
+                key('q', KeyModifiers::NONE),
+                Some(Action::Key(Key::new(KeyCode::Char('q')))),
+            ),
+            (Event::Resize(80, 24), Some(Action::Resize(80, 24))),
+            (
+                Event::Paste("a\nb".into()),
+                Some(Action::Paste("a\nb".into())),
+            ),
+            (
+                Event::Mouse(click),
+                Some(Action::Mouse(MouseAction::Click { col: 3, row: 4 })),
+            ),
+            (Event::Mouse(moved), None),
+        ] {
+            assert_eq!(map_event(&event), action, "{event:?}");
+        }
     }
 }

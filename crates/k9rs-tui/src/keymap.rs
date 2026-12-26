@@ -581,15 +581,6 @@ mod tests {
     }
 
     #[test]
-    fn vim_preset_uses_gg() {
-        let vim = Keymap::preset(Preset::Vim);
-        let g = key("g");
-        assert_eq!(vim.lookup(&[g]), Lookup::Pending);
-        assert_eq!(vim.lookup(&[g, g]), Lookup::Action(ids::TOP.into()));
-        assert_eq!(Keymap::k9s().lookup(&[g]), Lookup::Action(ids::TOP.into()));
-    }
-
-    #[test]
     fn matcher_multi_key_and_fallback() {
         let vim = Keymap::preset(Preset::Vim);
         let mut m = KeyMatcher::new();
@@ -602,6 +593,11 @@ mod tests {
         assert!(!m.is_pending());
         // unbound
         assert_eq!(m.feed(&vim, key("z")), Lookup::None);
+        // The k9s preset needs one `g`.
+        assert_eq!(
+            Keymap::k9s().lookup(&[key("g")]),
+            Lookup::Action(ids::TOP.into())
+        );
     }
 
     #[test]

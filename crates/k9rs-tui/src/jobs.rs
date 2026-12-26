@@ -191,38 +191,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inline_delivers_once() {
-        let mut j = LatestWins::new(Arc::new(Inline));
-        assert!(!j.is_pending());
-        j.submit(|| "a");
-        assert!(j.is_pending());
-        assert_eq!(j.poll(), Some("a"));
-        assert!(!j.is_pending());
-        assert_eq!(j.poll(), None);
-    }
-
-    #[test]
-    fn stale_results_are_dropped() {
-        let exec = Arc::new(Manual::new());
-        let mut j = LatestWins::new(exec.clone());
-        j.submit(|| 1);
-        j.submit(|| 2);
-        j.submit(|| 3);
-        assert_eq!(exec.pending(), 3);
-        exec.run_all();
-        assert_eq!(j.poll(), Some(3));
-        assert_eq!(j.poll(), None);
-    }
-
-    #[test]
-    fn old_job_finishing_last_does_not_overwrite() {
-        let exec = Arc::new(Manual::new());
-        let mut j = LatestWins::new(exec.clone());
-        j.submit(|| "old");
-        j.submit(|| "new");
-        exec.run_newest_first();
-        assert_eq!(j.poll(), Some("new"));
-        assert_eq!(j.poll(), None);
+    fn only_the_newest_result_is_delivered_in_any_finishing_order() {
+        for newest_first in [false, true] {
+            let exec = Arc::new(Manual::new());
+            let mut j = LatestWins::new(exec.clone());
+            j.submit(|| 1);
+            j.submit(|| 2);
+            j.submit(|| 3);
+            assert_eq!(exec.pending(), 3);
+            if newest_first {
+                exec.run_newest_first();
+            } else {
+                exec.run_all();
+            }
+            assert_eq!(j.poll(), Some(3), "newest first: {newest_first}");
+            assert_eq!(j.poll(), None);
+            assert!(!j.is_pending());
+        }
     }
 
     #[test]

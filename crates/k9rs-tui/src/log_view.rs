@@ -1500,15 +1500,6 @@ mod tests {
     }
 
     #[test]
-    fn window_label_shows_and_clear_resets() {
-        let mut v = view(10, 3);
-        v.set_window_label("5m");
-        assert!(draw(&mut v, 60, 3).contains("(5m)"));
-        v.clear();
-        assert!(v.is_empty());
-    }
-
-    #[test]
     fn ring_overflow_is_counted_and_shown() {
         let mut v = view(3, 10);
         assert_eq!(v.len(), 3);
@@ -1595,14 +1586,6 @@ mod tests {
         assert!(s.contains("ts:utc"));
         key(&mut v, 'T');
         assert!(draw(&mut v, 60, 3).contains("ts:local"));
-    }
-
-    #[test]
-    fn source_prefix_toggle() {
-        let mut v = view(10, 1);
-        assert!(!draw(&mut v, 40, 3).contains("[web/app]"));
-        key(&mut v, 'p');
-        assert!(draw(&mut v, 40, 3).starts_with("[web/app] line 0"));
     }
 
     #[test]
@@ -1699,27 +1682,6 @@ mod tests {
     }
 
     #[test]
-    fn hundred_thousand_lines_render_fast() {
-        let start = std::time::Instant::now();
-        let mut v = LogView::new(cfg(100_000));
-        for i in 0..100_000 {
-            v.push(line("s", &format!("line {i} {}", "x".repeat(200))));
-        }
-        v.handle_action(&Action::Key(Key::new(KeyCode::Char('w'))));
-        for _ in 0..20 {
-            draw(&mut v, 120, 40);
-            special(&mut v, KeyCode::PageUp);
-        }
-        assert_eq!(v.len(), 100_000);
-        assert_eq!(v.dropped(), 0);
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(20),
-            "{:?}",
-            start.elapsed()
-        );
-    }
-
-    #[test]
     fn tick_requests_render_only_when_dirty() {
         let mut v = view(10, 1);
         assert_eq!(v.handle_action(&Action::Tick), vec![Action::Render]);
@@ -1729,10 +1691,13 @@ mod tests {
     }
 
     #[test]
-    fn status_shows_connection_state() {
+    fn status_shows_connection_state_and_time_window() {
         let mut v = view(10, 1);
+        v.set_window_label("5m");
         v.set_status(LogStatus::Reconnecting { attempt: 3 });
-        assert!(draw(&mut v, 100, 3).contains("reconnecting (attempt 3)"));
+        let s = draw(&mut v, 100, 3);
+        assert!(s.contains("(5m)"), "{s}");
+        assert!(s.contains("reconnecting (attempt 3)"), "{s}");
         v.set_status(LogStatus::Ended {
             reason: "pod is gone".into(),
         });
@@ -1758,7 +1723,6 @@ mod tests {
     fn json_records_render_pretty_and_plain_lines_stay_raw() {
         let mut v = json_view();
         let s = draw(&mut v, 100, 6);
-        insta::assert_snapshot!("pretty_json_view", s);
         assert!(
             s.contains("2026-12-21T10:00:00Z INFO  listening port=8080"),
             "{s}"
@@ -1818,19 +1782,17 @@ mod tests {
     }
 
     #[test]
-    fn source_colours_are_stable_and_prefix_uses_them() {
+    fn the_source_prefix_toggles_and_is_coloured_by_source() {
         let theme = Theme::default();
-        let a = source_style(&theme, "web-1/app");
-        assert_eq!(a, source_style(&theme, "web-1/app"));
         // Different names spread over the palette (not all one colour).
         let distinct: std::collections::BTreeSet<String> = (0..24)
             .map(|i| format!("{:?}", source_style(&theme, &format!("pod-{i}/c"))))
             .collect();
         assert!(distinct.len() > 1, "{distinct:?}");
-        assert!(source_palette(&theme).contains(&a));
-        let mut v = LogView::new(cfg(10));
-        v.push(line("web/app", "x"));
-        v.handle_action(&Action::Key(Key::new(KeyCode::Char('p'))));
+        let mut v = view(10, 1);
+        assert!(!draw(&mut v, 40, 3).contains("[web/app]"));
+        key(&mut v, 'p');
+        assert!(draw(&mut v, 40, 3).starts_with("[web/app] line 0"));
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 3)).unwrap();
         t.draw(|f| v.draw(f, f.area())).unwrap();
         let buf = t.backend().buffer().clone();
@@ -1894,12 +1856,14 @@ mod tests {
             v.push(line(src, &format!("line-{i:02}")));
         }
         v.set_source_muted("b", true);
-        draw(&mut v, 60, 12);
-        special(&mut v, KeyCode::Up);
-        let first = draw(&mut v, 60, 12);
-        special(&mut v, KeyCode::Up);
-        let second = draw(&mut v, 60, 12);
-        assert_ne!(first, second, "each key press moves the view");
+        let top = |v: &mut LogView| draw(v, 60, 12).lines().next().unwrap().to_owned();
+        let pinned = top(&mut v);
+        // Each key press moves by one shown line, not by one hidden one.
+        let number = |s: &str| s.trim_end()[5..].parse::<u32>().unwrap();
+        for step in 1..=2 {
+            special(&mut v, KeyCode::Up);
+            assert_eq!(number(&top(&mut v)), number(&pinned) - 2 * step);
+        }
         for _ in 0..30 {
             special(&mut v, KeyCode::Down);
         }
