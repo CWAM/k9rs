@@ -4,7 +4,7 @@
 //! context live here, never in `config.yaml` (ADR-0011). All writes go through
 //! [`StateFile::update`], which keeps fields this version does not know.
 
-use k9rs_core::fs::write_atomic;
+use k9rs_core::fs::write_atomic_private;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -198,13 +198,31 @@ impl StateFile {
         change(&mut state);
         let text =
             serde_saphyr::to_string(&state).map_err(|e| StateError::Serialise(e.to_string()))?;
-        write_atomic(path, text.as_bytes(), None).map_err(|e| StateError::Write(path.to_owned(), e))
+        write_atomic_private(path, text.as_bytes())
+            .map_err(|e| StateError::Write(path.to_owned(), e))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEC-11: the state holds pipe history; it is private, and a symlinked
+    /// state file stays one.
+    #[cfg(unix)]
+    #[test]
+    fn update_writes_a_private_file_through_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let d = tempfile::tempdir().unwrap();
+        let (real, link) = (d.path().join("real.yaml"), d.path().join(STATE_FILE));
+        std::fs::write(&real, "pinned: [a]\n").unwrap();
+        std::fs::set_permissions(&real, PermissionsExt::from_mode(0o644)).unwrap();
+        symlink(&real, &link).unwrap();
+        StateFile::update(&link, |_| {}).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        let mode = std::fs::metadata(&real).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
 
     #[test]
     fn update_keeps_unknown_fields() {

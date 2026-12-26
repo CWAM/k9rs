@@ -1,5 +1,5 @@
-//! The two file-system helpers that `k9rs-config` and `k9rs-kube`, which cannot
-//! see each other, both need.
+//! The file-system helpers that crates which cannot see each other share: home
+//! expansion, atomic replacement and files only the user may read.
 
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
@@ -65,6 +65,71 @@ pub fn write_atomic(
     written
 }
 
+/// Create `dir` and its missing parents, the new ones for the user only.
+///
+/// # Errors
+/// Any I/O error.
+pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Like [`write_atomic`] for a file that only the user may read, whatever was
+/// there before. A symlink at `path` is followed, so a linked state file stays
+/// a link.
+///
+/// # Errors
+/// As [`write_atomic`].
+pub fn write_atomic_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut real = path.to_owned();
+    // `canonicalize` would fail for a link whose target does not exist yet.
+    for _ in 0..8 {
+        let Ok(to) = std::fs::read_link(&real) else {
+            break;
+        };
+        real = real.parent().unwrap_or_else(|| Path::new("")).join(to);
+    }
+    #[cfg(unix)]
+    let private = Some(std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    #[cfg(not(unix))]
+    let private = None;
+    write_atomic(&real, contents, private)
+}
+
+/// Create the new file `path`, readable by the user only, with all of
+/// `contents` or not at all. Nothing that is already there, symlinks included,
+/// is opened or replaced. Missing parent directories are created private.
+///
+/// # Errors
+/// [`io::ErrorKind::AlreadyExists`] if something is at `path`; else any I/O
+/// error.
+pub fn write_new_private(path: &Path, contents: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        create_private_dir_all(parent)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.part", std::process::id()));
+    let part = path.with_file_name(name);
+    write_atomic_private(&part, contents)?;
+    // A hard link, unlike a rename, never replaces what is there.
+    let linked = std::fs::hard_link(&part, path);
+    let _ = std::fs::remove_file(&part);
+    match linked {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+            // A file system without hard links.
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(path)?.write_all(contents)
+        }
+        done => done,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +141,41 @@ mod tests {
         assert_eq!(expand_home("~/a/", h).as_os_str(), "/h/a/");
         assert_eq!(expand_home("~other/a", h), PathBuf::from("~other/a"));
         assert_eq!(expand_home("~/a", None), PathBuf::from("~/a"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_writes_are_private_and_respect_what_is_there() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("k9rs-core-private-{}", std::process::id()));
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        let new = dir.join("dumps/a.log");
+        write_new_private(&new, b"one").unwrap();
+        assert_eq!(mode(&new), 0o600);
+        assert_eq!(mode(&dir.join("dumps")), 0o700);
+        let again = write_new_private(&new, b"two").unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+        let trap = dir.join("dumps/b.log");
+        symlink(dir.join("victim"), &trap).unwrap();
+        assert!(write_new_private(&trap, b"x").is_err());
+        assert!(!dir.join("victim").exists());
+        assert_eq!(std::fs::read(&new).unwrap(), b"one");
+        assert_eq!(std::fs::read_dir(dir.join("dumps")).unwrap().count(), 2);
+
+        // Replacing: a link stays a link and its target becomes private.
+        std::fs::write(dir.join("real"), "old").unwrap();
+        std::fs::set_permissions(dir.join("real"), PermissionsExt::from_mode(0o644)).unwrap();
+        symlink("real", dir.join("link")).unwrap();
+        write_atomic_private(&dir.join("link"), b"new").unwrap();
+        assert!(
+            std::fs::symlink_metadata(dir.join("link"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(dir.join("real")).unwrap(), b"new");
+        assert_eq!(mode(&dir.join("real")), 0o600);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
