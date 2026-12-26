@@ -644,6 +644,34 @@ async fn apply_rejects_bad_manifests_without_a_request() {
     assert!(server.requests().is_empty());
 }
 
+/// The editor may not have been shown every annotation: removing the block
+/// removes the shown ones, not the map.
+#[tokio::test]
+async fn removing_all_annotations_names_each_of_them() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("ConfigMap", json!({}))));
+    let meta = |annotations: serde_json::Value| {
+        ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
+            "metadata":{"name":"cm","namespace":"ns","resourceVersion":"7",
+                "annotations":annotations}}))
+    };
+    let original = meta(json!({"a":"1","b":"2"}));
+    let edited = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
+        "metadata":{"name":"cm","namespace":"ns","resourceVersion":"7"}}));
+    let cm = Gvr::configmaps();
+    let opts = ApplyOpts::default();
+    ops::edit_apply(&client, &cm, Some("ns"), &original, &edited, &opts)
+        .await
+        .unwrap();
+    // Removals alone are sent, with the version the edit started from.
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(
+        reqs[0].json_body().unwrap(),
+        json!({"metadata":{"annotations":{"a":null,"b":null},"resourceVersion":"7"}})
+    );
+}
+
 #[tokio::test]
 async fn edit_apply_sends_only_the_diff_then_removals() {
     let (client, handle) = mock_client();

@@ -41,6 +41,8 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 - **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
 - **`:cp` and `~` on Windows** *(unverified)*: `cp.rs` reads only `HOME`, the other two home lookups differ (ARC-8).
 
+- **A second `e` edit of an object** *(unverified, needs a real API server)*: each edit server-side applies only what changed, as field manager `k9rs`. Server-side apply removes fields a manager applied before and no longer sends, unless another manager owns them, so a later edit of another field may drop or reset what an earlier one set. The fake API does not model field ownership.
+
 ## Safety (left over from the final audit)
 
 - **Node pods after a crash:** a panic or SIGKILL leaves a node shell or debug pod until its deadline (4 h) or the next node shell. Where there is no machine id (macOS, Windows) the sweep still tells machines apart by host name alone.

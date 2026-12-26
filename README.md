@@ -42,8 +42,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   plugins, multi-row deletes and deletes of namespaces, nodes, CRDs, persistent
   volumes and cluster roles and bindings.
 - **Secrets** are shown decoded only after `x`; until then the
-  last-applied annotation, which repeats them, is hidden too. Editing a Secret
-  shows the object as it is.
+  last-applied annotation, which repeats them, is hidden too, also in the
+  editor; saving an edit leaves it on the Secret.
 - **Files** that may hold credentials (saved logs, table dumps, drafts,
   `state.yaml`) are readable by you only.
 - **Plugins** are programs you configure. Before a shell script receives a value

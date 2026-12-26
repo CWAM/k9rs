@@ -135,7 +135,7 @@ A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 | `up`/`k`, `down`/`j`, `left`/`h`, `right`/`l` | scroll |
 | `g`, `G`, `pageup`, `pagedown`, `ctrl-u`, `ctrl-d` | jump, page, half page |
 | `c` | copy the view |
-| `x` | decode or encode a secret (YAML). Until then the `last-applied-configuration` annotation, which repeats the values, is left out of the view, the copy and the diff (editing with `e` shows the object as it is) |
+| `x` | decode or encode a secret (YAML). Until then the `last-applied-configuration` annotation, which repeats the values, is left out of the view, the copy and the diff (the buffer of `e` leaves it out as well, says so in a comment, and saving leaves it on the Secret unchanged; values are the base64 the object holds) |
 | `ctrl-o` | explain: browse the schema of the object's kind |
 | `shift-d` | diff against last-applied, and back; the diff follows changes to the object and names the field manager of each line. A Secret's values are redacted unless the view was decoded |
 | `m` | show managed fields (YAML); in the diff: hide or show the field managers |

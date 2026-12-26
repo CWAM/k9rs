@@ -4,7 +4,9 @@
 use crate::util::{editor, wait_until};
 
 use k9rs_e2e::pty::Session;
+use k9rs_fakeapi::Key;
 use k9rs_fakeapi::Options;
+use serde_json::json;
 
 const POD: &str = "web-7d9f8b6c5-abcde";
 const FS: &str = "default/web-7d9f8b6c5-abcde/nginx";
@@ -266,4 +268,64 @@ fn set_image_and_rollback_change_the_deployment() {
     s.term.expect("GLOBAL-DEFAULT");
     s.term.expect("urgent");
     s.term.expect("1000000");
+}
+
+/// The annotation that repeats a Secret's values is not put in the editor, and
+/// saving the edit leaves it on the Secret, even with every annotation block
+/// deleted from the buffer.
+#[test]
+fn editing_a_secret_keeps_the_hidden_last_applied_annotation() {
+    const APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+    let mut saved = std::path::PathBuf::new();
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        saved = home.join("buffer.yaml");
+        // Keep the buffer; change the value and drop the annotations shown.
+        let script = editor(
+            home,
+            &format!(
+                "cp \"$1\" {}\n\
+                 sed -i -e '/^  annotations:/,/owner:/d' -e 's/czNjcjN0/bmV3/' \"$1\"\n",
+                saved.display()
+            ),
+        );
+        vec![("EDITOR".into(), script.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    let store = s.api.store();
+    let secrets = store.find("", "v1", "secrets").expect("secrets");
+    store
+        .create(
+            &secrets,
+            Some("default"),
+            json!({"metadata": {"name": "applied",
+                       "annotations": {APPLIED: "{\"stringData\":{\"p\":\"s3cr3t\"}}",
+                                       "owner": "me"}},
+                   "data": {"p": "czNjcjN0"}}),
+        )
+        .expect("create");
+    s.term.send(":secrets default\r");
+    s.term.expect("applied");
+    s.term.send("/applied\r");
+    s.term.send("e");
+    s.term.expect("Edited secrets default/applied");
+    let buffer = std::fs::read_to_string(&saved).expect("buffer");
+    assert!(buffer.contains("annotation is left out"), "{buffer}");
+    assert!(
+        !buffer.contains("s3cr3t") && !buffer.contains(APPLIED),
+        "{buffer}"
+    );
+    let now = store
+        .get(&Key {
+            group: String::new(),
+            plural: "secrets".into(),
+            ns: "default".into(),
+            name: "applied".into(),
+        })
+        .expect("the secret");
+    assert_eq!(now["data"]["p"], "bmV3");
+    let annotations = now["metadata"]["annotations"].as_object().expect("kept");
+    assert!(annotations.contains_key(APPLIED), "{annotations:?}");
+    assert!(!annotations.contains_key("owner"), "{annotations:?}");
 }

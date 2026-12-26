@@ -19,6 +19,7 @@ use std::path::Path;
 use k9rs_core::Gvr;
 use k9rs_kube::ops::{ApplyOpts, FieldConflict, OpError, edit_apply, edit_prepare};
 use k9rs_plugin::split_words;
+use k9rs_resources::sanitize;
 use k9rs_tui::{ConfirmDialog, DialogValue, PickerDialog};
 use kube::Client;
 use serde_json::Value;
@@ -41,6 +42,33 @@ pub fn editor_argv(editor: &str, file: &Path) -> Option<Vec<String>> {
     let mut words = split_words(editor).filter(|w| !w.is_empty())?;
     words.push(file.to_string_lossy().into_owned());
     Some(words)
+}
+
+/// Above a Secret that has a last-applied annotation, which is not shown.
+const HIDDEN_NOTE: &str = "\
+# The last-applied-configuration annotation is left out: it repeats the values.
+# It stays on the Secret as it is.
+";
+
+/// The text to edit `obj` as, and whether something is left out of it.
+///
+/// A Secret's last-applied annotation can hold its values in plain text, so it
+/// is not put in the buffer. Only what differs between this text and the edited
+/// one is sent ([`edit_apply`]), so the annotation stays on the object.
+fn edit_text(obj: &Value, gvr: &Gvr) -> (String, bool) {
+    let mut shown = obj.clone();
+    let hidden = sanitize::drop_secret_last_applied(&mut shown, gvr);
+    // An empty map left behind would only puzzle.
+    if hidden
+        && let Some(meta) = shown.get_mut("metadata").and_then(Value::as_object_mut)
+        && meta
+            .get("annotations")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty)
+    {
+        meta.remove("annotations");
+    }
+    (edit_prepare(&shown), hidden)
 }
 
 /// Remove the leading `#` comment block (the error banner we may have added).
@@ -157,8 +185,10 @@ pub async fn edit_object(
     let Some(draft) = slot.offer(io, &what).await else {
         return io.status("edit cancelled; the draft is kept");
     };
+    let (original, hidden) = edit_text(&obj, gvr);
     let mut session = Session {
-        original: edit_prepare(&obj),
+        original,
+        hidden,
         working: String::new(),
         reopened: false,
         draft: None,
@@ -188,6 +218,8 @@ enum End {
 struct Session {
     /// What changes are measured against.
     original: String,
+    /// The buffer says that something is left out.
+    hidden: bool,
     /// What the editor opens with.
     working: String,
     /// `working` is a draft the user has not seen again yet.
@@ -231,7 +263,8 @@ impl Session {
     ) -> End {
         let mut last_rejected: Option<String> = None;
         loop {
-            let edited = match run_editor(rt, &self.working).await {
+            let note = if self.hidden { HIDDEN_NOTE } else { "" };
+            let edited = match run_editor(rt, &format!("{note}{}", self.working)).await {
                 Ok(e) => e,
                 Err(e) => return End::Error(e),
             };
@@ -320,7 +353,7 @@ impl Session {
                     }
                     match cluster::fetch_object(client, gvr, ns, name).await {
                         Ok(fresh) => {
-                            self.original = edit_prepare(&fresh);
+                            (self.original, self.hidden) = edit_text(&fresh, gvr);
                             self.working.clone_from(&self.original);
                             if let Some(draft) = self.draft.clone() {
                                 self.reopen(draft);
@@ -361,6 +394,29 @@ mod tests {
         assert_eq!(argv, ["code", "-w", "--folder", "a b", "/tmp/x.yaml"]);
         assert!(editor_argv("", Path::new("/tmp/x")).is_none());
         assert!(editor_argv("vim 'unclosed", Path::new("/tmp/x")).is_none());
+    }
+
+    #[test]
+    fn a_secrets_last_applied_annotation_is_not_put_in_the_buffer() {
+        let obj = serde_json::json!({"apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "s", "annotations": {
+                "kubectl.kubernetes.io/last-applied-configuration":
+                    "{\"stringData\":{\"p\":\"hunter2\"}}"}},
+            "data": {"p": "aHVudGVyMg=="}});
+        let (text, hidden) = edit_text(&obj, &Gvr::core("v1", "secrets"));
+        assert!(hidden);
+        assert!(
+            !text.contains("hunter2") && !text.contains("annotations"),
+            "{text}"
+        );
+        assert!(text.contains("aHVudGVyMg=="));
+        // The note is a comment the edit drops again.
+        assert_eq!(strip_banner(&format!("{HIDDEN_NOTE}{text}")), text);
+        // Other kinds are shown as they are.
+        let mut cm = obj;
+        cm["kind"] = "ConfigMap".into();
+        let (text, hidden) = edit_text(&cm, &Gvr::core("v1", "configmaps"));
+        assert!(!hidden && text.contains("hunter2"), "{text}");
     }
 
     #[test]

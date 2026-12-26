@@ -140,44 +140,54 @@ pub async fn edit_apply(
 ) -> OpResult {
     let orig = parse_manifest(original)?;
     let new = parse_manifest(edited)?;
-    let Some(mut changes) = diff_apply(&orig, &new) else {
-        let name = new
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        return Ok(OpOutcome::new(format!(
-            "No changes to {}",
-            display_target(gvr, ns, name)
-        )));
-    };
-    // Identity fields are mandatory in the apply configuration.
-    for key in ["apiVersion", "kind"] {
-        if let Some(v) = new.get(key) {
-            changes[key] = v.clone();
-        }
+    let name = new
+        .pointer("/metadata/name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let target = display_target(gvr, ns, name);
+    let changes = diff_apply(&orig, &new);
+    let mut removals = removal_patch(&orig, &new);
+    if changes.is_none() && removals.is_none() {
+        return Ok(OpOutcome::new(format!("No changes to {target}")));
     }
-    let meta = changes.as_object_mut().map(|m| {
-        m.entry("metadata")
-            .or_insert_with(|| Value::Object(Map::new()))
-    });
-    if let Some(Value::Object(meta)) = meta {
-        for key in ["name", "namespace", "resourceVersion"] {
-            if let Some(v) = new.pointer(&format!("/metadata/{key}")) {
-                meta.insert(key.to_owned(), v.clone());
+    let mut out = if let Some(mut changes) = changes {
+        // Identity fields are mandatory in the apply configuration.
+        for key in ["apiVersion", "kind"] {
+            if let Some(v) = new.get(key) {
+                changes[key] = v.clone();
             }
         }
-    }
-    let removals = removal_patch(&orig, &new);
-    let mut out = apply_value(client, gvr, ns, &mut changes, opts).await?;
+        let meta = changes.as_object_mut().map(|m| {
+            m.entry("metadata")
+                .or_insert_with(|| Value::Object(Map::new()))
+        });
+        if let Some(Value::Object(meta)) = meta {
+            for key in ["name", "namespace", "resourceVersion"] {
+                if let Some(v) = new.pointer(&format!("/metadata/{key}")) {
+                    meta.insert(key.to_owned(), v.clone());
+                }
+            }
+        }
+        apply_value(client, gvr, ns, &mut changes, opts).await?
+    } else {
+        // Nothing to apply first: the removals carry the check that the
+        // object did not change meanwhile.
+        if let (Some(version), Some(patch)) = (
+            new.pointer("/metadata/resourceVersion"),
+            removals.as_mut().and_then(Value::as_object_mut),
+        ) {
+            let meta = patch
+                .entry("metadata")
+                .or_insert_with(|| Value::Object(Map::new()));
+            meta["resourceVersion"] = version.clone();
+        }
+        OpOutcome::new(format!("Applied {target}"))
+    };
     if let Some(removals) = removals {
-        let name = new
-            .pointer("/metadata/name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
         api_for(client, gvr, ns)
             .patch(name, &PatchParams::default(), &Patch::Merge(removals))
             .await
-            .map_err(|e| OpError::from_kube(e, &display_target(gvr, ns, name)))?;
+            .map_err(|e| OpError::from_kube(e, &target))?;
     }
     out.message = out.message.replacen("Applied", "Edited", 1);
     Ok(out)
@@ -213,8 +223,15 @@ fn removal_patch(old: &Value, new: &Value) -> Option<Value> {
         return None;
     };
     let mut out = Map::new();
+    let none = Value::Object(Map::new());
     for (k, ov) in o {
-        match n.get(k) {
+        // Removing every annotation removes those that were shown, one by one:
+        // the editor may have been given only some (a Secret's last-applied).
+        let kept = match n.get(k) {
+            None | Some(Value::Null) if k == "annotations" && ov.is_object() => Some(&none),
+            found => found,
+        };
+        match kept {
             None if k != "status" && k != "managedFields" => {
                 out.insert(k.clone(), Value::Null);
             }
