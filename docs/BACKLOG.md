@@ -36,6 +36,7 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
 ## Release readiness
 
+- **Check the Sublime Packages notice word for word** in `xtask/src/licenses.rs` against <https://github.com/sublimehq/Packages/blob/master/LICENSE> (corrected on 2026-12-26 from two secondary sources; the file itself could not be fetched verbatim), then run `cargo xtask licenses`.
 - **Repository home:** every URL says `github.com/k9rs/k9rs`, an owner that has
   **not been claimed**. Claim it (or pick another and replace it) before the
   repository, the README's install commands or any package is published
