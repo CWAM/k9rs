@@ -577,16 +577,34 @@ fn host_name() -> String {
     }
 }
 
-/// Was the pod's `owner` (`host/pid`) a process of this machine that has ended
-/// (or this one, which holds no node pod when it asks)?
+/// What tells this machine from another with the same host name; empty where
+/// the system keeps no such id (macOS, Windows).
+fn machine_id() -> String {
+    ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .map(|id| id.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// The owner annotation of this process: `host/machine/pid`.
+fn owner_id() -> String {
+    format!("{}/{}/{}", host_name(), machine_id(), std::process::id())
+}
+
+/// Was the pod's `owner` ([`owner_id`]) a process of this machine that has
+/// ended (or this one, which holds no node pod when it asks)?
 fn owner_gone(owner: &str) -> bool {
-    let Some((host, pid)) = owner.rsplit_once('/') else {
+    let mut parts = owner.rsplitn(3, '/');
+    let (Some(pid), Some(machine), Some(host)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
     let Ok(pid) = pid.parse::<u32>() else {
         return false;
     };
-    host == host_name() && (pid == std::process::id() || !process_runs(pid))
+    host == host_name()
+        && machine == machine_id()
+        && (pid == std::process::id() || !process_runs(pid))
 }
 
 #[cfg(unix)]
@@ -610,20 +628,18 @@ fn process_runs(_pid: u32) -> bool {
 /// The pod of a node session, for this process on this machine.
 fn node_pod_config(ctx: &ViewCtx, kind: NodePod) -> ShellPodConfig {
     let mut cfg = shell_pod_config(ctx.exec.settings.shell_pod.as_ref());
-    let host = host_name();
-    cfg.owner = Some(format!("{host}/{}", std::process::id()));
+    cfg.owner = Some(owner_id());
     if let Some(deadline) = ctx.exec.settings.node_shell_deadline {
         cfg.deadline = deadline;
     }
-    // Two machines can have the same process id.
-    let mut hash = std::hash::DefaultHasher::new();
-    std::hash::Hash::hash(&host, &mut hash);
-    let suffix = std::hash::Hasher::finish(&hash) & 0xffff;
+    // Random: a pod of this name is deleted before it is created, and process
+    // ids and host names repeat between machines.
+    let suffix = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0_u8) & 0xff_ffff;
     let prefix = match kind {
         NodePod::Shell => NODE_SHELL_PREFIX,
         NodePod::Debug => NODE_DEBUG_PREFIX,
     };
-    cfg.name = format!("{prefix}{}-{suffix:04x}", std::process::id());
+    cfg.name = format!("{prefix}{}-{suffix:06x}", std::process::id());
     if kind == NodePod::Debug {
         // As `kubectl debug node/…`: the image's own command, not privileged.
         cfg.image = crate::debug::image_or_default(&ctx.exec.settings.debug_image);
@@ -1154,9 +1170,12 @@ mod tests {
 
     #[test]
     fn only_dead_processes_of_this_machine_have_left_pods() {
-        let me = host_name();
-        assert!(owner_gone(&format!("{me}/{}", std::process::id())));
+        let me = format!("{}/{}", host_name(), machine_id());
+        assert!(owner_gone(&owner_id()));
         assert!(!owner_gone(&format!("elsewhere-{me}/1")));
+        // SEC-8: the same host name is not the same machine.
+        let namesake = format!("{}/another-machine/{}", host_name(), i32::MAX);
+        assert!(!owner_gone(&namesake));
         assert!(!owner_gone("nonsense"));
         #[cfg(unix)]
         {
