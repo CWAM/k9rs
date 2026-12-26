@@ -35,6 +35,11 @@ pub struct Report {
     pub rss_loaded_mib: f64,
     /// Resident set at the end (after filtering, scrolling and churn), MiB.
     pub rss_end_mib: f64,
+    /// Peak resident set while a second view of the loaded pods opened (a
+    /// split pane, which subscribes to the watch that is already synced).
+    pub rss_second_view_peak_mib: f64,
+    /// Resident set with that second view open.
+    pub rss_second_view_mib: f64,
     /// Slowest keystroke-to-screen time while typing a filter.
     pub filter_max_ms: f64,
     /// Mean keystroke-to-screen time while typing a filter.
@@ -83,6 +88,8 @@ impl Report {
             "sync_to_full_ms": r(self.sync_to_full_ms),
             "rss_loaded_mib": r(self.rss_loaded_mib),
             "rss_end_mib": r(self.rss_end_mib),
+            "rss_second_view_peak_mib": r(self.rss_second_view_peak_mib),
+            "rss_second_view_mib": r(self.rss_second_view_mib),
             "filter_mean_ms": r(self.filter_mean_ms),
             "filter_max_ms": r(self.filter_max_ms),
             "step_p50_ms": r(self.step_p50_ms),
@@ -141,11 +148,16 @@ fn ms(d: Duration) -> f64 {
 }
 
 fn rss_mib(pid: u32) -> f64 {
+    status_mib(pid, "VmRSS:")
+}
+
+/// A `kB` field of `/proc/<pid>/status`, in MiB.
+fn status_mib(pid: u32, key: &str) -> f64 {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
         .ok()
         .and_then(|s| {
             s.lines()
-                .find_map(|l| l.strip_prefix("VmRSS:"))
+                .find_map(|l| l.strip_prefix(key))
                 .and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok())
         })
         .map_or(0.0, |kib| kib / 1024.0)
@@ -282,7 +294,12 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
         .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(0));
     let launched = Instant::now();
     let mut term = Term::spawn_with(bin, &kubeconfig, &["-A", "--log-file", &log_arg], |_| {
-        vec![("K9RS_PROFILE".into(), "1".into())]
+        let mut env = vec![("K9RS_PROFILE".into(), "1".into())];
+        // To compare allocator settings: the child's environment is cleared.
+        if let Ok(v) = std::env::var("MALLOC_ARENA_MAX") {
+            env.push(("MALLOC_ARENA_MAX".into(), v));
+        }
+        env
     });
     let pid = term.pid().expect("pid");
     // Wide enough that pod names are not truncated next to the metrics columns.
@@ -415,6 +432,12 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     report.list_requests_steady = lists(&end, false) - lists(&initial, false);
     report.metrics_polls = lists(&end, true) - lists(&initial, true);
     report.pod_watch_requests = end.get("pods").map_or(0, |c| c.watch);
+    // Reset the peak (`VmHWM`), then split the view.
+    let _ = std::fs::write(format!("/proc/{pid}/clear_refs"), "5");
+    term.send("\x1bv");
+    settle(&term, Duration::from_secs(3));
+    report.rss_second_view_peak_mib = status_mib(pid, "VmHWM:");
+    report.rss_second_view_mib = rss_mib(pid);
     if let Some(to) = std::env::var_os("K9RS_SCALE_LOG") {
         let _ = std::fs::copy(&log, to);
     }
