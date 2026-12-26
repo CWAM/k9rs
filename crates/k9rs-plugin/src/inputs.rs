@@ -221,13 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn required_string_missing_is_an_error() {
-        let s = [spec("who", InputKind::String, true, None)];
-        let err = validate_inputs(&s, &BTreeMap::new()).unwrap_err();
-        assert_eq!(err, vec![InputError::Missing("who".into())]);
-    }
-
-    #[test]
     fn defaults_apply_and_optional_empty_is_omitted() {
         let s = [
             spec("image", InputKind::String, true, Some("busybox")),
@@ -238,6 +231,10 @@ mod tests {
         assert_eq!(out.get("image").map(String::as_str), Some("busybox"));
         assert!(!out.contains_key("note"));
         assert_eq!(out.get("share").map(String::as_str), Some("false"));
+
+        let s = [spec("who", InputKind::String, true, None)];
+        let err = validate_inputs(&s, &BTreeMap::new()).unwrap_err();
+        assert_eq!(err, vec![InputError::Missing("who".into())]);
     }
 
     #[test]

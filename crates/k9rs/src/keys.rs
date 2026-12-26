@@ -1005,6 +1005,11 @@ mod tests {
         assert!(!keys.press(Scope::Table, "deployments", k("s")).builtin);
         let z = keys.press(Scope::Table, "deployments", k("shift-z"));
         assert!(z.allows("scale") && !z.allows("shell"));
+        // Drain is nodes only and kill pods only, so they may share a key.
+        let (_, problems) = load("table:\n  drain: ctrl-k\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        let (_, problems) = load("table:\n  drain: d\n");
+        assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
     #[test]
@@ -1044,15 +1049,6 @@ mod tests {
         assert!(all.contains("it belongs under `table:`"), "{all}");
         assert_eq!(problems.len(), 5, "{all}");
         assert_eq!(keys.first(Scope::Table, "restart").as_deref(), Some("r"));
-    }
-
-    #[test]
-    fn keys_on_different_kinds_do_not_clash() {
-        // Drain is nodes only, kill pods only.
-        let (_, problems) = load("table:\n  drain: ctrl-k\n");
-        assert!(problems.is_empty(), "{problems:?}");
-        let (_, problems) = load("table:\n  drain: d\n");
-        assert_eq!(problems.len(), 1, "{problems:?}");
     }
 
     #[test]
@@ -1139,20 +1135,11 @@ mod tests {
         assert_eq!(keys.first(Scope::Global, "help").as_deref(), Some("f5"));
         assert_eq!(keys.first(Scope::Global, "tab.go_5"), None);
         assert_eq!(keys.first(Scope::Global, "tab.go_4").as_deref(), Some("f4"));
-    }
-
-    #[test]
-    fn unused_tab_numbers_stay_free_for_hot_keys() {
+        // Tab numbers that do not exist yet stay free for hot keys.
         let keys = Keys::default();
         for list in [keys.all_view_keys(), keys.builtin_keys()] {
-            assert!(
-                !list.iter().any(|k| k.eq_ignore_ascii_case("f1")),
-                "{list:?}"
-            );
-            assert!(
-                list.iter().any(|k| k.eq_ignore_ascii_case("alt-t")),
-                "{list:?}"
-            );
+            let has = |key: &str| list.iter().any(|k| k.eq_ignore_ascii_case(key));
+            assert!(!has("f1") && has("alt-t"), "{list:?}");
         }
     }
 

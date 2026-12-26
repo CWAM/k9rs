@@ -239,19 +239,14 @@ mod tests {
     }
 
     #[test]
-    fn filter_falls_back_to_name() {
+    fn filter_falls_back_to_name_and_pod_needs_the_container_view() {
         let mut s = sel();
-        assert_eq!(Vars::from_selection(&s).expand("$FILTER"), "api-7f");
+        let v = Vars::from_selection(&s);
+        assert_eq!(v.expand("$FILTER $POD"), "api-7f $POD");
         s.filter = "api".into();
-        assert_eq!(Vars::from_selection(&s).expand("$FILTER"), "api");
-    }
-
-    #[test]
-    fn pod_is_only_set_in_container_view() {
-        let mut s = sel();
-        assert_eq!(Vars::from_selection(&s).expand("$POD"), "$POD");
         s.pod = Some("api-7f".into());
-        assert_eq!(Vars::from_selection(&s).expand("$POD"), "api-7f");
+        let v = Vars::from_selection(&s);
+        assert_eq!(v.expand("$FILTER $POD"), "api api-7f");
     }
 
     #[test]

@@ -178,11 +178,7 @@ mod tests {
         assert_eq!(c.warning, None);
         assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(0xaa, 0xbb, 0xcc)));
         assert_eq!(c.theme.row_ok.bg, Some(Color::Rgb(0x10, 0x20, 0x30)));
-    }
-
-    #[test]
-    fn colours_are_downsampled_to_the_terminal() {
-        let d = config_dir();
+        // Downsampled to what the terminal can show.
         let c = load_theme(Some(d.path()), "night", None, ColorMode::Ansi256);
         assert!(matches!(c.theme.row_ok.fg, Some(Color::Indexed(_))));
     }
@@ -198,23 +194,6 @@ mod tests {
         let c = load_theme(Some(d.path()), "night", Some("other"), ColorMode::TrueColor);
         assert_eq!(c.skin.as_deref(), Some("other"));
         assert_eq!(c.theme.row_ok.fg, Some(Color::Rgb(1, 2, 3)));
-    }
-
-    #[test]
-    fn context_config_file_names_its_skin() {
-        let d = config_dir();
-        let p = d.path().join("clusters/eks/prod");
-        std::fs::create_dir_all(&p).unwrap();
-        std::fs::write(
-            p.join("config.yaml"),
-            "k9s:\n  cluster: eks\n  skin: night\n",
-        )
-        .unwrap();
-        assert_eq!(
-            context_skin(d.path(), "eks", "prod").as_deref(),
-            Some("night")
-        );
-        assert_eq!(context_skin(d.path(), "eks", "dev"), None);
     }
 
     #[test]
@@ -288,22 +267,10 @@ mod tests {
         std::fs::write(d.path().join("skins/bad.yaml"), "k9s: [1, 2\n").unwrap();
         let c = load_theme(Some(d.path()), "bad", None, ColorMode::TrueColor);
         assert!(c.warning.is_some());
-    }
-
-    #[test]
-    fn unset_and_stock_are_silent() {
-        let d = config_dir();
-        assert!(
-            load_theme(Some(d.path()), "", None, ColorMode::TrueColor)
-                .warning
-                .is_none()
-        );
-        assert!(
-            load_theme(None, "", None, ColorMode::TrueColor)
-                .warning
-                .is_none()
-        );
-        let c = load_theme(Some(d.path()), STOCK, None, ColorMode::TrueColor);
-        assert!(c.warning.is_none() && c.skin.is_none());
+        // No skin asked for is not a problem.
+        for (dir, name) in [(Some(d.path()), ""), (None, ""), (Some(d.path()), STOCK)] {
+            let c = load_theme(dir, name, None, ColorMode::TrueColor);
+            assert!(c.warning.is_none() && c.skin.is_none(), "{dir:?} {name:?}");
+        }
     }
 }

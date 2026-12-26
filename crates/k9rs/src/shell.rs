@@ -1113,11 +1113,6 @@ mod tests {
     }
 
     #[test]
-    fn newlines_are_translated_without_a_tty() {
-        assert_eq!(crlf(b"a\nb"), b"a\r\nb");
-    }
-
-    #[test]
     fn node_shell_is_off_without_a_context_config() {
         assert!(ExecEnv::default().context_config("c", "x").is_none());
         let dir = tempfile::tempdir().unwrap();

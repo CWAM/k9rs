@@ -383,16 +383,9 @@ plugins:
         assert_eq!(SystemRunner.background(&lit).unwrap().output, "a;b|$HOME\n");
     }
 
-    #[test]
-    fn missing_program_is_a_clear_error() {
-        let spec = CommandSpec::stage("definitely-not-a-program-xyz".into(), vec![]);
-        let e = SystemRunner.background(&spec).unwrap_err();
-        assert!(e.to_string().contains("definitely-not-a-program-xyz"));
-    }
-
     #[cfg(unix)]
     #[test]
-    fn captures_stderr_and_exit_code() {
+    fn background_runs_report_output_exit_code_and_a_missing_program() {
         let spec = CommandSpec::stage(
             "sh".into(),
             vec!["-c".into(), "echo out; echo err >&2; exit 3".into()],
@@ -400,6 +393,9 @@ plugins:
         let out = SystemRunner.background(&spec).unwrap();
         assert_eq!(out.code, Some(3));
         assert!(out.output.contains("out") && out.output.contains("err"));
+        let spec = CommandSpec::stage("definitely-not-a-program-xyz".into(), vec![]);
+        let e = SystemRunner.background(&spec).unwrap_err();
+        assert!(e.to_string().contains("definitely-not-a-program-xyz"));
     }
 
     #[test]

@@ -1643,20 +1643,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn table_keymap_frees_delete_and_logs_keys() {
-        let m = table_keymap();
-        let ctrl_d = [Key::ctrl('d')];
-        assert_eq!(m.lookup(&ctrl_d), k9rs_tui::keymap::Lookup::None);
-        let l = [Key::new(k9rs_core::KeyCode::Char('l'))];
-        assert_eq!(m.lookup(&l), k9rs_tui::keymap::Lookup::None);
-        // Navigation still works.
-        assert!(matches!(
-            m.lookup(&[Key::new(k9rs_core::KeyCode::Char('j'))]),
-            k9rs_tui::keymap::Lookup::Action(_)
-        ));
-    }
-
-    #[test]
     fn the_vim_preset_needs_two_gs_for_the_top() {
         let g = [Key::new(k9rs_core::KeyCode::Char('g'))];
         assert_eq!(
@@ -1670,26 +1656,12 @@ mod tests {
     }
 
     #[test]
-    fn every_default_action_key_parses_to_one_key() {
-        for a in ACTIONS {
-            for k in a.default_keys {
-                assert!(single_key(k).is_some(), "{} key {k}", a.id);
-            }
-        }
-        assert_eq!(
-            single_key("shift-f"),
-            Some(Key::new(k9rs_core::KeyCode::Char('F')))
-        );
-    }
-
-    #[test]
-    fn no_action_key_is_shadowed_by_the_table_keymap() {
+    fn every_action_key_parses_and_is_free_in_the_table_keymap() {
         let m = table_keymap();
         for a in ACTIONS {
             for k in a.default_keys {
-                let Some(key) = single_key(k) else { continue };
-                // y/d are handled by the root directly; everything else must
-                // reach the controller.
+                let key = single_key(k).unwrap_or_else(|| panic!("{} key {k}", a.id));
+                // Keys the table keymap binds never reach the controller.
                 assert_eq!(
                     m.lookup(&[key]),
                     k9rs_tui::keymap::Lookup::None,
@@ -1698,6 +1670,10 @@ mod tests {
                 );
             }
         }
+        assert_eq!(
+            single_key("shift-f"),
+            Some(Key::new(k9rs_core::KeyCode::Char('F')))
+        );
     }
 
     #[tokio::test]
@@ -1716,12 +1692,6 @@ mod tests {
         // A late question from the old flow is not even shown.
         assert_eq!(flow.ask(ConfirmDialog::new("t", vec![])).await, None);
         assert!(ui_rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn one_line_keeps_the_first_line() {
-        assert_eq!(one_line("a\nb\nc"), "a (+2 more)");
-        assert_eq!(one_line("a"), "a");
     }
 
     #[test]

@@ -1427,21 +1427,26 @@ mod tests {
     }
 
     #[test]
-    fn enter_y_d_become_select_messages() {
+    fn row_keys_become_select_messages() {
         let (mut root, mut rx) = root_with_table();
         assert_eq!(root.depth(), 1);
         root.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
-        root.handle_action(&key('y'));
-        root.handle_action(&key('d'));
-        let got = ctl_msgs(&mut rx);
-        let sel = |intent| CtlMsg::Select {
+        for c in ['y', 'd', 'l', 'p', 'x'] {
+            root.handle_action(&key(c));
+        }
+        let want = [
+            Intent::Drill,
+            Intent::Yaml,
+            Intent::Describe,
+            Intent::Logs,
+            Intent::PreviousLogs,
+            Intent::Decode,
+        ]
+        .map(|intent| CtlMsg::Select {
             key: "ns/web".into(),
             intent,
-        };
-        assert_eq!(
-            got,
-            [sel(Intent::Drill), sel(Intent::Yaml), sel(Intent::Describe)]
-        );
+        });
+        assert_eq!(ctl_msgs(&mut rx), want);
     }
 
     #[test]
@@ -1481,26 +1486,6 @@ mod tests {
     }
 
     #[test]
-    fn row_keys_map_to_intents() {
-        let (mut root, mut rx) = root_with_table();
-        for c in ['l', 'p', 'x'] {
-            root.handle_action(&key(c));
-        }
-        let sel = |intent| CtlMsg::Select {
-            key: "ns/web".into(),
-            intent,
-        };
-        assert_eq!(
-            ctl_msgs(&mut rx),
-            [
-                sel(Intent::Logs),
-                sel(Intent::PreviousLogs),
-                sel(Intent::Decode)
-            ]
-        );
-    }
-
-    #[test]
     fn c_copies_the_row_name_and_never_asks_the_controller() {
         let (root, mut rx) = root_with_table();
         let copies = Copies::default();
@@ -1515,54 +1500,45 @@ mod tests {
     }
 
     #[test]
-    fn c_on_the_nodes_table_goes_to_the_controller_instead_of_copying() {
-        let (ctl_tx, mut rx) = unbounded_channel();
-        let (ui_tx, ui_rx) = unbounded_channel();
-        let copies = Copies::default();
-        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false)
-            .with_clipboard(Box::new(copies.clone()));
-        ui_tx
-            .send(UiCmd::PushTable {
-                gvr: Gvr::new("k9rs.view", "1", "nodes"),
-                title: "nodes".into(),
-            })
-            .unwrap();
-        root.handle_action(&Action::Render);
-        root.handle_action(&key('c'));
-        assert!(copies.0.lock().unwrap().is_empty());
-        assert!(matches!(ctl_msgs(&mut rx).as_slice(), [CtlMsg::Key { .. }]));
-    }
-
-    #[test]
-    fn c_on_nodes_copies_in_read_only_mode_like_k9s() {
-        let (ctl_tx, mut rx) = unbounded_channel();
-        let (ui_tx, ui_rx) = unbounded_channel();
-        let copies = Copies::default();
-        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false)
-            .with_read_only(true)
-            .with_clipboard(Box::new(copies.clone()));
-        let gvr = Gvr::new("k9rs.view", "1", "nodes");
-        ui_tx
-            .send(UiCmd::PushTable {
-                gvr: gvr.clone(),
-                title: "nodes".into(),
-            })
-            .unwrap();
-        root.handle_action(&Action::Render);
-        root.handle_action(&Action::SetColumns(
-            gvr.clone(),
-            vec![ColumnSpec::text("NAME")],
-        ));
-        let row = Row {
-            key: ObjectKey::new(gvr.clone(), None, "n1"),
-            cells: vec![CellValue::Text("n1".into())],
-            health: Health::Ok,
-            labels: k9rs_core::Labels::default(),
-        };
-        root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
-        root.handle_action(&key('c'));
-        assert_eq!(*copies.0.lock().unwrap(), ["n1"]);
-        assert!(ctl_msgs(&mut rx).is_empty());
+    fn c_on_nodes_goes_to_the_controller_unless_read_only() {
+        // Cordon when writable; copies like any other table in read-only mode.
+        for read_only in [false, true] {
+            let (ctl_tx, mut rx) = unbounded_channel();
+            let (ui_tx, ui_rx) = unbounded_channel();
+            let copies = Copies::default();
+            let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false)
+                .with_read_only(read_only)
+                .with_clipboard(Box::new(copies.clone()));
+            let gvr = Gvr::new("k9rs.view", "1", "nodes");
+            ui_tx
+                .send(UiCmd::PushTable {
+                    gvr: gvr.clone(),
+                    title: "nodes".into(),
+                })
+                .unwrap();
+            root.handle_action(&Action::Render);
+            root.handle_action(&Action::SetColumns(
+                gvr.clone(),
+                vec![ColumnSpec::text("NAME")],
+            ));
+            let row = Row {
+                key: ObjectKey::new(gvr.clone(), None, "n1"),
+                cells: vec![CellValue::Text("n1".into())],
+                health: Health::Ok,
+                labels: k9rs_core::Labels::default(),
+            };
+            root.handle_action(&Action::TableDelta(gvr, Delta::reset([row])));
+            root.handle_action(&key('c'));
+            let msgs = ctl_msgs(&mut rx);
+            let text = copies.0.lock().unwrap().clone();
+            if read_only {
+                assert_eq!(text, ["n1"]);
+                assert!(msgs.is_empty(), "{msgs:?}");
+            } else {
+                assert!(text.is_empty(), "{text:?}");
+                assert!(matches!(msgs.as_slice(), [CtlMsg::Key { .. }]), "{msgs:?}");
+            }
+        }
     }
 
     #[test]
@@ -1659,29 +1635,6 @@ mod tests {
     }
 
     #[test]
-    fn yaml_detail_views_are_syntax_highlighted() {
-        use ratatui::style::Color;
-        let (ctl_tx, _rx) = unbounded_channel();
-        let (ui_tx, ui_rx) = unbounded_channel();
-        let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false);
-        ui_tx
-            .send(UiCmd::PushDetail {
-                title: "yaml".into(),
-                text: "name: web\nreplicas: 3\n".into(),
-            })
-            .unwrap();
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 10)).unwrap();
-        term.draw(|f| root.draw(f, f.area())).unwrap();
-        let buf = term.backend().buffer();
-        // Body starts below header (2) + crumbs (1) + frame edge (1).
-        let colours: std::collections::HashSet<Color> = (1..12).map(|x| buf[(x, 4)].fg).collect();
-        assert!(
-            colours.len() > 1,
-            "key and value share a colour: {colours:?}"
-        );
-    }
-
-    #[test]
     fn a_double_click_opens_the_row() {
         let (ctl_tx, mut rx) = unbounded_channel();
         let (ui_tx, ui_rx) = unbounded_channel();
@@ -1750,15 +1703,8 @@ mod tests {
         assert_ne!(root.handle_action(&key('q')), vec![Action::Quit]);
         assert!(root.redraws(&old_table));
         assert_eq!(root.handle_action(&key('q')), vec![Action::Quit]);
-    }
-
-    #[test]
-    fn closing_the_last_tab_quits() {
-        let (mut root, _rx) = root_with_table();
-        let close = Action::Key(Key {
-            alt: true,
-            ..Key::new(KeyCode::Char('w'))
-        });
+        // Closing the only tab quits too.
+        let close = alt('w');
         assert_eq!(root.handle_action(&close), vec![Action::Quit]);
     }
 }

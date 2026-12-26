@@ -151,18 +151,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn pod_goes_to_containers() {
-        let o = json!({"metadata":{"name":"p","namespace":"ns"}});
-        assert_eq!(
-            drill(&Gvr::pods(), &o),
-            Some(Drill::Containers {
-                namespace: "ns".into(),
-                name: "p".into()
-            })
-        );
-    }
-
-    #[test]
     fn deployment_goes_to_pods_by_selector() {
         let o = json!({"metadata":{"name":"d","namespace":"ns"},
             "spec":{"selector":{"matchLabels":{"app":"web"},"matchExpressions":[
@@ -187,25 +175,30 @@ mod tests {
     }
 
     #[test]
-    fn service_uses_plain_selector() {
-        let o = json!({"metadata":{"name":"s","namespace":"ns"},"spec":{"selector":{"app":"x"}}});
-        assert!(matches!(drill(&Gvr::services(), &o),
-            Some(Drill::Kind { filter: RowFilter::Labels(s), .. }) if s == "app=x"));
-    }
-
-    #[test]
-    fn node_namespace_crd_cronjob() {
+    fn each_kind_drills_into_its_own_children() {
         let n = json!({"metadata":{"name":"n1"}});
         let Some(Drill::Kind {
             filter, namespace, ..
         }) = drill(&Gvr::nodes(), &n)
         else {
-            panic!()
+            panic!("no drill from a node")
         };
         assert_eq!(filter, RowFilter::Node("n1".into()));
         assert!(namespace.is_none());
         assert!(row_matches(&filter, &json!({"spec":{"nodeName":"n1"}})));
         assert!(!row_matches(&filter, &json!({"spec":{"nodeName":"n2"}})));
+
+        let pod = json!({"metadata":{"name":"p","namespace":"ns"}});
+        assert_eq!(
+            drill(&Gvr::pods(), &pod),
+            Some(Drill::Containers {
+                namespace: "ns".into(),
+                name: "p".into()
+            })
+        );
+        let svc = json!({"metadata":{"name":"s","namespace":"ns"},"spec":{"selector":{"app":"x"}}});
+        assert!(matches!(drill(&Gvr::services(), &svc),
+            Some(Drill::Kind { filter: RowFilter::Labels(s), .. }) if s == "app=x"));
         assert_eq!(
             drill(
                 &Gvr::namespaces(),
@@ -222,16 +215,6 @@ mod tests {
         let cj = json!({"metadata":{"name":"c","namespace":"a"}});
         assert!(matches!(drill(&Gvr::cronjobs(), &cj),
             Some(Drill::Kind { filter: RowFilter::Owner(o), .. }) if o == "c"));
-    }
-
-    #[test]
-    fn nothing_to_drill() {
-        assert_eq!(
-            drill(
-                &Gvr::configmaps(),
-                &json!({"metadata":{"name":"c","namespace":"a"}})
-            ),
-            None
-        );
+        assert_eq!(drill(&Gvr::configmaps(), &cj), None);
     }
 }

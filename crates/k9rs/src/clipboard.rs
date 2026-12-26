@@ -99,11 +99,6 @@ mod tests {
     use crate::testutil::env_of;
 
     #[test]
-    fn osc52_is_base64_in_an_escape() {
-        assert_eq!(osc52("hi"), "\x1b]52;c;aGk=\x07");
-    }
-
-    #[test]
     fn ssh_detection() {
         assert!(is_remote(env_of(&[("SSH_TTY", "/dev/pts/3")])));
         assert!(is_remote(env_of(&[(
@@ -115,16 +110,12 @@ mod tests {
     }
 
     #[test]
-    fn remote_sessions_use_osc52_only() {
+    fn remote_sessions_use_osc52_only_within_its_size_limit() {
         let sink = Sink::default();
         let mut c = SystemClipboard::new(Box::new(sink.clone()), true);
-        assert_eq!(c.copy("web-1"), Ok(Method::Osc52));
-        assert_eq!(sink.text(), osc52("web-1"));
-    }
-
-    #[test]
-    fn oversized_osc52_is_refused() {
-        let mut c = SystemClipboard::new(Box::new(Sink::default()), true);
+        assert_eq!(c.copy("hi"), Ok(Method::Osc52));
+        assert_eq!(sink.text(), "\x1b]52;c;aGk=\x07");
         assert!(c.copy(&"x".repeat(OSC52_MAX + 1)).is_err());
+        assert_eq!(sink.text(), "\x1b]52;c;aGk=\x07", "nothing more is written");
     }
 }

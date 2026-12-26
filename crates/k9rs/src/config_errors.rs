@@ -151,16 +151,12 @@ mod tests {
     }
 
     #[test]
-    fn parse_errors_have_line_and_column() {
+    fn warnings_carry_line_and_column() {
         let p = load("k9s:\n  logger:\n    tail: abc\n");
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].line, Some(3), "{p:?}");
         assert!(p[0].column.is_some());
         assert!(p[0].message.starts_with("skipped: "), "{p:?}");
-    }
-
-    #[test]
-    fn unknown_fields_are_located() {
         let p = load("k9s:\n  refreshRate: 2\n  ui:\n    nope: true\n");
         assert_eq!((p[0].line, p[0].column), (Some(4), Some(5)), "{p:?}");
         assert!(p[0].summary().contains("config.yaml:4:5: unknown field"));

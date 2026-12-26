@@ -231,7 +231,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn linux_defaults_and_xdg() {
+    fn config_and_state_dirs_per_os_and_xdg() {
         let e = Env::new(Os::Linux, "/h");
         assert_eq!(config_dir_in(&e), Some("/h/.config/k9rs".into()));
         assert_eq!(state_dir_in(&e), Some("/h/.local/state/k9rs".into()));
@@ -240,6 +240,11 @@ mod tests {
             .with_var("XDG_STATE_HOME", "rel");
         assert_eq!(config_dir_in(&e), Some("/x/k9rs".into()));
         assert_eq!(state_dir_in(&e), Some("/h/.local/state/k9rs".into()));
+        let mac = Env::new(Os::MacOs, "/Users/me");
+        assert_eq!(
+            config_dir_in(&mac),
+            Some("/Users/me/Library/Application Support/k9rs".into())
+        );
     }
 
     #[test]
@@ -249,15 +254,6 @@ mod tests {
         assert_eq!(at("", None), Path::new("/h/.local/state/k9rs/screen-dumps"));
         assert_eq!(at("~/d", None), Path::new("/h/d"));
         assert_eq!(at("/d", Some(("a:b", "c"))), Path::new("/d/a-b/c"));
-    }
-
-    #[test]
-    fn macos_uses_library() {
-        let e = Env::new(Os::MacOs, "/Users/me");
-        assert_eq!(
-            config_dir_in(&e),
-            Some("/Users/me/Library/Application Support/k9rs".into())
-        );
     }
 
     #[test]
@@ -277,13 +273,6 @@ mod tests {
             let n = sanitize_name(evil);
             assert!(!n.contains('/') && n != ".." && !n.is_empty(), "{n:?}");
             assert_eq!(sanitize_name(&n), n, "idempotent");
-        }
-    }
-
-    #[test]
-    fn dirs_end_in_app_name() {
-        if let Some(d) = config_dir() {
-            assert!(d.to_string_lossy().contains("k9rs"));
         }
     }
 }

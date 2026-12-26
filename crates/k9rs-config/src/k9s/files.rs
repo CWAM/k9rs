@@ -509,17 +509,4 @@ mod tests {
         assert!(ColumnSpec::parse("").is_err());
         assert!(ColumnSpec::parse(":.x").is_err());
     }
-
-    #[test]
-    fn plugin_shapes() {
-        let p: Plugins =
-            serde_saphyr::from_str("plugins:\n  a: {shortCut: x, command: c}\n").unwrap();
-        assert_eq!(p.plugins.len(), 1);
-        let p: Plugins =
-            serde_saphyr::from_str("a: {shortCut: x, command: c}\nb: {command: d}\n").unwrap();
-        assert_eq!(p.plugins.len(), 2);
-        let p: Plugins =
-            serde_saphyr::from_str("shortCut: n\ncommand: c\nargs: [1, a, true]\n").unwrap();
-        assert_eq!(p.plugins[""].args.len(), 3);
-    }
 }

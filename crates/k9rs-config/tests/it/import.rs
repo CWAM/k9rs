@@ -104,6 +104,11 @@ fn linux_xdg_layout_full_import() {
     let sb = sandbox(Os::Linux);
     k9s_dir(&sb.home.join(".config/k9s"), "config.yaml");
     ctx(&sb.home.join(".local/share/k9s"), "cl", "ct");
+    // k9s keeps more than `config.yaml` per context.
+    write(
+        &sb.home.join(".local/share/k9s/clusters/cl/ct/aliases.yaml"),
+        "aliases:\n  a: v1/pods\n",
+    );
     write(&sb.home.join(".kube/config"), KUBECONFIG);
 
     let d = discover(&sb.env);
@@ -147,6 +152,7 @@ fn linux_xdg_layout_full_import() {
         "jumps.yaml",
         "skins/nord.yaml",
         "plugins/snip.yaml",
+        "clusters/cl/ct/aliases.yaml",
         "import.lock",
     ] {
         assert!(dest.join(f).is_file(), "missing {f}");

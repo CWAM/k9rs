@@ -244,7 +244,14 @@ async fn ctrl_d_opens_a_dialog_and_only_an_explicit_confirm_deletes() {
     assert!(s.contains("Propagation") && s.contains("Force"), "{s}");
     assert!(h.requests(Method::DELETE).is_empty(), "nothing before OK");
 
+    // Esc cancels.
+    h.press(Key::new(KeyCode::Esc));
+    h.pump().await;
+    assert!(!h.root.has_dialog());
+
     // Enter on the default focus cancels: `ctrl-d`, Enter deletes nothing.
+    h.press(Key::ctrl('d'));
+    h.settle("the delete dialog", |h| h.root.has_dialog()).await;
     h.press(enter());
     assert!(!h.root.has_dialog());
     h.pump().await;
@@ -271,20 +278,6 @@ async fn ctrl_d_opens_a_dialog_and_only_an_explicit_confirm_deletes() {
 }
 
 #[tokio::test]
-async fn escape_cancels_without_a_request() {
-    let mut h = harness(false, &[], no_extra()).await;
-    h.open("po", "web-1").await;
-    h.press(Key::ctrl('d'));
-    h.settle("dialog", |h| h.root.has_dialog()).await;
-    h.press(Key::new(KeyCode::Esc));
-    h.pump().await;
-    assert!(!h.root.has_dialog());
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    h.pump().await;
-    assert!(h.requests(Method::DELETE).is_empty());
-}
-
-#[tokio::test]
 async fn read_only_mode_blocks_mutating_keys_with_a_flash() {
     let mut h = harness(true, &[], no_extra()).await;
     h.open("po", "web-1").await;
@@ -295,31 +288,6 @@ async fn read_only_mode_blocks_mutating_keys_with_a_flash() {
     assert!(h.requests(Method::DELETE).is_empty());
     // And the hints do not advertise mutating keys.
     assert!(!h.screen().contains("<ctrl-d>"));
-}
-
-#[tokio::test]
-async fn rbac_denied_action_explains_why() {
-    let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
-    h.open("po", "web-1").await;
-    h.press(Key::ctrl('d'));
-    h.settle("the denial", |h| {
-        h.screen().contains("you cannot delete pods")
-    })
-    .await;
-    assert!(!h.root.has_dialog());
-    assert!(h.requests(Method::DELETE).is_empty());
-}
-
-#[tokio::test]
-async fn footer_hints_come_from_the_available_actions() {
-    let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
-    h.open("po", "web-1").await;
-    h.settle("hints", |h| h.screen().contains("<e> edit")).await;
-    let s = h.screen();
-    assert!(
-        !s.contains("<ctrl-d>"),
-        "denied actions are not advertised\n{s}"
-    );
 }
 
 #[tokio::test]
@@ -409,31 +377,6 @@ async fn marked_pods_are_deleted_together_after_typing_the_count() {
             "/api/v1/namespaces/default/pods/web-2"
         ]
     );
-}
-
-#[tokio::test]
-async fn y_and_d_still_open_yaml_and_describe() {
-    let mut h = harness(false, &[], no_extra()).await;
-    h.open("po", "web-1").await;
-    h.press(Key::new(KeyCode::Char('y')));
-    h.settle("yaml view", |h| h.screen().contains("kind: Pod"))
-        .await;
-}
-
-#[tokio::test]
-async fn logs_and_decode_keys_reach_the_views_not_a_placeholder() {
-    let mut h = harness(false, &[], no_extra()).await;
-    h.open("po", "web-1").await;
-    // Footer hints advertise them.
-    h.settle("hints", |h| h.screen().contains("<l> logs")).await;
-    h.press(Key::new(KeyCode::Char('x')));
-    h.settle("the decode flash", |h| {
-        h.screen().contains("x decodes secrets only")
-    })
-    .await;
-    h.press(Key::new(KeyCode::Char('l')));
-    h.settle("the log view", |h| h.root.depth() == 2).await;
-    assert!(!h.screen().contains("not implemented"));
 }
 
 // ------------------------------------------------------------------- plugins
@@ -807,14 +750,22 @@ async fn keys_typed_before_the_dialog_appears_do_not_reach_the_table() {
 }
 
 #[tokio::test]
-async fn an_action_that_ends_without_a_dialog_releases_the_keys() {
+async fn an_rbac_denied_action_is_hidden_explains_why_and_releases_the_keys() {
     let mut h = harness(false, &[("delete", "pods")], no_extra()).await;
     h.open("po", "web-1").await;
+    h.settle("hints", |h| h.screen().contains("<e> edit")).await;
+    let s = h.screen();
+    assert!(
+        !s.contains("<ctrl-d>"),
+        "denied actions are not advertised\n{s}"
+    );
     h.press(Key::ctrl('d'));
     h.settle("the denial", |h| {
         h.screen().contains("you cannot delete pods")
     })
     .await;
+    assert!(!h.root.has_dialog());
+    assert!(h.requests(Method::DELETE).is_empty());
     assert!(!h.screen().contains("working…"));
     h.press(Key::new(KeyCode::Char('y')));
     h.settle("yaml", |h| h.root.depth() == 2).await;

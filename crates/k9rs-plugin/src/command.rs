@@ -151,21 +151,16 @@ mod tests {
             split_words("grep -v 'a b' \"c \\\"d\" $HOME").unwrap(),
             vec!["grep", "-v", "a b", "c \"d", "$HOME"]
         );
+        // Only whitespace separates words; shell operators are plain arguments.
+        assert_eq!(
+            split_words("jq . ; rm -rf / | `id` $(whoami)").unwrap(),
+            vec!["jq", ".", ";", "rm", "-rf", "/", "|", "`id`", "$(whoami)"]
+        );
         assert_eq!(split_words("a\\ b").unwrap(), vec!["a b"]);
         assert_eq!(split_words("''").unwrap(), vec![""]);
         assert!(split_words("echo 'open").is_none());
         assert!(split_words("echo \\").is_none());
         assert_eq!(split_words("   ").unwrap(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn metacharacters_stay_single_literal_words() {
-        let words = split_words("jq . ; rm -rf / | `id` $(whoami)").unwrap();
-        // Only whitespace separates words; the shell operators are plain arguments.
-        assert_eq!(
-            words,
-            vec!["jq", ".", ";", "rm", "-rf", "/", "|", "`id`", "$(whoami)"]
-        );
     }
 
     #[test]

@@ -345,7 +345,13 @@ plugins:
 
     #[test]
     fn scope_and_read_only_gating() {
-        let (set, _) = PluginSet::from_config(&plugins(BASE), &[]);
+        let (set, warnings) = PluginSet::from_config(&plugins(BASE), &[]);
+        // `ro-danger` (all) and `containers-only` share Shift-X and neither overrides.
+        assert!(warnings.contains(&PluginWarning::DuplicateKey {
+            plugin: "ro-danger".into(),
+            other: "containers-only".into(),
+            key: "Shift-X".into(),
+        }));
         let shorts: Vec<String> = vec![];
         let pods = set.plugins_for(&ctx("pods", &shorts, false), false);
         let names: Vec<&str> = pods.iter().map(|e| e.name.as_str()).collect();
@@ -361,24 +367,6 @@ plugins:
             cont.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             vec!["containers-only"]
         );
-    }
-
-    #[test]
-    fn same_key_on_overlapping_views_is_resolved_per_view() {
-        let (set, warnings) = PluginSet::from_config(&plugins(BASE), &[]);
-        // `ro-danger` (all) and `containers-only` share Shift-X and neither overrides.
-        assert!(warnings.contains(&PluginWarning::DuplicateKey {
-            plugin: "ro-danger".into(),
-            other: "containers-only".into(),
-            key: "Shift-X".into(),
-        }));
-        let shorts: Vec<String> = vec![];
-        let cont = set.plugins_for(&ctx("containers", &shorts, true), false);
-        let shift_x: Vec<_> = cont
-            .iter()
-            .filter(|e| e.shortcut.as_str() == "Shift-X")
-            .collect();
-        assert_eq!(shift_x.len(), 1);
     }
 
     #[test]
