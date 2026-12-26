@@ -1,9 +1,0 @@
----
-source: crates/k9rs-tui/src/table_view.rs
-expression: out
----
-NAMESPACE    NAME↑   STATUS              RESTARTS  NODE
-default      api-1   CrashLoopBackOff          12  node-1
-default      db-0    Pending                    1  node-1
-default      job-x   Completed                  0  node-1
-default      web-2   Running                    0  node-1
