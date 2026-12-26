@@ -92,7 +92,8 @@ async fn namespace_subscriber_filters_cluster_wide_watch() {
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
 }
 
-/// A watch resumed on a quiet resource sends nothing.
+/// A watch resumed on a quiet resource sends nothing: a list shows that the
+/// server answers again.
 #[tokio::test]
 async fn a_quiet_watch_is_live_again_after_an_error() {
     let (client, handle) = mock_client();
@@ -102,7 +103,7 @@ async fn a_quiet_watch_is_live_again_after_an_error() {
     };
     let mgr = ReflectorManager::new(client, cfg);
     let mut watches = 0;
-    let _server = FakeServer::spawn(handle, move |req| {
+    let server = FakeServer::spawn(handle, move |req| {
         if !req.is_watch() {
             return Reply::list(vec![pod("a", "p1", "5")], "10");
         }
@@ -116,7 +117,45 @@ async fn a_quiet_watch_is_live_again_after_an_error() {
     let reconnecting =
         |e: &WatchEvent| matches!(e, WatchEvent::Status(ConnState::Reconnecting { .. }));
     recv_until(&mut sub, reconnecting).await;
-    recv_until(&mut sub, |e| e == &WatchEvent::Status(ConnState::Live)).await;
+    let seen = recv_until(&mut sub, is_init_done).await;
+    assert!(seen.contains(&WatchEvent::Status(ConnState::Live)));
+    assert_eq!(server.count_lists("/api/v1/pods"), 2);
+}
+
+#[tokio::test]
+async fn silence_alone_does_not_make_a_failed_watch_live() {
+    let (client, handle) = mock_client();
+    let cfg = ReflectorConfig {
+        recovery_quiet: Duration::from_millis(100),
+        ..ReflectorConfig::default()
+    };
+    let mgr = ReflectorManager::new(client, cfg);
+    let (mut lists, mut watches) = (0, 0);
+    let server = FakeServer::spawn(handle, move |req| {
+        if req.is_watch() {
+            watches += 1;
+            return match watches {
+                1 => Reply::status(500, "InternalError", "a blip"),
+                _ => Reply::Hang,
+            };
+        }
+        // The server takes longer than any silence to answer again.
+        lists += 1;
+        match lists {
+            1 => Reply::list(vec![pod("a", "p1", "5")], "10"),
+            _ => Reply::Hang,
+        }
+    });
+    let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    recv_until(&mut sub, |e| {
+        matches!(e, WatchEvent::Status(ConnState::Reconnecting { .. }))
+    })
+    .await;
+    // The retry is due after 1.6 s at the latest, the list 100 ms of silence
+    // later; long after both nothing claims to be live.
+    let more = tokio::time::timeout(Duration::from_secs(4), sub.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    assert_eq!(server.count_lists("/api/v1/pods"), 2, "asked once");
 }
 
 #[tokio::test]
