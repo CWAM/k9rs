@@ -51,6 +51,21 @@ pub struct ActionDef {
     pub confirm: Confirm,
 }
 
+/// Does deleting an object of `gvr` take much more with it than itself? Such
+/// a delete needs the name typed back, in the TUI and in the MCP server.
+#[must_use]
+pub fn high_blast_radius(gvr: &Gvr) -> bool {
+    matches!(
+        (gvr.group.as_str(), gvr.resource.as_str()),
+        ("", "namespaces" | "nodes" | "persistentvolumes")
+            | ("apiextensions.k8s.io", "customresourcedefinitions")
+            | (
+                "rbac.authorization.k8s.io",
+                "clusterroles" | "clusterrolebindings"
+            )
+    )
+}
+
 const fn def(
     id: &'static str,
     label: &'static str,

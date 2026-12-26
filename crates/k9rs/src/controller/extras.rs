@@ -12,7 +12,6 @@ use k9rs_core::{Gvr, KeyCode, ObjectKey, PackedObject, Scope};
 use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
-use std::sync::atomic::Ordering;
 
 use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};

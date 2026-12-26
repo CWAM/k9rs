@@ -95,11 +95,28 @@ impl Token {
     /// The token in `path`, without surrounding white space.
     ///
     /// # Errors
-    /// [`HttpError::Token`] if the file cannot be read, or holds fewer than 16
-    /// characters or anything but printable ASCII without spaces.
+    /// [`HttpError::Token`] if the file cannot be read, is readable or
+    /// writable by group or others (unix), or holds fewer than 16 characters or
+    /// anything but printable ASCII without spaces.
     pub fn from_file(path: &Path) -> Result<Self, HttpError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| HttpError::Token(format!("cannot read {}: {e}", path.display())))?;
+        let unreadable = |e| HttpError::Token(format!("cannot read {}: {e}", path.display()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(path)
+                .map_err(unreadable)?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(HttpError::Token(format!(
+                    "{} is open to other users (mode {:03o}); run: chmod 600 {}",
+                    path.display(),
+                    mode & 0o777,
+                    path.display()
+                )));
+            }
+        }
+        let text = std::fs::read_to_string(path).map_err(unreadable)?;
         let token = text.trim();
         if token.len() < MIN_TOKEN || !token.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(HttpError::Token(format!(
@@ -229,11 +246,21 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("token");
-        std::fs::write(&path, format!("{}\n", a.reveal())).unwrap();
+        k9rs_core::fs::write_new_private(&path, format!("{}\n", a.reveal()).as_bytes()).unwrap();
         assert_eq!(Token::from_file(&path).unwrap().reveal(), a.reveal());
         for bad in ["", "short", "has a space inside it, long enough"] {
             std::fs::write(&path, bad).unwrap();
             assert!(Token::from_file(&path).is_err(), "{bad:?}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(&path, a.reveal()).unwrap();
+            for mode in [0o640, 0o604, 0o620] {
+                std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+                let err = Token::from_file(&path).unwrap_err().to_string();
+                assert!(err.contains("chmod 600"), "{err}");
+            }
         }
     }
 }

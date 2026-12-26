@@ -34,6 +34,9 @@ pub struct ServerOptions {
     pub allow_write: bool,
     /// Let `get_resource` return Secret values when asked.
     pub allow_secrets: bool,
+    /// Let `list_contexts` show every context of the kubeconfig, not only the
+    /// server's own.
+    pub all_contexts: bool,
     /// Deadline for connecting to the cluster.
     pub connect_timeout: Duration,
     /// Deadline for one tool call.
@@ -54,6 +57,7 @@ impl Default for ServerOptions {
             context: None,
             allow_write: false,
             allow_secrets: false,
+            all_contexts: false,
             connect_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(30),
             max_response_bytes: 100_000,
@@ -69,6 +73,7 @@ impl std::fmt::Debug for ServerOptions {
             .field("context", &self.context)
             .field("allow_write", &self.allow_write)
             .field("allow_secrets", &self.allow_secrets)
+            .field("all_contexts", &self.all_contexts)
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_response_bytes", &self.max_response_bytes)

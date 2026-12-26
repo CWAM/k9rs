@@ -1,5 +1,6 @@
 //! `k9rs-mcp`: an MCP server for one Kubernetes cluster, over stdio or HTTP.
 
+use std::io::IsTerminal as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,6 +27,9 @@ struct Cli {
     /// Allow revealing Secret values on request.
     #[arg(long)]
     allow_secrets: bool,
+    /// Let list_contexts show every kubeconfig context, not only the one used.
+    #[arg(long)]
+    list_all_contexts: bool,
     /// Seconds to wait when connecting.
     #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     connect_timeout: u64,
@@ -41,7 +45,8 @@ struct Cli {
     /// Let --http listen on a non-loopback address (no TLS).
     #[arg(long, requires = "http")]
     http_allow_remote: bool,
-    /// File holding the HTTP bearer token. Default: generate one and print it.
+    /// File holding the HTTP bearer token, readable by you only. Default:
+    /// generate one; print it on a terminal, else write it to a private file.
     #[arg(long, value_name = "PATH", requires = "http")]
     http_token_file: Option<PathBuf>,
 }
@@ -73,6 +78,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         context: cli.context,
         allow_write: cli.allow_write,
         allow_secrets: cli.allow_secrets,
+        all_contexts: cli.list_all_contexts,
         connect_timeout: Duration::from_secs(cli.connect_timeout),
         request_timeout: Duration::from_secs(cli.request_timeout),
         max_response_bytes: usize::try_from(cli.max_response_bytes)?,
@@ -95,12 +101,28 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// Tell the user the generated token. A terminal shows it; anything else
+/// (a supervisor or an IDE) tends to keep stderr in logs, so there it goes to
+/// a private file instead.
+fn show_token(token: &http::Token, port: u16, terminal: bool) -> std::io::Result<()> {
+    if terminal {
+        eprintln!("k9rs-mcp: bearer token: {}", token.reveal());
+        return Ok(());
+    }
+    let dir = k9rs_config::paths::state_dir_in(&k9rs_config::Env::from_process())
+        .ok_or_else(|| std::io::Error::other("no state directory; use --http-token-file"))?;
+    let path = dir.join(format!("mcp-token-{port}"));
+    k9rs_core::fs::write_atomic_private(&path, token.reveal().as_bytes())?;
+    eprintln!("k9rs-mcp: bearer token written to {}", path.display());
+    Ok(())
+}
+
 async fn serve_http(
     server: McpServer,
     addr: SocketAddr,
     allow_remote: bool,
     token_file: Option<PathBuf>,
-) -> Result<(), http::HttpError> {
+) -> Result<(), Box<dyn std::error::Error>> {
     let generated = token_file.is_none();
     let token = match token_file {
         Some(path) => http::Token::from_file(&path)?,
@@ -113,7 +135,7 @@ async fn serve_http(
         eprintln!("k9rs-mcp: warning: reachable from the network, without TLS");
     }
     if generated {
-        eprintln!("k9rs-mcp: bearer token: {}", token.reveal());
+        show_token(&token, addr.port(), std::io::stderr().is_terminal())?;
     }
-    http::serve(server, listener, token).await
+    Ok(http::serve(server, listener, token).await?)
 }

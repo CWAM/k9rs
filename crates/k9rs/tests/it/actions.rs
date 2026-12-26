@@ -50,6 +50,12 @@ fn node() -> Value {
             "nodeInfo":{"kubeletVersion":"v1.30.0"}}})
 }
 
+fn volume() -> Value {
+    json!({"apiVersion":"v1","kind":"PersistentVolume",
+        "metadata":{"name":"data-7","creationTimestamp":"2026-01-01T00:00:00Z","resourceVersion":"4"},
+        "spec":{"capacity":{"storage":"1Gi"}},"status":{"phase":"Bound"}})
+}
+
 fn discovery_core() -> Value {
     let res = |plural: &str, kind: &str, ns: bool, short: &[&str]| {
         json!({"resource":plural,"responseKind":{"group":"","version":"v1","kind":kind},
@@ -60,6 +66,7 @@ fn discovery_core() -> Value {
         "items":[{"versions":[{"version":"v1","freshness":"Current","resources":[
             res("pods","Pod",true,&["po"]),
             res("nodes","Node",false,&["no"]),
+            res("persistentvolumes","PersistentVolume",false,&["pv"]),
             res("events","Event",true,&["ev"])]}]}]})
 }
 
@@ -108,6 +115,7 @@ fn api(deny: Deny, mut extra: Handler) -> impl FnMut(&RecordedRequest) -> Reply 
                 false,
             ) => Reply::list(vec![deployment()], "10"),
             (Method::GET, "/api/v1/nodes", false) => Reply::list(vec![node()], "10"),
+            (Method::GET, "/api/v1/persistentvolumes", false) => Reply::list(vec![volume()], "10"),
             (Method::GET, _, true) => Reply::Hang,
             (Method::DELETE, _, _) => Reply::ok(json!({"kind":"Status","status":"Success"})),
             (Method::PATCH, p, _) if p.ends_with("/scale") => Reply::ok(
@@ -281,6 +289,28 @@ async fn ctrl_d_opens_a_dialog_and_only_an_explicit_confirm_deletes() {
     assert_eq!(del.json_body().unwrap()["propagationPolicy"], "Background");
     h.settle("the flash", |h| {
         h.screen().contains("Deleted pods default/web-1")
+    })
+    .await;
+}
+
+/// ROADMAP principle 4: a volume takes its data with it.
+#[tokio::test]
+async fn deleting_a_persistent_volume_needs_its_name_typed() {
+    let mut h = harness(false, &[], no_extra()).await;
+    h.open("pv", "data-7").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the delete dialog", |h| h.root.has_dialog()).await;
+    h.press(Key::new(KeyCode::Left)); // Cancel -> Delete
+    h.press(enter());
+    h.settle("the typed confirmation", |h| {
+        h.screen().contains("Type data-7 to confirm")
+    })
+    .await;
+    assert!(h.requests(Method::DELETE).is_empty());
+    h.type_text("data-7");
+    h.press(enter());
+    h.settle("the DELETE request", |h| {
+        !h.requests(Method::DELETE).is_empty()
     })
     .await;
 }
@@ -570,6 +600,41 @@ plugins:
     tokio::time::sleep(Duration::from_millis(50)).await;
     ro.pump().await;
     assert!(!ro.root.has_dialog());
+    assert!(runner.fg.lock().unwrap().is_empty());
+}
+
+/// SEC-4: a value from the cluster that a shell script would run is put to
+/// the user first.
+#[tokio::test]
+async fn a_shell_plugin_asks_before_running_cluster_values_with_shell_syntax() {
+    let yaml = r"
+plugins:
+  where:
+    shortCut: Ctrl-T
+    scopes: [pods]
+    command: bash
+    args: [-c, 'echo $COL-NODE']
+";
+    let hostile: Handler = Box::new(|req| {
+        let list = req.method == Method::GET
+            && !req.is_watch()
+            && (req.path == "/api/v1/pods" || req.path == "/api/v1/namespaces/default/pods");
+        list.then(|| {
+            let mut p = pod("web-1");
+            p["spec"]["nodeName"] = json!("n1;id");
+            Reply::list(vec![p], "10")
+        })
+    });
+    let mut h = harness(false, &[], hostile).await;
+    let runner = with_plugins(&mut h, yaml);
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('t'));
+    h.settle("the warning", |h| h.root.has_dialog()).await;
+    let s = h.screen();
+    assert!(s.contains("the shell will interpret $COL-NODE"), "{s}");
+    h.press(enter()); // Cancel is the default.
+    h.pump().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(runner.fg.lock().unwrap().is_empty());
 }
 

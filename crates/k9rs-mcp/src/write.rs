@@ -3,6 +3,7 @@
 
 use k9rs_core::Gvr;
 use k9rs_kube::{OpError, OpOutcome, ops};
+use k9rs_resources::high_blast_radius;
 use serde::Deserialize;
 
 use crate::cluster::{Cluster, Kind, check_name};
@@ -26,6 +27,17 @@ pub(crate) struct TargetArgs {
     kind: String,
     name: String,
     namespace: Option<String>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DeleteArgs {
+    kind: String,
+    name: String,
+    namespace: Option<String>,
+    confirm_name: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -156,10 +168,17 @@ pub(crate) async fn restart(s: &McpServer, a: TargetArgs) -> Result<String, Tool
     audited(s, what, op).await
 }
 
-pub(crate) async fn delete(s: &McpServer, a: TargetArgs) -> Result<String, ToolError> {
+pub(crate) async fn delete(s: &McpServer, a: DeleteArgs) -> Result<String, ToolError> {
     confirmed(s, a.confirm)?;
     let c = s.cluster().await?;
     let (kind, ns) = target(c, &a.kind, &a.name, a.namespace.as_deref()).await?;
+    if high_blast_radius(&kind.gvr) && a.confirm_name.as_deref() != Some(a.name.as_str()) {
+        return Err(ToolError::Invalid(format!(
+            "deleting a {} takes much with it: also pass confirm_name with the object's name, \
+             once the user has named it",
+            kind.gvr.resource.trim_end_matches('s')
+        )));
+    }
     allowed(c, "delete", &kind.gvr, ns).await?;
     let what = format!(
         "delete {} ns={} name={}",

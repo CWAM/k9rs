@@ -254,6 +254,8 @@ pub(crate) fn list_contexts(s: &McpServer) -> String {
         .kubeconfigs
         .contexts()
         .into_iter()
+        // Cluster addresses and user names are not the client's business.
+        .filter(|c| s.opts.all_contexts || active == Some(c.name.as_str()))
         .map(|c| {
             json!({
                 "name": c.name,

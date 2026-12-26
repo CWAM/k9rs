@@ -26,9 +26,11 @@ impl Drop for Server {
 fn command(dir: &Path) -> Command {
     let kubeconfig = dir.join("kubeconfig");
     k9rs_fakeapi::write_kubeconfig(&kubeconfig, "http://127.0.0.1:1").unwrap();
-    std::fs::write(dir.join("token"), format!("{TOKEN}\n")).unwrap();
+    k9rs_core::fs::write_atomic_private(&dir.join("token"), format!("{TOKEN}\n").as_bytes())
+        .unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_k9rs-mcp"));
-    cmd.arg("--kubeconfig")
+    cmd.env("K9RS_STATE_DIR", dir)
+        .arg("--kubeconfig")
         .arg(kubeconfig)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -221,15 +223,20 @@ fn non_loopback_needs_the_flag() {
 }
 
 #[test]
-fn a_token_is_generated_and_printed_without_a_file() {
+fn without_a_file_a_token_is_generated_and_kept_out_of_a_piped_stderr() {
     let mut server = start(&["--http", "127.0.0.1:0"], false);
     let mut line = String::new();
     server.stderr.read_line(&mut line).unwrap();
-    let token = line.trim().rsplit(' ').next().unwrap().to_owned();
-    assert!(
-        line.contains("bearer token: ") && token.len() == 64,
-        "{line}"
-    );
+    let path = line.trim().split_once("written to ").expect(&line).1;
+    let token = std::fs::read_to_string(path).unwrap();
+    assert_eq!(token.len(), 64);
+    assert!(!line.contains(&token), "{line}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
     let auth = format!("Bearer {token}");
     assert_eq!(tools_list(&server.addr, &[("Authorization", &auth)]).0, 200);
 }

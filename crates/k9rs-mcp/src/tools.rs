@@ -105,7 +105,19 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
         tool(
             "delete",
             "Delete one object (dependents are removed in the background)",
-            &[kind.clone(), name.clone(), ns.clone(), confirm.clone()],
+            &[
+                kind.clone(),
+                name.clone(),
+                ns.clone(),
+                (
+                    "confirm_name",
+                    string(
+                        "The object's name again; needed for namespaces, nodes, CRDs, \
+                         persistent volumes and cluster roles and bindings",
+                    ),
+                ),
+                confirm.clone(),
+            ],
             &["kind", "name", "confirm"],
         ),
         tool(
@@ -161,7 +173,12 @@ pub(crate) fn definitions(opts: &ServerOptions) -> Vec<Tool> {
         ));
     }
     let mut tools = vec![
-        tool("list_contexts", "List kubeconfig contexts", &[], &[]),
+        tool(
+            "list_contexts",
+            "The kubeconfig context this server uses",
+            &[],
+            &[],
+        ),
         tool(
             "list_resources",
             "List objects of one type as compact table rows, or as JSON objects",

@@ -43,7 +43,9 @@ pub mod table;
 pub mod template;
 pub mod tree;
 
-pub use actions::{ActionDef, ActionState, Confirm, DisabledReason, available_actions};
+pub use actions::{
+    ActionDef, ActionState, Confirm, DisabledReason, available_actions, high_blast_radius,
+};
 pub use descriptor::{
     AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, DataSource, Descriptor,
     DescriptorError, Enter, MetricsBase, RenderCtx, When, cell_matches_kind,

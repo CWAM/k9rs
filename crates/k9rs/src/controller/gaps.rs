@@ -222,9 +222,7 @@ impl AppController {
 
     /// The one place the mode changes: connect, reload and `:readonly`.
     fn switch_read_only(&mut self, on: bool) {
-        self.svc
-            .read_only_gate()
-            .store(on, std::sync::atomic::Ordering::SeqCst);
+        self.svc.read_only_gate().store(on, Ordering::SeqCst);
         // A half-answered action dialog must not survive switching writes off.
         if on {
             self.svc.reset();

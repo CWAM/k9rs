@@ -32,6 +32,7 @@ use k9rs_kube::{AccessCache, Discovery};
 use k9rs_plugin::{ClusterInfo, PluginSet, ScopeCtx};
 use k9rs_resources::actions::{ACTIONS, ActionDef, ActionState, DisabledReason, available_actions};
 use k9rs_resources::descriptor::Capability;
+use k9rs_resources::high_blast_radius;
 use k9rs_resources::{DataSource, Descriptor};
 use k9rs_tui::keymap::{Preset, ids, normalize};
 
@@ -1267,13 +1268,10 @@ async fn edit(ctx: &ViewCtx, rt: &Runtime, io: &Io, t: &Target) {
     crate::editor::edit_object(&ctx.client, rt, io, &ctx.gvr, ns, obj, &slot).await;
 }
 
-/// Resources whose deletion needs the name typed back.
+/// Deletes that need something typed back: several objects at once, or one
+/// that takes much with it.
 fn needs_type_name(gvr: &Gvr, count: usize) -> bool {
-    count > 1
-        || matches!(
-            gvr.resource.as_str(),
-            "namespaces" | "nodes" | "customresourcedefinitions"
-        )
+    count > 1 || high_blast_radius(gvr)
 }
 
 fn parse_propagation(s: Option<&str>) -> Propagation {

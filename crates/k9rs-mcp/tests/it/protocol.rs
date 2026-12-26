@@ -236,9 +236,21 @@ async fn contexts_and_listing() {
     let mut f = start(&[], ServerOptions::default()).await;
     let c = &mut f.client;
 
+    // SEC-9: only the context the server talks to, unless asked for all.
     let contexts = c.json("list_contexts", json!({})).await;
-    assert_eq!(contexts["count"], 2);
+    assert_eq!(contexts["count"], 1, "{contexts}");
     assert_eq!(contexts["contexts"][0]["active"], true);
+    assert!(!contexts.to_string().contains("fake-token"));
+    let mut all = start(
+        &[],
+        ServerOptions {
+            all_contexts: true,
+            ..ServerOptions::default()
+        },
+    )
+    .await;
+    let contexts = all.client.json("list_contexts", json!({})).await;
+    assert_eq!(contexts["count"], 2);
     assert!(!contexts.to_string().contains("fake-token"));
 
     let pods = c.json("list_resources", json!({"kind": "po"})).await;
@@ -883,4 +895,23 @@ async fn configured_read_only_overrules_allow_write() {
     write(context, "k9s:\n  readOnly: false\n");
     let mut f = start(&[], opts()).await;
     assert!(f.client.tool_names().await.contains(&"delete".to_owned()));
+}
+
+/// SEC-5: `confirm` is the model's word; a namespace also needs its name.
+#[tokio::test]
+async fn high_blast_radius_deletes_need_the_name_repeated() {
+    let mut f = start(&[], writable()).await;
+    let delete = |name: Option<&str>| {
+        let mut args = json!({"kind": "namespaces", "name": "default", "confirm": true});
+        if let Some(n) = name {
+            args["confirm_name"] = json!(n);
+        }
+        args
+    };
+    for wrong in [None, Some("kube-system")] {
+        let err = f.client.call("delete", delete(wrong)).await.unwrap_err();
+        assert!(err.contains("confirm_name"), "{err}");
+    }
+    assert!(f.audit.lock().unwrap().is_empty());
+    f.client.ok("delete", delete(Some("default"))).await;
 }
