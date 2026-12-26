@@ -1200,7 +1200,10 @@ impl Root {
             let _ = self.ctl.send(CtlMsg::PinnedContext(usize::from(n - 1)));
             return Vec::new();
         }
-        if is("-", "history.last") {
+        // In a tree `-` collapses; the history keeps it everywhere else (or on
+        // whatever key `history.last` was moved to).
+        let collapses = top == Kind::Tree && press.allows("xray.collapse");
+        if is("-", "history.last") && !collapses {
             self.snapshot();
             let _ = self.ctl.send(CtlMsg::LastView);
             return Vec::new();
@@ -1639,6 +1642,37 @@ mod tests {
         ui_tx.send(detail("yaml web-2")).unwrap();
         root.handle_action(&Action::Render);
         assert_eq!((root.depth(), root.title().as_str()), (2, "yaml web-2"));
+        assert!(ctl_msgs(&mut rx).is_empty());
+    }
+
+    #[test]
+    fn minus_collapses_in_xray_and_goes_back_elsewhere() {
+        use k9rs_resources::tree::TreeNode;
+        use k9rs_tui::TreeView;
+        let node = |name: &str, children| TreeNode {
+            key: ObjectKey::new(Gvr::pods(), Some("ns".into()), name),
+            kind: "Pod".into(),
+            name: name.into(),
+            status: Health::Ok,
+            children,
+            edge: None,
+        };
+        let (mut root, mut rx) = root_with_table();
+        root.handle_action(&key('-'));
+        assert_eq!(ctl_msgs(&mut rx), [CtlMsg::LastView]);
+        let tree = crate::xray::SharedTree::new(TreeView::new(vec![node(
+            "parent",
+            vec![node("child", Vec::new())],
+        )]));
+        let (ui_tx, ui_rx) = unbounded_channel();
+        root.ui_rx = ui_rx;
+        ui_tx.send(UiCmd::PushTree(tree)).unwrap();
+        root.handle_action(&Action::Render);
+        let screen =
+            |root: &mut Root| k9rs_testkit::render_to_string(80, 20, |f| root.draw(f, f.area()));
+        assert!(screen(&mut root).contains("child"));
+        root.handle_action(&key('-'));
+        assert!(!screen(&mut root).contains("child"), "collapsed");
         assert!(ctl_msgs(&mut rx).is_empty());
     }
 
