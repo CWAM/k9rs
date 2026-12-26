@@ -629,15 +629,16 @@ async fn pump(weak: Weak<Inner>, mut stream: EvStream, key: WatchKey) {
     let mut quiet = None;
     loop {
         let item = match quiet {
-            Some(wait) => match tokio::time::timeout(wait, stream.next()).await {
-                Ok(item) => item,
-                Err(_) => {
+            Some(wait) => {
+                if let Ok(item) = tokio::time::timeout(wait, stream.next()).await {
+                    item
+                } else {
                     quiet = None;
                     let Some(inner) = weak.upgrade() else { return };
                     on_recovered(&inner, &key);
                     continue;
                 }
-            },
+            }
             None => stream.next().await,
         };
         let Some(item) = item else { return };

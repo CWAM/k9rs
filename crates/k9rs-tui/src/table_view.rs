@@ -66,6 +66,8 @@ pub type SortProbe = Arc<Mutex<Option<(String, bool)>>>;
 #[allow(clippy::struct_excessive_bools)]
 pub struct TableView {
     gvr: Gvr,
+    /// The state of this view's own watch.
+    conn: Option<ConnState>,
     title: String,
     columns: Vec<ColumnSpec>,
     /// The rows and their display order, maintained incrementally.
@@ -123,6 +125,7 @@ impl TableView {
         Self {
             title: gvr.resource.clone(),
             gvr,
+            conn: None,
             columns: Vec::new(),
             index: Index::default(),
             filter_text: String::new(),
@@ -777,6 +780,10 @@ fn csv_line(out: &mut String, fields: impl Iterator<Item = String>) {
 }
 
 impl Component for TableView {
+    fn conn_state(&self) -> Option<ConnState> {
+        self.conn.clone()
+    }
+
     fn handle_action(&mut self, action: &Action) -> Vec<Action> {
         match action {
             Action::SetColumns(gvr, cols) if *gvr == self.gvr => {
@@ -826,7 +833,8 @@ impl Component for TableView {
                     }
                 }
             }
-            Action::ConnState(c) => {
+            Action::ViewConn(gvr, c) if *gvr == self.gvr => {
+                self.conn = Some(c.clone());
                 self.dim = matches!(c, ConnState::Reconnecting { .. } | ConnState::Stale { .. });
                 vec![Action::Render]
             }
@@ -1275,8 +1283,16 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(v.visible_len(), 4);
-        v.handle_action(&Action::ConnState(ConnState::Reconnecting { attempt: 1 }));
+        let reconnecting = ConnState::Reconnecting { attempt: 1 };
+        v.handle_action(&Action::ViewConn(
+            Gvr::core("v1", "services"),
+            reconnecting.clone(),
+        ));
+        assert!(!v.dim, "another view's watch does not dim this one");
+        v.handle_action(&Action::ViewConn(gvr(), reconnecting));
         assert!(v.dim);
+        v.handle_action(&Action::ViewConn(gvr(), ConnState::Live));
+        assert!(!v.dim);
     }
 
     #[test]

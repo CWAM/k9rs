@@ -1,6 +1,7 @@
 //! A live table: one background task per open table view that turns
 //! watch events into rendered [`Delta`]s, batched per flush interval.
 
+use k9rs_core::ConnState;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,6 +104,21 @@ fn store_key(obj: &Value) -> Option<StoreKey> {
 /// The [`StoreKey`] of a stored object.
 pub fn packed_key(obj: &PackedObject) -> StoreKey {
     (obj.namespace().map(str::to_owned), obj.name().to_owned())
+}
+
+/// The connection state of a view fed by several watches: one that is catching
+/// up marks the whole view; refusals and failures show only when no watch is
+/// live.
+pub(crate) fn combined<'a>(states: impl Iterator<Item = &'a ConnState> + Clone) -> ConnState {
+    let lagging =
+        |s: &&ConnState| matches!(s, ConnState::Reconnecting { .. } | ConnState::Stale { .. });
+    states
+        .clone()
+        .find(lagging)
+        .or_else(|| states.clone().find(|s| **s == ConnState::Live))
+        .or_else(|| states.clone().next())
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn present_row(mut row: Row, view_gvr: &Arc<Gvr>) -> Row {
@@ -590,7 +606,7 @@ pub async fn run(mut a: LiveArgs) {
             ev = a.sub.recv() => {
                 let Some(ev) = ev else { break };
                 match ev {
-                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
+                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ViewConn(a.view_gvr.clone(), c)); }
                     SharedEvent::Init => init_buf.clear(),
                     SharedEvent::InitApply(o) => if shown(&o) { init_buf.push(o); },
                     SharedEvent::InitDone => {
@@ -863,6 +879,17 @@ pub(crate) async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lagging_watch_marks_a_mixed_view_and_a_refused_one_does_not() {
+        use k9rs_core::ConnState::{Connecting, Forbidden, Live, Reconnecting};
+        let of = |s: &[k9rs_core::ConnState]| super::combined(s.iter());
+        let lagging = Reconnecting { attempt: 2 };
+        assert_eq!(of(&[Live, lagging.clone()]), lagging);
+        assert_eq!(of(&[Forbidden("no".into()), Live]), Live);
+        assert_eq!(of(&[Connecting, Live]), Live);
+        assert_eq!(of(&[Forbidden("no".into())]), Forbidden("no".into()));
+    }
+
     use super::*;
     use serde_json::json;
 
