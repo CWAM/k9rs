@@ -90,6 +90,7 @@ impl AppController {
             store,
             tx: self.actions.clone(),
             client: live.session.client().clone(),
+            tables: Arc::clone(&live.tables),
             sort: opened.sort.clone(),
             sparklines: self.cfg.sparklines,
         };

@@ -39,9 +39,14 @@ impl ControllerConfig {
         self.default_filters
             .clone_from(&config.k9rs.default_filters);
         self.logger = config.logger.clone();
-        self.json_pretty = config.k9rs.logs.json_pretty;
+        self.logs = config.k9rs.logs.clone();
         self.sparklines = config.k9rs.sparklines;
-        self.kubeconfig_files.clone_from(&config.k9rs.kubeconfigs);
+        self.kubeconfig_files = match &self.source {
+            Some(s) => config
+                .kubeconfig_files(&s.env, s.cli.kubeconfigs.is_some())
+                .to_vec(),
+            None => config.k9rs.kubeconfigs.clone(),
+        };
         let refresh = self.source.as_ref().and_then(|s| s.cli.refresh_rate);
         // k9rs watches, so there is no view to refresh: `--refresh` paces the
         // one thing that is polled.
@@ -260,6 +265,7 @@ impl AppController {
             self.reload_read_only(read_only, context);
         }
         problems.extend(self.cfg.key_problems.iter().cloned());
+        problems.extend(crate::startup::kubeconfig_problems(&self.cfg.kubeconfigs));
         let changed = problems != self.cfg.problems;
         self.cfg.problems = problems;
         self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();

@@ -127,6 +127,9 @@ pub async fn get_object(
 /// refuses fields it does not index).
 ///
 /// # Errors
+/// The list is read in pages of [`TABLE_PAGE`] rows.
+///
+/// # Errors
 /// API errors and unparsable responses.
 pub async fn fetch_table(
     client: &Client,
@@ -143,7 +146,32 @@ pub async fn fetch_table(
         query.push(("fieldSelector", sel));
     }
     let path = collection_path(gvr, namespace);
-    get_json(client, &path, &query, Some(TABLE_ACCEPT)).await
+    let limit = TABLE_PAGE.to_string();
+    query.push(("limit", &limit));
+    let mut table = get_json(client, &path, &query, Some(TABLE_ACCEPT)).await?;
+    let mut next = continue_token(&table);
+    while let Some(token) = next {
+        let mut paged = query.clone();
+        paged.push(("continue", &token));
+        let mut page = get_json(client, &path, &paged, Some(TABLE_ACCEPT)).await?;
+        next = continue_token(&page);
+        if let (Some(Value::Array(rows)), Some(Value::Array(more))) =
+            (table.get_mut("rows"), page.get_mut("rows"))
+        {
+            rows.append(more);
+        }
+    }
+    Ok(table)
+}
+
+/// Rows of one page of a `Table` list, as `kubectl --chunk-size`.
+pub const TABLE_PAGE: usize = 500;
+
+fn continue_token(list: &Value) -> Option<String> {
+    list.pointer("/metadata/continue")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
 }
 
 /// Everything `describe` shows besides the object `obj` itself: its events

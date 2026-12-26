@@ -60,6 +60,17 @@ written until the user confirms. Headless use: `k9rs config import --yes` or `--
 - The 44 k9s skins can be bundled as built-in themes. They are Apache-2.0, so they would live in
   `third_party/k9s-skins/` with k9s's `LICENSE` beside them ([ADR-0009](0009-license.md)).
 
+### Revision 2026-12-26: kubeconfigs follow kubectl
+
+- `$KUBECONFIG`, when set, wins over the `k9rs.kubeconfigs` list (only `--kubeconfig` wins over it).
+  A list written once must not decide which cluster a later `export KUBECONFIG=…` talks to.
+- Kubeconfigs are not ticked in the preview. Ticked ones are recorded with `~/.kube/config` first and
+  `$KUBECONFIG` files last.
+- The first run shows the preview only when there is k9s config to import, and a skip is recorded in
+  `config.yaml`.
+- `--update` applies only sources that are new or whose hash differs from `import.lock`; replaced files
+  are copied to `<name>.bak`.
+
 ## Consequences
 
 - Moving from k9s is one confirmation screen. k9rs is then independent, so later k9s upgrades can't break it.

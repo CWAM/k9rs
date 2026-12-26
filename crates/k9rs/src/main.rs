@@ -8,6 +8,12 @@ use k9rs::cli::{Cli, Cmd, ConfigCmd};
 use k9rs_tui::log_jaq::{self, WORKER_ARG};
 use tracing_appender::non_blocking::WorkerGuard;
 
+/// Rows are built on many threads and freed on another, for which glibc's
+/// per-thread arenas keep memory that is never used again
+/// (`docs/performance.md`, "Allocator").
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn init_logging(path: Option<PathBuf>) -> Option<WorkerGuard> {
     let path = path.or_else(|| k9rs_config::paths::state_dir().map(|d| d.join("k9rs.log")))?;
     let dir = path.parent()?;

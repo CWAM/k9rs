@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use k9rs_config::import::{self, ImportPlan};
+use k9rs_config::import::{self, ImportPlan, ItemKind};
 use k9rs_config::migrate::migrate_legacy;
 use k9rs_config::state::StateFile;
 use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
@@ -28,6 +28,37 @@ use crate::shell::ExecSettings;
 use crate::terminal_title::{Retitle, TerminalTitle};
 use crate::theme_setup::ThemeSource;
 use crate::user_config;
+
+/// Load the kubeconfigs named by `files` (empty: `$KUBECONFIG` or
+/// `~/.kube/config`). Files named on the command line must all load; of the
+/// `k9rs.kubeconfigs` list, a broken extra file is skipped
+/// (see [`kubeconfig_problems`]).
+pub(crate) fn load_kubeconfigs(
+    files: &[String],
+    from_cli: bool,
+) -> k9rs_kube::error::Result<Kubeconfigs> {
+    if files.is_empty() {
+        Kubeconfigs::from_env()
+    } else if from_cli {
+        Kubeconfigs::load(files)
+    } else {
+        Kubeconfigs::load_skipping_broken(files)
+    }
+}
+
+/// The `:warnings` entries for kubeconfigs that were skipped.
+pub(crate) fn kubeconfig_problems(kubeconfigs: &Kubeconfigs) -> Vec<Problem> {
+    kubeconfigs
+        .skipped()
+        .iter()
+        .map(|s| {
+            Problem::new(
+                s.path.display().to_string(),
+                format!("skipped: {}", s.error),
+            )
+        })
+        .collect()
+}
 
 /// Discover and plan an import from the real environment.
 pub fn plan(env: &Env) -> ImportPlan {
@@ -53,6 +84,9 @@ fn report(r: &import::ImportReport) {
     for (i, why) in &r.failed {
         eprintln!("  failed #{i}: {why}");
     }
+    for backup in &r.backups {
+        eprintln!("  replaced a file; the old one is {}", backup.display());
+    }
 }
 
 /// `k9rs config import`: non-interactive with `--yes`, otherwise the preview screen.
@@ -71,7 +105,7 @@ pub async fn config_import(args: &ImportArgs) -> Result<()> {
         report(&import::apply_import(&plan, &plan.default_selection()));
         return Ok(());
     }
-    interactive_import(&plan).await
+    interactive_import(&plan).await.map(drop)
 }
 
 /// `config import --update`: show what changed since the last import, then
@@ -91,7 +125,7 @@ fn update_import(env: &Env, plan: &ImportPlan, yes: bool) -> Result<()> {
         }
         None => println!("nothing was imported before"),
     }
-    let selection = plan.default_selection();
+    let selection = import::update_selection(plan, lock.as_ref());
     if selection.is_empty() {
         println!("nothing to apply");
         return Ok(());
@@ -119,7 +153,9 @@ fn update_import(env: &Env, plan: &ImportPlan, yes: bool) -> Result<()> {
     Ok(())
 }
 
-async fn interactive_import(plan: &ImportPlan) -> Result<()> {
+/// Show the preview and apply what is chosen. `true` if the user answered
+/// (import or skip) rather than killing the screen.
+async fn interactive_import(plan: &ImportPlan) -> Result<bool> {
     let outcome: Outcome = Rc::new(RefCell::new(None));
     let mut tui = terminal::init().wrap_err("cannot initialise the terminal")?;
     let mut app = App::new(Box::new(ImportPreview::new(plan, outcome.clone())));
@@ -127,8 +163,25 @@ async fn interactive_import(plan: &ImportPlan) -> Result<()> {
     terminal::restore().wrap_err("cannot restore the terminal")?;
     result.wrap_err("import preview failed")?;
     let decision = outcome.borrow().clone();
+    let answered = decision.is_some();
     if let Some(Decision::Import(sel)) = decision {
         report(&import::apply_import(plan, &sel));
+    }
+    Ok(answered)
+}
+
+/// The first start: offer to import a k9s setup. Without one there is nothing
+/// to offer (kubeconfigs are read where kubectl reads them anyway). Whatever
+/// the answer, it is not asked again.
+async fn first_run_import(env: &Env) -> Result<()> {
+    let p = plan(env);
+    if !p.items.iter().any(|i| i.kind != ItemKind::Kubeconfig) {
+        return Ok(());
+    }
+    if interactive_import(&p).await?
+        && let Err(e) = import::mark_skipped(&p.dest_config_dir)
+    {
+        tracing::warn!("cannot record that the import was offered: {e}");
     }
     Ok(())
 }
@@ -139,11 +192,8 @@ pub async fn run(cli: Cli) -> Result<()> {
     migrate(&env);
     let mut loaded = K9rsConfig::load(&env);
     if loaded.first_run && !cli.no_import {
-        let p = plan(&env);
-        if !p.items.is_empty() {
-            interactive_import(&p).await?;
-            loaded = K9rsConfig::load(&env);
-        }
+        first_run_import(&env).await?;
+        loaded = K9rsConfig::load(&env);
     }
     for w in &loaded.warnings {
         tracing::warn!("config: {w:?}");
@@ -167,12 +217,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     let config_dir = paths::config_dir_in(&env);
     let (keys, key_problems) = keys::load_configured(&config.k9rs.keymap, config_dir.as_deref());
 
-    let kubeconfigs = if config.k9rs.kubeconfigs.is_empty() {
-        Kubeconfigs::from_env()
-    } else {
-        Kubeconfigs::load(&config.k9rs.kubeconfigs)
-    }
-    .wrap_err("cannot load kubeconfig")?;
+    let from_cli = !cli.kubeconfig.is_empty();
+    let kubeconfigs = load_kubeconfigs(config.kubeconfig_files(&env, from_cli), from_cli)
+        .wrap_err("cannot load kubeconfig")?;
 
     let namespace = if cli.all_namespaces {
         Some(NsArg::All)
@@ -232,6 +279,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     if let Some(w) = &theme.warning {
         problems.push(Problem::new("skin", w.clone()));
     }
+    problems.extend(kubeconfig_problems(&ccfg.kubeconfigs));
     ccfg.problems = problems;
     ccfg.apply_user_settings(user);
     ccfg.reload_user_files = true;

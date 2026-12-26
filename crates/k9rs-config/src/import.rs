@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use k9rs_core::fs::write_atomic;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -387,12 +388,16 @@ pub struct ImportPlan {
 }
 
 impl ImportPlan {
-    /// Indices of every importable item (the preview's default checkboxes).
+    /// Indices of the preview's default checkboxes: every importable item that
+    /// would change something. Kubeconfigs are not ticked: listing files in
+    /// `k9rs.kubeconfigs` replaces `~/.kube/config`, so it is the user's call.
     pub fn default_selection(&self) -> BTreeSet<usize> {
         self.items
             .iter()
             .enumerate()
-            .filter(|(_, i)| i.importable() && i.action != Action::Unchanged)
+            .filter(|(_, i)| {
+                i.importable() && i.action != Action::Unchanged && i.kind != ItemKind::Kubeconfig
+            })
             .map(|(n, _)| n)
             .collect()
     }
@@ -544,7 +549,17 @@ pub fn plan_import(d: &Discovery) -> ImportPlan {
             }
         }
     }
-    for k in &d.kubeconfigs {
+    // The order becomes the merge order, where the first `current-context` wins:
+    // `~/.kube/config` first, as for kubectl, and `$KUBECONFIG` files last.
+    let default = d.home.as_ref().map(|h| h.join(".kube").join("config"));
+    let mut kubeconfigs: Vec<&KubeconfigSource> = d.kubeconfigs.iter().collect();
+    kubeconfigs.sort_by_key(|k| match k.via {
+        _ if default.as_ref() == Some(&k.path) => 0,
+        KubeconfigVia::Default => 0,
+        KubeconfigVia::KubeDir => 1,
+        KubeconfigVia::EnvVar => 2,
+    });
+    for k in kubeconfigs {
         plan.items.push(ImportItem {
             kind: ItemKind::Kubeconfig,
             source: k.path.clone(),
@@ -554,6 +569,23 @@ pub fn plan_import(d: &Discovery) -> ImportPlan {
         });
     }
     plan
+}
+
+/// Record that the first-run import was declined, so that it is not offered at
+/// every start: write a `config.yaml` that sets nothing, unless one exists.
+///
+/// # Errors
+/// The file cannot be written.
+pub fn mark_skipped(config_dir: &Path) -> std::io::Result<()> {
+    let path = config_dir.join(CONFIG_FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    write_atomic(
+        &path,
+        b"# k9rs settings. The k9s import was skipped; `k9rs config import` runs it.\nk9rs: {}\n",
+        None,
+    )
 }
 
 // -------------------------------------------------------------------- apply
@@ -583,6 +615,8 @@ pub struct ImportReport {
     pub warnings: Vec<Warning>,
     /// The lock file written, if any.
     pub lock_path: Option<PathBuf>,
+    /// Copies of the files that were overwritten.
+    pub backups: Vec<PathBuf>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -641,7 +675,14 @@ impl ImportLock {
     }
 }
 
-fn write_file(path: &Path, bytes: &[u8], roots: &[&Path]) -> Result<(), String> {
+/// Write `bytes` to `path`. A file that is there and differs is copied aside
+/// first (`<name>.bak`, `.bak.1`, …) and the copy added to `backups`.
+fn write_file(
+    path: &Path,
+    bytes: &[u8],
+    roots: &[&Path],
+    backups: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if !roots.iter().any(|r| path.starts_with(r))
         || path.components().any(|c| c.as_os_str() == "..")
     {
@@ -653,7 +694,27 @@ fn write_file(path: &Path, bytes: &[u8], roots: &[&Path]) -> Result<(), String> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
+    match std::fs::read(path) {
+        Ok(old) if old == bytes => return Ok(()),
+        Ok(_) => backups.push(back_up(path)?),
+        Err(_) => {}
+    }
     std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn back_up(path: &Path) -> Result<PathBuf, String> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(".bak");
+    let mut to = path.with_file_name(&name);
+    let mut n = 0;
+    while to.exists() {
+        n += 1;
+        let mut numbered = name.clone();
+        numbered.push(format!(".{n}"));
+        to = path.with_file_name(numbered);
+    }
+    std::fs::copy(path, &to).map_err(|e| format!("cannot back up {}: {e}", path.display()))?;
+    Ok(to)
 }
 
 fn abbreviate(p: &Path, home: Option<&Path>) -> String {
@@ -740,9 +801,9 @@ pub fn apply_import(plan: &ImportPlan, selected: &Selection) -> ImportReport {
                         state_dirty = true;
                     }
                     let out = serde_saphyr::to_string(&c).map_err(|e| e.to_string())?;
-                    write_file(&item.dest, out.as_bytes(), &roots)
+                    write_file(&item.dest, out.as_bytes(), &roots, &mut report.backups)
                 }),
-            _ => write_file(&item.dest, text.as_bytes(), &roots),
+            _ => write_file(&item.dest, text.as_bytes(), &roots, &mut report.backups),
         };
         match result {
             Ok(()) => {
@@ -794,6 +855,7 @@ pub fn apply_import(plan: &ImportPlan, selected: &Selection) -> ImportReport {
                         &path,
                         format!("# Written by `k9rs config import`.\n{b}").as_bytes(),
                         &roots,
+                        &mut report.backups,
                     )
                 });
                 if let Err(e) = res {
@@ -844,8 +906,10 @@ pub fn apply_import(plan: &ImportPlan, selected: &Selection) -> ImportReport {
         let lp = cfg_root.join(LOCK_FILE);
         match serde_saphyr::to_string(&lock)
             .map_err(|e| e.to_string())
-            .and_then(|b| write_file(&lp, b.as_bytes(), &roots))
-        {
+            .and_then(|b| {
+                // k9rs's own bookkeeping: not worth a backup.
+                write_atomic(&lp, b.as_bytes(), None).map_err(|e| e.to_string())
+            }) {
             Ok(()) => report.lock_path = Some(lp),
             Err(e) => report
                 .warnings
@@ -895,6 +959,31 @@ pub struct SourceChange {
     pub kind: String,
     /// What happened.
     pub change: ChangeKind,
+}
+
+/// What `import --update` applies: the default selection, less the sources that
+/// are still what `lock` recorded. Their files may have been edited since, and
+/// stay as they are.
+pub fn update_selection(plan: &ImportPlan, lock: Option<&ImportLock>) -> Selection {
+    let mut selected = plan.default_selection();
+    let Some(lock) = lock else {
+        return selected;
+    };
+    selected.retain(|i| {
+        let item = &plan.items[*i];
+        let source = item.source.to_string_lossy();
+        let locked = lock
+            .entries
+            .iter()
+            .find(|e| e.source == source && e.kind == item.kind.label());
+        match locked.and_then(|e| e.hash.as_deref()) {
+            Some(hash) => {
+                std::fs::read(&item.source).map_or(true, |bytes| sha256_hex(&bytes) != hash)
+            }
+            None => true,
+        }
+    });
+    selected
 }
 
 /// Compare the current k9s sources with what `lock` recorded (`import --update`).

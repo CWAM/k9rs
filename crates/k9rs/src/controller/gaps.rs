@@ -510,12 +510,12 @@ impl AppController {
 
     /// `k9rs.kubeconfigs` names other files now: read and watch those.
     pub(super) async fn load_kubeconfig_list(&mut self) {
-        let files = &self.cfg.kubeconfig_files;
-        let new = if files.is_empty() {
-            Kubeconfigs::from_env()
-        } else {
-            Kubeconfigs::load(files)
-        };
+        let from_cli = self
+            .cfg
+            .source
+            .as_ref()
+            .is_some_and(|s| s.cli.kubeconfigs.is_some());
+        let new = crate::startup::load_kubeconfigs(&self.cfg.kubeconfig_files, from_cli);
         match new {
             Ok(new) if !new.is_empty() => {
                 self.adopt_kubeconfigs(new).await;
@@ -543,6 +543,14 @@ impl AppController {
         let after = current.as_ref().and_then(|c| new.fingerprint(c));
         // Kept even when nothing differs: it may come from other files.
         self.cfg.kubeconfigs = Arc::new(new);
+        let was = crate::startup::kubeconfig_problems(&old);
+        let now = crate::startup::kubeconfig_problems(&self.cfg.kubeconfigs);
+        if was != now {
+            self.cfg.problems.retain(|p| !was.contains(p));
+            self.cfg.problems.extend(now);
+            self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();
+            self.flash_problems();
+        }
         if same_contexts && before == after && current.is_some() {
             return;
         }

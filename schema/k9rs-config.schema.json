@@ -111,7 +111,7 @@
           "type": "object"
         },
         "fps": {
-          "default": 30,
+          "default": 60,
           "description": "UI frame rate cap.",
           "format": "uint16",
           "maximum": 65535,
@@ -134,7 +134,8 @@
         "logs": {
           "$ref": "#/$defs/LogsSection",
           "default": {
-            "json_pretty": true
+            "json_pretty": true,
+            "max_line_bytes": 65536
           },
           "description": "Log settings."
         },
@@ -402,6 +403,13 @@
           "default": true,
           "description": "Start log views with JSON records rendered in pretty form (`J` toggles).",
           "type": "boolean"
+        },
+        "max_line_bytes": {
+          "default": 65536,
+          "description": "Longest log line kept, in bytes; the rest of a longer one is discarded\nand the line is marked. At least 1024.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
@@ -652,11 +660,12 @@
           "image": ""
         },
         "default_filters": {},
-        "fps": 30,
+        "fps": 60,
         "keymap": "default",
         "kubeconfigs": [],
         "logs": {
-          "json_pretty": true
+          "json_pretty": true,
+          "max_line_bytes": 65536
         },
         "metrics_interval_secs": 10,
         "node_shell": {

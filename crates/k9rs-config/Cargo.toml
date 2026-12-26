@@ -20,7 +20,6 @@ serde-saphyr.workspace = true
 schemars.workspace = true
 miette.workspace = true
 thiserror.workspace = true
-etcetera.workspace = true
 serde_json.workspace = true
 serde_ignored.workspace = true
 sha2.workspace = true

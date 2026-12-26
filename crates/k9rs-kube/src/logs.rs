@@ -13,11 +13,12 @@
 //! pod list: a pod watch starts a stream for every pod that appears, so a
 //! workload that scales up or is rolled out keeps its logs.
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::time::Duration;
 
-use futures::{AsyncBufReadExt, StreamExt};
+use futures::{AsyncBufRead, AsyncBufReadExt, StreamExt};
 use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
 use kube::ResourceExt;
@@ -73,6 +74,9 @@ pub struct LogOptions {
     pub max_backoff: Duration,
     /// Lines buffered between the stream and the reader (`logger.logBufferSize`).
     pub buffer: usize,
+    /// Longest line delivered, in bytes (timestamp not counted). The rest of a
+    /// longer one is discarded as it arrives, and the line says so.
+    pub max_line: usize,
 }
 
 impl Default for LogOptions {
@@ -87,6 +91,7 @@ impl Default for LogOptions {
             initial_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
             buffer: CHANNEL_CAPACITY,
+            max_line: 64 * 1024,
         }
     }
 }
@@ -503,6 +508,52 @@ fn is_not_found(e: &kube::Error) -> bool {
     matches!(e, kube::Error::Api(s) if s.code == 404)
 }
 
+/// Bytes of the `RFC3339Nano` prefix and its space, with a margin.
+const TIMESTAMP_ROOM: usize = 40;
+
+/// Read one line into `line`, without its newline and at most `cap` bytes of
+/// it: the rest is consumed and counted, never stored. `None` at the end.
+async fn read_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+    cap: usize,
+) -> std::io::Result<Option<usize>> {
+    line.clear();
+    let mut dropped = 0;
+    let mut any = false;
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(any.then_some(dropped));
+        }
+        any = true;
+        let newline = chunk.iter().position(|b| *b == b'\n');
+        let part = &chunk[..newline.unwrap_or(chunk.len())];
+        let kept = part.len().min(cap - line.len());
+        line.extend_from_slice(&part[..kept]);
+        dropped += part.len() - kept;
+        let used = part.len() + usize::from(newline.is_some());
+        reader.consume_unpin(used);
+        if newline.is_some() {
+            return Ok(Some(dropped));
+        }
+    }
+}
+
+/// `text` cut to `max` bytes and marked, `dropped` bytes having been discarded
+/// while reading.
+fn truncated(text: &str, max: usize, dropped: usize) -> Cow<'_, str> {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = text.len() - end + dropped;
+    if cut == 0 {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(format!("{} …[{cut} bytes truncated]", &text[..end]))
+}
+
 /// Splits `"<rfc3339nano> text"`. Lines without a parsable prefix keep their text.
 fn parse_line(raw: &str) -> (Option<Timestamp>, &str) {
     let raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -613,11 +664,30 @@ impl ContainerStream {
                     if !self.status(LogConn::Live).await {
                         return;
                     }
-                    let mut lines = reader.lines();
+                    let mut reader = std::pin::pin!(reader);
+                    let mut raw = Vec::new();
                     let mut progressed = false;
-                    while let Some(item) = lines.next().await {
-                        let Ok(raw) = item else { break };
-                        let (ts, text) = parse_line(&raw);
+                    // The cap is on the text: leave room for the timestamp.
+                    let cap = self.opts.max_line.saturating_add(TIMESTAMP_ROOM);
+                    loop {
+                        let dropped = match read_line(&mut reader, &mut raw, cap).await {
+                            Ok(Some(dropped)) => dropped,
+                            Ok(None) => break,
+                            // A followed stream reconnects; a finite one must
+                            // not pass for complete.
+                            Err(e) => {
+                                if !follow {
+                                    let msg = format!("{}: log cut short: {e}", self.label());
+                                    let _ = self.tx.send(LogEvent::Error(msg)).await;
+                                }
+                                break;
+                            }
+                        };
+                        // Not everything a container prints is UTF-8.
+                        let line = String::from_utf8_lossy(&raw);
+                        let (ts, text) = parse_line(&line);
+                        let text = truncated(text, self.opts.max_line, dropped);
+                        let text = text.as_ref();
                         if !dedup.accept(ts, text) {
                             continue;
                         }

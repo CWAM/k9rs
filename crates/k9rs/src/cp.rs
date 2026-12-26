@@ -107,8 +107,7 @@ pub fn parse_args(args: &str) -> Result<Transfer, String> {
 
 /// `path` with a leading `~` replaced by this user's home.
 pub(crate) fn home_path(path: &str) -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    expand_home(path, home.as_deref())
+    expand_home(path, k9rs_core::fs::home_dir().as_deref())
 }
 
 async fn get_pod(env: &CopyEnv, ns: &str, pod: &str) -> Result<Value, String> {

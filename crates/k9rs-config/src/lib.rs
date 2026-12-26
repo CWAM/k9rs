@@ -57,6 +57,35 @@ pub fn all_schemas() -> Vec<(&'static str, schemars::Schema)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn kubeconfig_precedence_is_kubectls() {
+        let c = parse("k9rs:\n  kubeconfigs: [/imported]\n");
+        let env = Env::new(Os::Linux, "/h");
+        assert_eq!(c.kubeconfig_files(&env, false), ["/imported"]);
+        let set = env.clone().with_var("KUBECONFIG", "/staging");
+        assert!(
+            c.kubeconfig_files(&set, false).is_empty(),
+            "$KUBECONFIG wins"
+        );
+        assert_eq!(
+            c.kubeconfig_files(&set, true),
+            ["/imported"],
+            "--kubeconfig wins"
+        );
+        assert_eq!(
+            c.kubeconfig_files(&env.with_var("KUBECONFIG", ""), false),
+            ["/imported"]
+        );
+    }
+
+    #[test]
+    fn a_broken_file_is_marked_as_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), "k9s: [").unwrap();
+        let loaded = K9rsConfig::load_dir(Some(dir.path()));
+        assert!(loaded.warnings[0].skipped, "{:?}", loaded.warnings);
+    }
+
     fn parse(yaml: &str) -> K9rsConfig {
         parse_str::<K9rsConfig>("config.yaml", yaml).unwrap().value
     }

@@ -230,7 +230,7 @@ impl AppController {
             &self.cfg.logger,
             logs::Window::from_config(&self.cfg.logger),
             &self.cfg.theme,
-            self.cfg.json_pretty,
+            &self.cfg.logs,
             task_actions,
         );
         self.set_log_save_dir(&shared);

@@ -106,14 +106,19 @@ others too and says so in the status line.
 With a cluster:
 
 ```sh
-k9rs                              # current context; offers to import k9s config on first run
+k9rs                              # current context; offers to import a k9s setup on first run
 k9rs --context prod -n web        # pick context and namespace
 k9rs -A -c deploy --readonly      # all namespaces, open deployments, no changes
 k9rs config import                # (re)run the k9s import
 ```
 
-Then `:help` inside the app. Kubeconfigs come from the `k9rs.kubeconfigs` setting
-or `--kubeconfig`, else `$KUBECONFIG`, else `~/.kube/config`. `k9rs --help`
+Then `:help` inside the app. Kubeconfigs are chosen as by `kubectl`:
+`--kubeconfig`, else `$KUBECONFIG`, else `~/.kube/config`. The one addition is
+the `k9rs.kubeconfigs` setting, a list of files read **instead of
+`~/.kube/config`** when neither of the first two is given. Files are merged in
+order (the first `current-context` wins), and relative paths inside a file are
+relative to it. In that list a broken file is skipped and shown under
+`:warnings`, unless it is the first one or `~/.kube/config`. `k9rs --help`
 lists all flags (`--refresh` sets the metrics poll interval; all else is watched).
 
 ## Keys
@@ -134,7 +139,11 @@ The essentials; the [full list](docs/KEYBINDINGS.md) covers every view.
 
 On first run k9rs previews and copies your k9s config into its own directory
 (`~/.config/k9rs` on Linux, `~/Library/Application Support/k9rs` on macOS). It
-never writes to k9s files or kubeconfigs; kubeconfigs are referenced by path.
+never writes to k9s files or kubeconfigs. The preview also lists the kubeconfigs
+it found, unticked: ticking one puts its path into `k9rs.kubeconfigs`. Without a
+k9s setup there is no preview. Skipping it (`q`) is remembered;
+`k9rs config import` runs it later, and `--update` applies only what changed in
+k9s since. A file the import replaces is kept beside it as `<name>.bak`.
 
 | k9s | In k9rs |
 |---|---|

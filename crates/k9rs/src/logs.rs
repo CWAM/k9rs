@@ -16,6 +16,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use k9rs_config::k9rs::LogsSection;
 use k9rs_config::k9s::settings::Logger;
 use k9rs_core::Action;
 use k9rs_core::json::str_at;
@@ -499,6 +500,8 @@ pub struct LogSession {
     pub view: SharedLog,
     /// What is streamed.
     pub request: LogRequest,
+    /// `k9rs.logs.max_line_bytes`, kept for restarts.
+    max_line: usize,
     task: Option<JoinHandle<()>>,
 }
 
@@ -510,7 +513,7 @@ impl LogSession {
         logger: &Logger,
         window: Window,
         theme: &Theme,
-        json_pretty: bool,
+        logs: &LogsSection,
         actions: UnboundedSender<Action>,
     ) -> (Self, SharedLog) {
         let mut cfg = view_config(
@@ -520,7 +523,7 @@ impl LogSession {
             &request.name,
             request.show_source,
         );
-        cfg.json_pretty = json_pretty;
+        cfg.json_pretty = logs.json_pretty;
         let mut view = LogView::new(cfg).with_theme(theme.clone());
         view.set_window_label(if request.previous {
             format!("previous, {}", window.label())
@@ -531,6 +534,7 @@ impl LogSession {
         let mut s = Self {
             view: shared.clone(),
             request,
+            max_line: logs.max_line_bytes.max(1024),
             task: None,
         };
         s.stream(client, logger, window, actions);
@@ -544,7 +548,8 @@ impl LogSession {
         window: Window,
         actions: UnboundedSender<Action>,
     ) {
-        let opts = options(logger, self.request.previous, window);
+        let mut opts = options(logger, self.request.previous, window);
+        opts.max_line = self.max_line;
         let request = &self.request;
         let stream = match (&request.selector, &request.matching) {
             (Some(selector), Some(m)) => {

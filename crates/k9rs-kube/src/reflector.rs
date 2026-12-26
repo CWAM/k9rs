@@ -12,10 +12,12 @@
 //! * Connection trouble surfaces as [`WatchEvent::Status`]; stored rows are kept.
 //!
 //! Subscriber channels are unbounded so one slow view cannot stall the others.
-//! A [`SharedSubscription::recv_shared`] subscriber that lags has at most one
-//! added-or-modified event per object waiting, which yields the newest version,
-//! so its queue does not grow with the rate of updates. (Readers of the raw
-//! [`SharedSubscription::rx`] get every event.)
+//! They carry the store's own packed objects, so a snapshot costs a pointer per
+//! object and nothing is parsed under the manager's lock:
+//! [`SharedSubscription::recv`] parses each object on the reader's side as it
+//! is read. A [`SharedSubscription::recv_shared`] subscriber that lags has at
+//! most one added-or-modified event per object waiting, which yields the newest
+//! version, so its queue does not grow with the rate of updates.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -85,11 +87,11 @@ type ObjId = (Option<String>, String);
 type SubId = u64;
 
 struct Subscriber {
-    tx: mpsc::UnboundedSender<WatchEvent>,
+    tx: mpsc::UnboundedSender<SharedEvent>,
     /// Namespace filter when served from a cluster-wide watch.
     ns: Option<String>,
-    /// Reads through [`SharedSubscription::recv_shared`]: added and modified
-    /// objects are announced by identity only, not copied into the channel.
+    /// Reads through [`SharedSubscription::recv_shared`]: an object with an
+    /// `Apply` already waiting is not announced again.
     shared: bool,
     /// Shared subscribers: objects with an `Apply` waiting in the channel.
     queued: HashSet<ObjId>,
@@ -118,43 +120,22 @@ fn id_of(obj: &PackedObject) -> ObjId {
     (obj.namespace().map(str::to_owned), obj.name().to_owned())
 }
 
-/// The identity of `obj` as a value: what shared subscribers are sent instead
-/// of the object. Objects are maps, so an array cannot be mistaken for one.
-fn stub(obj: &PackedObject) -> Value {
-    Value::Array(vec![
-        obj.namespace().map_or(Value::Null, Value::from),
-        Value::from(obj.name()),
-    ])
-}
-
-fn stub_identity(v: &Value) -> Option<ObjId> {
-    match v.as_array()?.as_slice() {
-        [ns, name] => Some((ns.as_str().map(str::to_owned), name.as_str()?.to_owned())),
-        _ => None,
-    }
-}
-
 impl Subscriber {
     fn wants(&self, namespace: Option<&str>) -> bool {
         self.ns.as_deref().is_none_or(|f| namespace == Some(f))
     }
 
-    fn send(&self, ev: WatchEvent) -> bool {
+    fn send(&self, ev: SharedEvent) -> bool {
         self.tx.send(ev).is_ok()
-    }
-
-    /// Send an added or modified object as `event(..)`.
-    fn send_object(&self, event: fn(Value) -> WatchEvent, obj: &PackedObject) -> bool {
-        self.send(event(if self.shared { stub(obj) } else { obj.value() }))
     }
 
     /// Announce a live change. A shared subscriber that has not yet read the
     /// last announcement of this object will find the new version through it.
-    fn send_apply(&mut self, obj: &PackedObject) -> bool {
+    fn send_apply(&mut self, obj: &Arc<PackedObject>) -> bool {
         if self.shared && !self.queued.insert(id_of(obj)) {
             return !self.tx.is_closed();
         }
-        self.send_object(WatchEvent::Apply, obj)
+        self.send(SharedEvent::Apply(Arc::clone(obj)))
     }
 }
 
@@ -172,7 +153,7 @@ struct Watch {
 
 impl Watch {
     /// Send `ev` to every subscriber that `wants` it.
-    fn broadcast(&mut self, ev: &WatchEvent, wants: impl Fn(&Subscriber) -> bool) -> bool {
+    fn broadcast(&mut self, ev: &SharedEvent, wants: impl Fn(&Subscriber) -> bool) -> bool {
         let before = self.subscribers.len();
         self.subscribers
             .retain(|_, s| !wants(s) || s.send(ev.clone()));
@@ -180,13 +161,14 @@ impl Watch {
     }
 
     /// Fan an object of a (re)list out to the subscribers that want it.
-    fn broadcast_listed(&mut self, obj: &PackedObject) {
-        self.subscribers
-            .retain(|_, s| !s.wants(obj.namespace()) || s.send_object(WatchEvent::InitApply, obj));
+    fn broadcast_listed(&mut self, obj: &Arc<PackedObject>) {
+        self.subscribers.retain(|_, s| {
+            !s.wants(obj.namespace()) || s.send(SharedEvent::InitApply(Arc::clone(obj)))
+        });
     }
 
     /// Fan an added or modified object out to the subscribers that want it.
-    fn broadcast_apply(&mut self, obj: &PackedObject) {
+    fn broadcast_apply(&mut self, obj: &Arc<PackedObject>) {
         self.subscribers
             .retain(|_, s| !s.wants(obj.namespace()) || s.send_apply(obj));
     }
@@ -202,7 +184,7 @@ impl Watch {
     fn set_conn(&mut self, conn: ConnState) {
         if self.conn != conn {
             self.conn = conn.clone();
-            self.broadcast(&WatchEvent::Status(conn), |_| true);
+            self.broadcast(&SharedEvent::Status(conn), |_| true);
         }
     }
 
@@ -412,13 +394,13 @@ fn attach(inner: &Arc<Inner>, st: &mut State, key: WatchKey, id: SubId, sub: Sub
         t.abort();
     }
     watch.generation += 1;
-    sub.send(WatchEvent::Status(watch.conn.clone()));
+    sub.send(SharedEvent::Status(watch.conn.clone()));
     if watch.synced {
-        sub.send(WatchEvent::Init);
+        sub.send(SharedEvent::Init);
         for obj in watch.store.values().filter(|o| sub.wants(o.namespace())) {
-            sub.send_object(WatchEvent::InitApply, obj);
+            sub.send(SharedEvent::InitApply(Arc::clone(obj)));
         }
-        sub.send(WatchEvent::InitDone);
+        sub.send(SharedEvent::InitDone);
     }
     watch.subscribers.insert(id, sub);
     st.index.insert(id, key);
@@ -428,26 +410,43 @@ fn attach(inner: &Arc<Inner>, st: &mut State, key: WatchKey, id: SubId, sub: Sub
 pub struct SharedSubscription {
     /// Events in order: `Status`, then (once synced) `Init`/`InitApply`…/`InitDone`,
     /// then live events.
-    pub rx: mpsc::UnboundedReceiver<WatchEvent>,
+    rx: mpsc::UnboundedReceiver<SharedEvent>,
     id: SubId,
     shared: bool,
     manager: Weak<Inner>,
 }
 
 impl SharedSubscription {
-    /// [`Self::rx`]`.recv()` without copying objects: added and modified
-    /// objects are the very allocations of the reflector store, so a view does
-    /// not hold (and a sync does not queue) a second copy of every object.
-    /// An object may be newer than the event that announced it, and an object
-    /// that is already gone again is skipped (its `Delete` follows).
+    /// The next event, with its object parsed into a value of the reader's
+    /// own. Cancel safe.
+    pub async fn recv(&mut self) -> Option<WatchEvent> {
+        Some(match self.rx.recv().await? {
+            SharedEvent::Init => WatchEvent::Init,
+            SharedEvent::InitApply(o) => WatchEvent::InitApply(o.value()),
+            SharedEvent::InitDone => WatchEvent::InitDone,
+            SharedEvent::Apply(o) => WatchEvent::Apply(o.value()),
+            SharedEvent::Delete(o) => WatchEvent::Delete(o),
+            SharedEvent::Status(c) => WatchEvent::Status(c),
+        })
+    }
+
+    /// [`Self::recv`] without copying objects: they are the very allocations of
+    /// the reflector store, so a view does not hold (and a sync does not queue)
+    /// a second copy of every object. An `Apply` may be newer than the change
+    /// that announced it, and one whose object is already gone again is skipped
+    /// (its `Delete` follows).
     ///
-    /// Do not mix with reading [`Self::rx`] after the first call. Cancel safe.
+    /// Do not mix with [`Self::recv`] after the first call. Cancel safe.
     pub async fn recv_shared(&mut self) -> Option<SharedEvent> {
         self.share();
         loop {
-            let ev = self.rx.recv().await?;
-            if let Some(ev) = self.resolve(ev) {
-                return Some(ev);
+            match self.rx.recv().await? {
+                SharedEvent::Apply(o) => {
+                    if let Some(latest) = self.latest(o) {
+                        return Some(SharedEvent::Apply(latest));
+                    }
+                }
+                ev => return Some(ev),
             }
         }
     }
@@ -470,31 +469,23 @@ impl SharedSubscription {
         }
     }
 
-    fn resolve(&self, ev: WatchEvent) -> Option<SharedEvent> {
-        // `live`: an `Apply`, whose pending mark is cleared under the same lock
-        // that reads the store, so no later version goes unannounced.
-        let object = |v: Value, live: bool| -> Option<Arc<PackedObject>> {
-            let id = stub_identity(&v).or_else(|| identity(&v));
-            let stored = id.and_then(|id| {
-                let inner = self.manager.upgrade()?;
-                let mut st = inner.lock();
-                let State { watches, index, .. } = &mut *st;
-                let watch = watches.get_mut(index.get(&self.id)?)?;
-                if live && let Some(s) = watch.subscribers.get_mut(&self.id) {
-                    s.queued.remove(&id);
-                }
-                watch.store.get(&id).cloned()
-            });
-            stored.or_else(|| PackedObject::new(&v).map(Arc::new))
+    /// The stored version of the object `announced`, `None` if it is gone. The
+    /// pending mark is cleared under the same lock that reads the store, so no
+    /// later version goes unannounced.
+    fn latest(&self, announced: Arc<PackedObject>) -> Option<Arc<PackedObject>> {
+        let id = id_of(&announced);
+        let Some(inner) = self.manager.upgrade() else {
+            return Some(announced);
         };
-        Some(match ev {
-            WatchEvent::Init => SharedEvent::Init,
-            WatchEvent::InitApply(o) => SharedEvent::InitApply(object(o, false)?),
-            WatchEvent::InitDone => SharedEvent::InitDone,
-            WatchEvent::Apply(o) => SharedEvent::Apply(object(o, true)?),
-            WatchEvent::Delete(o) => SharedEvent::Delete(o),
-            WatchEvent::Status(c) => SharedEvent::Status(c),
-        })
+        let mut st = inner.lock();
+        let State { watches, index, .. } = &mut *st;
+        let Some(watch) = index.get(&self.id).and_then(|key| watches.get_mut(key)) else {
+            return Some(announced);
+        };
+        if let Some(s) = watch.subscribers.get_mut(&self.id) {
+            s.queued.remove(&id);
+        }
+        watch.store.get(&id).cloned()
     }
 }
 
@@ -710,12 +701,12 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
             w.synced = true;
             w.failures = 0;
             w.set_conn(ConnState::Live);
-            w.broadcast(&WatchEvent::Init, |_| true);
+            w.broadcast(&SharedEvent::Init, |_| true);
             let objs: Vec<Arc<PackedObject>> = w.store.values().cloned().collect();
             for o in objs {
                 w.broadcast_listed(&o);
             }
-            w.broadcast(&WatchEvent::InitDone, |_| true);
+            w.broadcast(&SharedEvent::InitDone, |_| true);
             tracing::debug!(
                 target: "profile",
                 gvr = %key.gvr,
@@ -738,7 +729,7 @@ fn on_event(inner: &Arc<Inner>, key: &WatchKey, ev: Ev) -> bool {
                 w.forget_queued(&id);
             }
             let ns = namespace_of(&obj);
-            w.broadcast(&WatchEvent::Delete(obj.clone()), |s| s.wants(ns));
+            w.broadcast(&SharedEvent::Delete(obj.clone()), |s| s.wants(ns));
         }
     }
     if w.subscribers.is_empty() && w.idle.is_none() {
@@ -782,7 +773,7 @@ fn on_forbidden(inner: &Arc<Inner>, key: &WatchKey, message: &str) {
                 attach(inner, &mut st, nk, id, moved);
             }
             _ => {
-                sub.send(WatchEvent::Status(failed.clone()));
+                sub.send(SharedEvent::Status(failed.clone()));
             }
         }
     }
@@ -811,16 +802,5 @@ mod tests {
             let obj: DynamicObject = serde_json::from_value(doc).unwrap();
             assert_eq!(into_value(obj.clone()), to_value(&obj));
         }
-    }
-
-    #[test]
-    fn stubs_carry_only_the_identity() {
-        let obj = json!({"metadata": {"name": "a", "namespace": "n"}, "spec": {}});
-        let packed = PackedObject::new(&obj).unwrap();
-        assert_eq!(
-            stub_identity(&stub(&packed)),
-            Some((Some("n".into()), "a".into()))
-        );
-        assert_eq!(stub_identity(&obj), None);
     }
 }
