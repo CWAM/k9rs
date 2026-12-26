@@ -103,7 +103,12 @@ async fn press_s(legacy: bool, read_only: bool, allow: bool, until: &str) -> Out
     let (actions, mut rx) = unbounded_channel();
     let service = ActionService::new(ui, actions, Runtime::default());
     let selection = Selection {
-        key: Some(ObjectKey::new(Gvr::pods(), Some("default".into()), "web")),
+        // Rows are keyed by their view.
+        key: Some(ObjectKey::new(
+            Gvr::new("k9rs.view", "1", "pods"),
+            Some("default".into()),
+            "web",
+        )),
         ..Selection::default()
     };
     service.on_key(

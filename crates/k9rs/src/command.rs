@@ -492,6 +492,55 @@ pub enum Command {
     Resource(ResourceCmd),
 }
 
+/// What a command does to the view stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opens {
+    /// No view of its own.
+    Nothing,
+    /// Pushes a view.
+    View,
+    /// Pushes a view that the history reopens by running the command again;
+    /// other views record their own history entry.
+    Rerun,
+}
+
+impl Command {
+    /// What this command does to the view stack: the one list of the commands
+    /// that open views. Whether it can right now (the kind exists, there is
+    /// something to show) is for the controller to say.
+    pub fn opens(&self) -> Opens {
+        match self {
+            Self::Resource(r) if crate::helm_view::is_helm_alias(&r.resource) => Opens::Rerun,
+            Self::Xray { .. }
+            | Self::PortForwards
+            | Self::Pulses(_)
+            | Self::Capacity(_)
+            | Self::Logs(_)
+            | Self::Aliases
+            | Self::Ctx(None) => Opens::Rerun,
+            Self::Resource(_)
+            | Self::Warnings
+            | Self::Help
+            | Self::Crd
+            | Self::History
+            | Self::Explain(_)
+            | Self::Diff(_)
+            | Self::Ns(None) => Opens::View,
+            Self::Quit
+            | Self::Layout { .. }
+            | Self::ReadOnly(_)
+            | Self::Pipe
+            | Self::Jaq
+            | Self::Ctx(Some(_))
+            | Self::Pin(_)
+            | Self::Unpin(_)
+            | Self::Ns(Some(_))
+            | Self::Workflow { .. }
+            | Self::Invalid(_) => Opens::Nothing,
+        }
+    }
+}
+
 /// Which pods `:logs` reads; at least one of `selector` and `name` is set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LogsCmd {

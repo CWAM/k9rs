@@ -6,6 +6,7 @@
 //! counted, and usage is shown for the nodes they run on (it is the whole
 //! node's: node metrics cover every pod on it).
 
+use k9rs_core::ConnState;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -32,20 +33,30 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// The view as the shell draws it and the task writes it.
 #[derive(Debug, Clone)]
-pub struct SharedCapacity(Arc<Mutex<CapacityView>>);
+pub struct SharedCapacity {
+    view: Arc<Mutex<CapacityView>>,
+    /// The states of the node and pod watches.
+    conn: Arc<Mutex<[Option<ConnState>; 2]>>,
+}
 
 impl SharedCapacity {
     /// A view that is still loading; `scope` names the namespaces it is
     /// limited to.
     pub fn new(theme: Theme, scope: Option<String>) -> Self {
-        Self(Arc::new(Mutex::new(
-            CapacityView::default().with_theme(theme).with_scope(scope),
-        )))
+        let view = CapacityView::default().with_theme(theme).with_scope(scope);
+        Self {
+            view: Arc::new(Mutex::new(view)),
+            conn: Arc::default(),
+        }
     }
 
     /// Lock the view.
     pub fn lock(&self) -> MutexGuard<'_, CapacityView> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.view.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_conn(&self, watch: usize, state: ConnState) {
+        self.conn.lock().unwrap_or_else(PoisonError::into_inner)[watch] = Some(state);
     }
 }
 
@@ -61,6 +72,12 @@ impl Component for SharedCapacity {
     }
     fn hints(&self) -> Vec<KeyHint> {
         self.lock().hints()
+    }
+    fn conn_state(&self) -> Option<ConnState> {
+        let conn = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
+        conn.iter()
+            .any(Option::is_some)
+            .then(|| crate::live::combined(conn.iter().flatten()))
     }
 }
 
@@ -92,9 +109,16 @@ async fn next_metrics(sub: &mut MetricsSubscription) -> MetricsState {
     sub.rx.borrow_and_update().clone()
 }
 
-fn apply(mirror: &mut Mirror<Value>, event: SharedEvent, tx: &UnboundedSender<Action>) -> bool {
+fn apply(
+    mirror: &mut Mirror<Value>,
+    event: SharedEvent,
+    watch: usize,
+    view: &SharedCapacity,
+    tx: &UnboundedSender<Action>,
+) -> bool {
     if let SharedEvent::Status(state) = &event {
-        let _ = tx.send(Action::ConnState(state.clone()));
+        view.set_conn(watch, state.clone());
+        let _ = tx.send(Action::Render);
     }
     mirror.apply(event, Value::clone)
 }
@@ -111,8 +135,8 @@ pub async fn run(mut a: CapacityArgs) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            Some(e) = a.nodes.recv() => dirty |= apply(&mut nodes, e, &a.tx),
-            Some(e) = a.pods.recv() => dirty |= apply(&mut pods, e, &a.tx),
+            Some(e) = a.nodes.recv() => dirty |= apply(&mut nodes, e, 0, &a.view, &a.tx),
+            Some(e) = a.pods.recv() => dirty |= apply(&mut pods, e, 1, &a.view, &a.tx),
             state = next_metrics(&mut a.node_metrics) => {
                 node_usage = state;
                 dirty = true;

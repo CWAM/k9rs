@@ -100,7 +100,7 @@ review from every crate owner.
 | `Delta { Reset(Vec<Row>), Upsert(Vec<Row>), Delete(Vec<ObjectKey>) }` | `k9rs_core::table` | `Delta::apply(&mut Vec<Row>)`; `RowStore` (IndexMap, O(1) upsert/delete) is the single owner of applying deltas; `sort_rows(rows, col, desc)` (Missing last, `(ns, name)` tiebreak). |
 | `WatchEvent { Init, InitApply(Value), InitDone, Apply(Value), Delete(Value), Status(ConnState) }` | `k9rs_core::event` | Mirrors kube's `watcher::Event` with raw objects. |
 | `ConnState { Connecting, Live, Reconnecting{attempt}, Stale{since}, Forbidden(String), Failed(String) }` | `k9rs_core::event` | |
-| `Action` (TEA) | `k9rs_core::action` | `Quit, Tick, Render, Resize, Key(Key), Navigate(Gvr, Scope), SetFilter, Command, Error, Status, SetColumns, TableDelta, ConnState`. No crossterm types. |
+| `Action` (TEA) | `k9rs_core::action` | `Quit, Tick, Render, Resize, Key(Key), Navigate(Gvr, Scope), SetFilter, Command, Error, Status, SetColumns, TableDelta, ConnState` (the session), `ViewConn(Gvr, ConnState)` (one view's watch). No crossterm types. |
 | `Key { code: KeyCode, ctrl, alt, shift }` | `k9rs_core::action` | Terminal-agnostic. `k9rs-tui::input` maps crossterm → `Action`. |
 | `Error` | `k9rs_core::error` | `InvalidGvr`, `InvalidQuantity`. Other crates define their own error enums. |
 
@@ -140,7 +140,7 @@ type; the conversion happens only in `k9rs-kube` and, via RFC 3339 strings, in
 ```
 
 Control flows the other way through `k9rs::msg`: `Root` turns keys into
-`CtlMsg` (`Command`, `Select{key,intent}`, `Depth`) and the `AppController`
+`CtlMsg` (`Command`, `Select{key,intent}`, `Closed`, `On`) and the `AppController`
 answers with `UiCmd` (push table/detail, header, completions) plus data actions.
 
 * **Controller** (`AppController`): owns the `ClusterSession`, `Discovery`
@@ -150,8 +150,12 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   when the descriptor `uses_metrics()`.
 * **Views** get a unique GVR (`k9rs.view/<id>/<resource>`) so two pod tables on the
   stack never receive each other's deltas. The controller keeps a parallel
-  stack (`Depth` messages from `Root` drop popped views, which aborts their
-  watch tasks).
+  stack and the two name views by `ViewId`: `UiCmd::Tag` precedes every push,
+  `CtlMsg::Closed` reports popped views (which aborts their tasks) and a key
+  pressed in a view arrives as `CtlMsg::On`. A push onto, or new text for, a
+  view that is gone is dropped. What a key asks the API server for is fetched
+  in a task (`controller::fetches`) and shown only if its view is still on
+  top, so the loop keeps taking messages.
 * **Commands** (`:pods kube-system -l app=x /re @ctx`, `:ctx`, `:ns`, `:aliases`,
   `:crd`, `:q`) are parsed once, in `k9rs::command`.
 * **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by

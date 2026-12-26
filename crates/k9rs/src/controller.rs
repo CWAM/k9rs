@@ -37,7 +37,7 @@ use crate::keys::Press;
 use crate::kubeconfig_watch::KubeconfigWatcher;
 use crate::live::{Store, StoreKey, TaskGuard};
 use crate::logs::{self, LogSession};
-use crate::msg::{CtlMsg, Intent, UiCmd};
+use crate::msg::{CtlMsg, Intent, UiCmd, ViewId};
 use crate::multi::Namespaces;
 use crate::nsstate;
 use crate::palette::Recent;
@@ -51,6 +51,7 @@ use k9rs_tui::Selection;
 mod configured;
 mod explain;
 mod extras;
+mod fetches;
 mod gaps;
 mod panels;
 mod panes;
@@ -238,6 +239,8 @@ enum ViewKind {
 }
 
 struct ViewState {
+    /// What the UI calls this view (0 until [`AppController::push_view`]).
+    id: ViewId,
     kind: ViewKind,
     /// The unique GVR of the TUI view.
     view_gvr: Gvr,
@@ -266,6 +269,8 @@ struct ViewState {
     opened: Option<reapply::Opened>,
     /// The history entry this view is, if it can be returned to.
     loc: Option<Location>,
+    /// The `:history` view: the places its rows stand for.
+    listed: Vec<Location>,
     /// Mixed views: the kinds and their objects.
     mixed: nav::MixedStores,
     /// Views of several kinds: what RBAC lets them show.
@@ -280,9 +285,22 @@ struct Detail {
     related: Related,
 }
 
+/// The row something is shown of.
+struct RowRef {
+    gvr: Gvr,
+    namespace: Option<String>,
+    name: String,
+    /// The row's key as the table shows it (`ns/name`).
+    key: String,
+    /// The row is a container of a pod.
+    in_containers: bool,
+}
+
 /// An open "which container?" dialog for `l` / `p`.
 struct ContainerPick {
     token: u64,
+    /// The view the question was asked from.
+    view: Option<ViewId>,
     gvr: Gvr,
     pod: Arc<Value>,
     containers: Vec<String>,
@@ -327,6 +345,12 @@ pub struct AppController {
     /// Palette entries used recently.
     recent: Recent,
     next_id: u64,
+    /// Requests to the API server in flight for views.
+    fetches: fetches::Fetches,
+    /// The identity of the next view pushed.
+    next_view: ViewId,
+    /// The view just dropped to open another in its place.
+    replacing: Option<ViewId>,
     show_managed: bool,
     /// The `EV` column as last toggled; `None` follows `ui.eventMarkers`.
     event_marks: Option<bool>,
@@ -415,6 +439,9 @@ impl AppController {
             palette: None,
             recent: Recent::default(),
             next_id: 1,
+            next_view: 1,
+            fetches: fetches::Fetches::default(),
+            replacing: None,
             show_managed: false,
             event_marks: None,
             favorites: Favorites::default(),
@@ -499,14 +526,18 @@ impl AppController {
                 }
             };
             tokio::select! {
-                () = refresh => self.refresh_live_detail().await,
+                () = refresh => self.refresh_live_detail(),
                 () = auth_failed => self.reauthenticate().await,
                 () = permitted => self.on_permissions_changed().await,
                 m = rx.recv() => match m {
-                    Some(m) => self.handle(m).await,
+                    Some(m) => self.apply(m).await,
                     None => break,
                 },
                 Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
+                Some(f) = self.fetches.rx.recv() => {
+                    self.deliver(f).await;
+                    self.save_tabs();
+                }
                 Some(done) = self.pipe.done.1.recv() => self.pipe_finished(done),
                 Some(done) = self.compare.done.1.recv() => self.compared(done),
             }
@@ -522,9 +553,17 @@ impl AppController {
         }
     }
 
-    /// Handle one message.
+    /// Handle one message, and wait for what it asks of the server.
+    /// [`Self::run`] does not wait.
     pub async fn handle(&mut self, msg: CtlMsg) {
+        self.apply(msg).await;
+        self.settle().await;
+        self.save_tabs();
+    }
+
+    async fn apply(&mut self, msg: CtlMsg) {
         self.dispatch(msg).await;
+        self.flush_replacing();
         self.save_tabs();
     }
 
@@ -548,12 +587,13 @@ impl AppController {
                 keep_history,
             } => self.run_hotkey(&command, keep_history).await,
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
-            CtlMsg::Depth(n) => {
-                self.views.truncate(n.max(1));
-                self.closed_views();
-                self.recheck_limits().await;
+            CtlMsg::Closed(views) => self.views_closed(&views).await,
+            CtlMsg::On { view, msg } => self.on_view(view, *msg).await,
+            CtlMsg::Snapshot { filter, selected } => {
+                if let Some(view) = self.top_id() {
+                    self.snapshot(view, filter, selected);
+                }
             }
-            CtlMsg::Snapshot { filter, selected } => self.snapshot(filter, selected),
             CtlMsg::Back => self.history_back().await,
             CtlMsg::Forward => self.history_forward().await,
             CtlMsg::Palette { hints } => self.open_palette(&hints).await,
@@ -616,6 +656,18 @@ impl AppController {
         }
     }
 
+    /// A message about `view`. The user may have been looking at a view that
+    /// has since been covered, replaced or closed.
+    async fn on_view(&mut self, view: ViewId, msg: CtlMsg) {
+        if let CtlMsg::Snapshot { filter, selected } = msg {
+            self.snapshot(view, filter, selected);
+        } else if self.top_id() == Some(view) {
+            Box::pin(self.dispatch(msg)).await;
+        } else {
+            tracing::debug!(?msg, view, "dropped: its view is not on top");
+        }
+    }
+
     /// A key the views did not bind. A press with no built-in action left on
     /// it only reaches plugins.
     async fn key(&mut self, press: Press, selection: Selection) {
@@ -624,7 +676,7 @@ impl AppController {
             return;
         }
         if matches!(self.views.last().map(|v| &v.kind), Some(ViewKind::Tree)) {
-            self.node_key(press, selection).await;
+            self.node_key(press, selection);
             return;
         }
         if let (Some(live), Some(Special::Forwards)) =
@@ -818,8 +870,7 @@ impl AppController {
         self.act(Action::ConnState(ConnState::Failed(error.to_owned())));
         self.err(format!("cannot connect: {error}"));
         self.live = None;
-        self.views.clear();
-        self.ui(UiCmd::ResetAll);
+        self.reset_views();
         self.collapse_panes();
         // The header keeps saying where we tried to go, not "-".
         let ctx = attempted
@@ -940,15 +991,7 @@ impl AppController {
             return;
         };
         // Views without their own history target are reopened by their command.
-        let again = matches!(
-            &cmd,
-            Command::Xray { .. }
-                | Command::PortForwards
-                | Command::Pulses(_)
-                | Command::Capacity(_)
-                | Command::Logs(_)
-        ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
-            || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
+        let again = cmd.opens() == command::Opens::Rerun;
         let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),
@@ -1125,15 +1168,17 @@ impl AppController {
         } else {
             gvr.resource.as_str()
         };
+        if self.live.is_none() {
+            // Nothing will be pushed: the saved filter and cursor go with it.
+            self.restore = None;
+            return;
+        }
         self.prepare_table(kind, text_filter.is_some());
         let target = Target::Table {
             gvr: gvr.clone(),
             rows: filter.clone(),
             containers_of: containers_of.clone(),
         };
-        if self.live.is_none() {
-            return;
-        }
         let (desc, data_gvr) = if containers_of.is_some() {
             (self.descriptor(&Registry::containers_gvr()), Gvr::pods())
         } else {
@@ -1188,35 +1233,18 @@ impl AppController {
             sort: sort.clone(),
             marked,
         };
-        let task = self.spawn_table(
-            vg.clone(),
-            data_gvr.clone(),
-            &opened,
-            containers_of.clone(),
-            Arc::clone(&store),
-        );
-        self.views.push(ViewState {
-            kind: ViewKind::Table,
-            view_gvr: vg.clone(),
+        let view = ViewState {
             scope_ns: match &scope {
                 Scope::Namespace(n) => Some(n.clone()),
                 _ => None,
             },
-            special: Special::None,
             gvr: data_gvr.clone(),
-            containers_of,
+            containers_of: containers_of.clone(),
             partial,
-            store,
-            detail: None,
-            decoded: false,
-            log: None,
-            extra: Extra::None,
-            task,
+            store: Arc::clone(&store),
             opened: Some(opened),
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
+            ..extras::blank(ViewKind::Table, vg.clone())
+        };
         if let Some((column, newest_first)) = configured {
             self.ui(UiCmd::PrepareSort {
                 column,
@@ -1224,10 +1252,15 @@ impl AppController {
             });
         }
         self.ui(UiCmd::SortProbe(sort));
-        self.ui(UiCmd::PushTable {
-            gvr: vg.clone(),
-            title,
-        });
+        self.push_view(
+            view,
+            UiCmd::PushTable {
+                gvr: vg.clone(),
+                title,
+            },
+        );
+        // After the push, so that nothing it sends can arrive before the table.
+        self.start_table(data_gvr.clone(), containers_of, store);
         if let Some(f) = text_filter {
             self.act(Action::SetFilter(f));
         }
@@ -1357,29 +1390,15 @@ impl AppController {
                 labels: k9rs_core::Labels::default(),
             })
             .collect();
-        self.views.push(ViewState {
-            kind: ViewKind::Table,
-            view_gvr: vg.clone(),
-            scope_ns: None,
-            special,
-            gvr: vg.clone(),
-            containers_of: None,
-            partial: false,
-            store: Arc::new(Mutex::new(Store::new())),
-            detail: None,
-            decoded: false,
-            log: None,
-            extra: Extra::None,
-            task: None,
-            opened: None,
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
-        self.ui(UiCmd::PushTable {
-            gvr: vg.clone(),
-            title: title.to_owned(),
-        });
+        let view = extras::blank(ViewKind::Table, vg.clone());
+        let view = ViewState { special, ..view };
+        self.push_view(
+            view,
+            UiCmd::PushTable {
+                gvr: vg.clone(),
+                title: title.to_owned(),
+            },
+        );
         self.act(Action::SetColumns(vg.clone(), cols));
         self.act(Action::TableDelta(vg, Delta::reset(rows)));
     }
@@ -1598,7 +1617,9 @@ impl AppController {
         self.drop_other_views();
         self.svc.reset();
         self.views.clear();
+        self.replacing = None;
         self.filters.clear();
+        self.restrictions.clear();
         self.pick = None;
         self.pipe.forget();
         self.cancel_compare();
@@ -1720,13 +1741,7 @@ impl AppController {
                 ..
             }
         ) {
-            if self.views.len() == 1 {
-                self.views.clear();
-                self.ui(UiCmd::ResetAll);
-            } else {
-                self.views.pop();
-                self.ui(UiCmd::PopView);
-            }
+            self.replace_top();
             let scope = self.active();
             self.open_helm_table(
                 crate::helm_view::Page::Releases,
@@ -1756,18 +1771,89 @@ impl AppController {
         self.open_table(gvr, scope, filter, None, None);
     }
 
-    /// Close the top view, to open another in its place.
+    /// Close the top view, to open another in its place. The UI swaps them
+    /// when the other one is pushed; [`Self::flush_replacing`] closes it if
+    /// none is.
     fn replace_top(&mut self) {
-        if let Some(top) = self.views.last() {
-            self.filters.remove(&top.view_gvr);
+        self.flush_replacing();
+        if let Some(v) = self.views.pop() {
+            self.forget_view(&v);
+            self.replacing = Some(v.id);
         }
-        if self.views.len() == 1 {
-            self.views.clear();
-            self.ui(UiCmd::ResetAll);
-        } else {
-            self.views.pop();
-            self.ui(UiCmd::PopView);
+    }
+
+    /// Nothing took the place of the view [`Self::replace_top`] dropped.
+    fn flush_replacing(&mut self) {
+        if let Some(id) = self.replacing.take() {
+            self.ui(UiCmd::PopView(id));
         }
+    }
+
+    /// Show `view` and tell the UI to, with `push`. Every view goes through
+    /// here: it gets the identity the two sides name it by.
+    fn push_view(&mut self, mut view: ViewState, push: UiCmd) {
+        view.id = self.next_view;
+        self.next_view += 1;
+        let tag = UiCmd::Tag {
+            id: view.id,
+            under: self.top_id(),
+            replaces: self.replacing.take(),
+        };
+        self.views.push(view);
+        self.ui(tag);
+        self.ui(push);
+    }
+
+    fn top_id(&self) -> Option<ViewId> {
+        self.views.last().map(|v| v.id)
+    }
+
+    /// Give the top view the task that feeds it.
+    fn set_task(&mut self, task: TaskGuard) {
+        if let Some(top) = self.views.last_mut() {
+            top.task = Some(task);
+        }
+    }
+
+    /// Start the live task of the table just pushed.
+    fn start_table(
+        &mut self,
+        data_gvr: Gvr,
+        containers_of: Option<(String, String)>,
+        store: Arc<Mutex<Store>>,
+    ) {
+        let Some(top) = self.views.last() else { return };
+        let Some(opened) = &top.opened else { return };
+        let task = self.spawn_table(top.view_gvr.clone(), data_gvr, opened, containers_of, store);
+        if let Some(task) = task {
+            self.set_task(task);
+        }
+    }
+
+    /// Throw every view away.
+    fn reset_views(&mut self) {
+        for v in std::mem::take(&mut self.views) {
+            self.forget_view(&v);
+        }
+        self.replacing = None;
+        self.ui(UiCmd::ResetAll);
+    }
+
+    /// Drop what is kept about a closed view.
+    fn forget_view(&mut self, v: &ViewState) {
+        self.filters.remove(&v.view_gvr);
+        self.restrictions.remove(&v.view_gvr);
+    }
+
+    /// The user closed `closed`: they go, with whatever was put on them since.
+    async fn views_closed(&mut self, closed: &[ViewId]) {
+        if let Some(at) = self.views.iter().position(|v| closed.contains(&v.id)) {
+            for v in self.views.split_off(at.max(1)) {
+                self.forget_view(&v);
+            }
+        }
+        self.closed_views();
+        self.recheck_limits().await;
     }
 
     // ------------------------------------------------------------- selection
@@ -1814,9 +1900,10 @@ impl AppController {
             }
             Special::History => {
                 if intent == Intent::Drill
-                    && let Ok(i) = key.parse()
+                    && let Some(place) = key.parse().ok().and_then(|i: usize| top.listed.get(i))
                 {
-                    Box::pin(self.history_jump(i)).await;
+                    let place = place.clone();
+                    Box::pin(self.history_jump(place)).await;
                 }
                 return;
             }
@@ -1857,44 +1944,83 @@ impl AppController {
             partial = !crate::multi::needs_objects(self.descriptor(&gvr).as_deref());
         }
         // A partial store holds only what the rows show: GET the object.
-        let obj = if let Some(l) = self.live.as_ref().filter(|_| partial) {
-            match cluster::fetch_object(l.session.client(), &gvr, ns.as_deref(), &name).await {
-                Ok(o) => Arc::new(o),
-                Err(e) => {
-                    self.err(e);
-                    return;
-                }
-            }
+        let obj = if partial {
+            None
         } else {
             let Some(obj) = found else {
                 self.err(format!("{key} is gone"));
                 return;
             };
-            Arc::new(obj.value())
+            Some(Arc::new(obj.value()))
         };
-        self.open_intent(intent, gvr, obj, key, in_containers, ns)
-            .await;
+        let row = RowRef {
+            gvr,
+            namespace: ns,
+            name,
+            key: key.to_owned(),
+            in_containers,
+        };
+        self.show(intent, row, obj).await;
     }
 
-    /// Show what `intent` asks for of `obj`, a `gvr` called `key` (`ns/name`).
+    /// Show what `intent` asks for of `row`. What is not at hand (`obj`, and
+    /// what a description adds to it) is read first, in the background.
+    async fn show(&mut self, intent: Intent, row: RowRef, obj: Option<Arc<Value>>) {
+        let describe = intent == Intent::Describe;
+        if let Some(obj) = obj.clone().filter(|_| !describe) {
+            self.open_intent(intent, row, obj, Related::default()).await;
+            return;
+        }
+        let Some(live) = &self.live else { return };
+        let client = live.session.client().clone();
+        let kind = live.discovery.get(&row.gvr).map(|i| i.kind.clone());
+        let get = {
+            let (gvr, ns, name) = (row.gvr.clone(), row.namespace.clone(), row.name.clone());
+            async move {
+                let obj = if let Some(obj) = obj {
+                    obj
+                } else {
+                    let ns = ns.as_deref();
+                    Arc::new(cluster::fetch_object(&client, &gvr, ns, &name).await?)
+                };
+                let related = if describe {
+                    fetch::describe_related(&client, &gvr, kind.as_deref(), &obj).await
+                } else {
+                    Related::default()
+                };
+                Ok::<_, String>((obj, related))
+            }
+        };
+        self.fetch(get, move |c, got| {
+            Box::pin(async move {
+                match got {
+                    Ok((obj, related)) => c.open_intent(intent, row, obj, related).await,
+                    Err(e) => c.err(e),
+                }
+            })
+        });
+    }
+
+    /// Show what `intent` asks for of `obj`, the object of `row`.
     async fn open_intent(
         &mut self,
         intent: Intent,
-        gvr: Gvr,
+        row: RowRef,
         obj: Arc<Value>,
-        key: &str,
-        in_containers: bool,
-        ns: Option<String>,
+        related: Related,
     ) {
+        let RowRef {
+            gvr,
+            namespace: ns,
+            key,
+            in_containers,
+            ..
+        } = row;
+        let key = key.as_str();
         // The name of the row, which in a container list is the container.
         let name = key.rsplit_once('/').map_or(key, |(_, n)| n).to_owned();
         match intent {
             Intent::Yaml | Intent::Describe => {
-                let related = if intent == Intent::Describe {
-                    self.related_for(&gvr, &obj).await
-                } else {
-                    Related::default()
-                };
                 let label = if intent == Intent::Yaml {
                     "yaml"
                 } else {
@@ -1973,54 +2099,20 @@ impl AppController {
             related,
         };
         let text = self.detail_text(&gvr, &detail, decoded);
-        self.views.push(ViewState {
-            kind: ViewKind::Detail,
-            view_gvr: gvr.clone(),
-            scope_ns: None,
-            special: Special::None,
-            gvr,
-            containers_of: None,
-            partial: false,
-            store: Arc::default(),
+        let view = ViewState {
             detail: Some(detail),
             decoded,
-            log: None,
-            extra: Extra::None,
-            task: None,
-            opened: None,
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
-        self.ui(UiCmd::PushDetail { title, text });
+            ..extras::blank(ViewKind::Detail, gvr)
+        };
+        self.push_view(view, UiCmd::PushDetail { title, text });
     }
 
     /// A text view of `text` that shows no object.
     fn push_text(&mut self, title: &str, text: String) {
         let gvr = Gvr::new("k9rs.local", "v1", title);
-        self.views.push(ViewState {
-            kind: ViewKind::Detail,
-            view_gvr: gvr.clone(),
-            scope_ns: None,
-            special: Special::None,
-            gvr,
-            containers_of: None,
-            partial: false,
-            store: Arc::default(),
-            detail: None,
-            decoded: false,
-            log: None,
-            extra: Extra::None,
-            task: None,
-            opened: None,
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
-        self.ui(UiCmd::PushDetail {
-            title: title.to_owned(),
-            text,
-        });
+        let view = extras::blank(ViewKind::Detail, gvr);
+        let title = title.to_owned();
+        self.push_view(view, UiCmd::PushDetail { title, text });
     }
 
     /// Re-render the top detail view (after `m` or `x`).
@@ -2028,7 +2120,8 @@ impl AppController {
         let Some(top) = self.views.last() else { return };
         if let Some(detail) = &top.detail {
             let text = self.detail_text(&top.gvr, detail, top.decoded);
-            self.ui(UiCmd::SetDetailText(text));
+            let view = Some(top.id);
+            self.ui(UiCmd::SetDetailText { view, text });
         }
     }
 
@@ -2047,6 +2140,7 @@ impl AppController {
             .collect();
         self.pick = Some(ContainerPick {
             token,
+            view: self.top_id(),
             gvr,
             pod,
             containers,
@@ -2063,6 +2157,9 @@ impl AppController {
         let Some(DialogValue::Picked(i)) = value else {
             return;
         };
+        if pick.view != self.top_id() {
+            return;
+        }
         // Item 0 is "all containers".
         let container = i
             .checked_sub(1)
@@ -2080,33 +2177,38 @@ impl AppController {
         container: Option<String>,
         previous: bool,
     ) {
-        let task_actions = self.task_actions();
         let Some(live) = &self.live else { return };
-        let client = live.session.client().clone();
         let request = if gvr.is_core() && gvr.resource == "pods" {
             logs::pod_request(obj, container.as_deref(), previous)
         } else if let Some(sel) = logs::workload_selector(gvr, obj) {
-            let ns = obj
-                .pointer("/metadata/namespace")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
             // Following watches the selector; previous logs need the pods now.
-            let pods = if previous {
-                match cluster::pod_names(&client, ns, &sel).await {
-                    Ok(pods) if pods.is_empty() => {
-                        self.err(format!("no pods match {sel}"));
-                        return;
-                    }
-                    Ok(pods) => pods,
-                    Err(e) => {
-                        self.err(e);
-                        return;
-                    }
-                }
-            } else {
-                Vec::new()
-            };
-            logs::workload_request(obj, &sel, &pods, previous)
+            if previous {
+                let client = live.session.client().clone();
+                let ns = obj
+                    .pointer("/metadata/namespace")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let (gvr, obj) = (gvr.clone(), obj.clone());
+                let get = {
+                    let sel = sel.clone();
+                    async move { cluster::pod_names(&client, &ns, &sel).await }
+                };
+                self.fetch(get, move |c, pods| {
+                    Box::pin(async move {
+                        match pods {
+                            Ok(pods) if pods.is_empty() => c.err(format!("no pods match {sel}")),
+                            Ok(pods) => {
+                                let request = logs::workload_request(&obj, &sel, &pods, true);
+                                c.push_logs(&gvr, &obj, request, None, true);
+                            }
+                            Err(e) => c.err(e),
+                        }
+                    })
+                });
+                return;
+            }
+            logs::workload_request(obj, &sel, &[], false)
         } else {
             self.act(Action::Status(format!(
                 "logs are not available for {}",
@@ -2114,6 +2216,17 @@ impl AppController {
             )));
             return;
         };
+        self.push_logs(gvr, obj, request, container, previous);
+    }
+
+    fn push_logs(
+        &mut self,
+        gvr: &Gvr,
+        obj: &Value,
+        request: Option<logs::LogRequest>,
+        container: Option<String>,
+        previous: bool,
+    ) {
         let Some(request) = request else {
             self.err("cannot work out which pod to read");
             return;
@@ -2122,6 +2235,9 @@ impl AppController {
             container: container.clone(),
             previous,
         };
+        let task_actions = self.task_actions();
+        let Some(live) = &self.live else { return };
+        let client = live.session.client().clone();
         let window = logs::Window::from_config(&self.cfg.logger);
         let (session, shared) = LogSession::start(
             &client,
@@ -2133,26 +2249,11 @@ impl AppController {
             task_actions,
         );
         self.set_log_save_dir(&shared);
-        self.views.push(ViewState {
-            kind: ViewKind::Log,
-            view_gvr: gvr.clone(),
-            scope_ns: None,
-            special: Special::None,
-            gvr: gvr.clone(),
-            containers_of: None,
-            partial: false,
-            store: Arc::default(),
-            detail: None,
-            decoded: false,
+        let view_state = ViewState {
             log: Some(session),
-            extra: Extra::None,
-            task: None,
-            opened: None,
-            loc: None,
-            mixed: Vec::new(),
-            limits: None,
-        });
-        self.ui(UiCmd::PushLog(shared));
+            ..extras::blank(ViewKind::Log, gvr.clone())
+        };
+        self.push_view(view_state, UiCmd::PushLog(shared));
         self.record_object(gvr, obj, view);
     }
 
@@ -2193,8 +2294,7 @@ impl AppController {
             }
             Some(Drill::Namespace(n)) => {
                 self.use_namespace(Scope::Namespace(n));
-                self.views.clear();
-                self.ui(UiCmd::ResetAll);
+                self.reset_views();
                 self.open_alias("pods", None, None, None, None).await;
             }
             Some(Drill::CustomResources(g)) => {
@@ -2203,14 +2303,6 @@ impl AppController {
             }
             None => self.act(Action::Status("nothing to drill into".into())),
         }
-    }
-
-    async fn related_for(&self, gvr: &Gvr, obj: &Value) -> Related {
-        let Some(l) = &self.live else {
-            return Related::default();
-        };
-        let kind = l.discovery.get(gvr).map(|i| i.kind.as_str());
-        fetch::describe_related(l.session.client(), gvr, kind, obj).await
     }
 
     fn detail_text(&self, gvr: &Gvr, detail: &Detail, decoded: bool) -> String {

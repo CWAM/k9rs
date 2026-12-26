@@ -405,6 +405,8 @@ impl Component for Shell {
         ])
         .areas(area);
         if header_height > 0 {
+            let view = self.stack().and_then(Component::conn_state);
+            self.header.set_view_conn(view);
             self.header.draw(frame, header, &self.theme);
         }
         if tabs_height > 0 {
@@ -728,6 +730,30 @@ mod tests {
         s.handle_action(&Action::ConnState(k9rs_core::ConnState::Live));
         s.handle_action(&Action::Status("hello".into()));
         k9rs_testkit::insta::assert_snapshot!(render_to_string(72, 12, |f| s.draw(f, f.area())));
+    }
+
+    #[test]
+    fn the_header_shows_the_watch_of_the_view_in_focus() {
+        use k9rs_core::ConnState;
+        let mut s = shell();
+        s.handle_action(&Action::ConnState(ConnState::Live));
+        s.handle_action(&Action::ViewConn(
+            gvr(),
+            ConnState::Reconnecting { attempt: 1 },
+        ));
+        assert!(screen(&mut s).contains("reconnecting"));
+        // A view over it with its own, healthy watch.
+        let services = Gvr::core("v1", "services");
+        s.push(Box::new(TableView::new(
+            services.clone(),
+            Arc::new(Keymap::k9s()),
+        )));
+        s.handle_action(&Action::ViewConn(services, ConnState::Live));
+        let shown = screen(&mut s);
+        assert!(shown.contains("● live") && !shown.contains("reconnecting"));
+        // The session's own state still wins over a view's.
+        s.handle_action(&Action::ConnState(ConnState::Connecting));
+        assert!(screen(&mut s).contains("connecting…"));
     }
 
     fn wide_shell(opts: ChromeOptions) -> Shell {
