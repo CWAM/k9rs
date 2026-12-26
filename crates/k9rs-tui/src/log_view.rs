@@ -167,7 +167,8 @@ pub struct LogViewConfig {
     pub show_source: bool,
     /// Render JSON records in pretty form (`J` toggles). Default `true`.
     pub json_pretty: bool,
-    /// Directory for saved buffers.
+    /// Where the save key writes. Empty until the owner of the view names the
+    /// screen dump directory; saving then fails instead of picking a place.
     pub save_dir: PathBuf,
     /// Keep the horizontal scroll while following (`logger.columnLock`); else
     /// new lines bring the view back to the first column, as in k9s.
@@ -187,20 +188,10 @@ impl Default for LogViewConfig {
             utc: false,
             show_source: false,
             json_pretty: true,
-            save_dir: default_save_dir(),
+            save_dir: PathBuf::new(),
             column_lock: true,
         }
     }
-}
-
-/// `$XDG_STATE_HOME/k9rs/logs`, falling back to `~/.local/state/k9rs/logs`.
-pub fn default_save_dir() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")))
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("k9rs").join("logs")
 }
 
 #[derive(Debug)]
@@ -591,6 +582,9 @@ impl LogView {
     /// Lines carry their timestamp (RFC 3339, UTC) and, for multi-source views,
     /// their source.
     pub fn save_to(&self, dir: &Path) -> std::io::Result<PathBuf> {
+        if dir.as_os_str().is_empty() {
+            return Err(std::io::Error::other("no screen dump directory"));
+        }
         std::fs::create_dir_all(dir)?;
         let stamp = (self.now)().strftime("%Y%m%dT%H%M%SZ").to_string();
         let name = format!(
