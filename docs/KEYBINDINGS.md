@@ -186,6 +186,10 @@ are refused, lines over 32 KiB are not evaluated and at most 16 outputs are take
 per line. The expression runs on its own thread (the status line shows `…` while
 lines are waiting) and is switched off when it finishes no line for 2 s.
 
+Bytes that are not UTF-8 show as `�`. A line longer than
+`k9rs.logs.max_line_bytes` (65536) is cut there and ends in
+`…[N bytes truncated]`; the rest is not kept, so `s` saves the cut line.
+
 ## Other views
 
 | View | Keys |
@@ -370,7 +374,7 @@ prompts and dialogs are not remappable.
 | `screenDumpDir` | where `s` in a log view and `ctrl-s` on a table save (`<dir>/<cluster>/<context>/`) |
 | `k9rs.sync_kubectl_context` | **modifies your kubeconfig**: switching context in k9rs sets `current-context` in the file that defines the context |
 | `--refresh <seconds>` | the metrics-server poll interval (at least 1 s). Everything else is watched, so there is nothing to refresh |
-| `config import --update` | lists what changed since the last import and what would be written, then asks; `--yes` skips the question |
+| `config import --update` | lists what changed since the last import and what would be written (only new or changed k9s sources; replaced files are kept as `.bak`), then asks; `--yes` skips the question |
 
 With `sync_kubectl_context`, only the `current-context` line is rewritten
 (comments and formatting are kept), atomically and under `<file>.lock`. A file

@@ -1,11 +1,11 @@
 //! Shared helpers for integration tests.
 #![allow(missing_docs)]
 
+use k9rs_kube::SharedSubscription;
 use std::time::Duration;
 
 use k9rs_core::WatchEvent;
 use serde_json::{Value, json};
-use tokio::sync::mpsc::UnboundedReceiver;
 
 pub fn pod(ns: &str, name: &str, rv: &str) -> Value {
     json!({"apiVersion":"v1","kind":"Pod",
@@ -14,12 +14,12 @@ pub fn pod(ns: &str, name: &str, rv: &str) -> Value {
 
 /// Receive events until `pred` matches, returning everything seen. Fails after 5 s.
 pub async fn recv_until(
-    rx: &mut UnboundedReceiver<WatchEvent>,
+    sub: &mut SharedSubscription,
     mut pred: impl FnMut(&WatchEvent) -> bool,
 ) -> Vec<WatchEvent> {
     let mut seen = Vec::new();
     loop {
-        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        let ev = tokio::time::timeout(Duration::from_secs(5), sub.recv())
             .await
             .unwrap_or_else(|_| panic!("timed out; saw {seen:#?}"))
             .expect("channel closed");

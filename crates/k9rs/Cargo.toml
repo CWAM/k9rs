@@ -24,6 +24,7 @@ path = "src/main.rs"
 
 [dependencies]
 k9rs-core.workspace = true
+mimalloc.workspace = true
 k9rs-config.workspace = true
 k9rs-filter.workspace = true
 k9rs-helm.workspace = true

@@ -126,6 +126,22 @@ impl Term {
         args: &[&str],
         setup: impl FnOnce(&Path) -> Vec<(String, String)>,
     ) -> Self {
+        let mut all = vec![std::ffi::OsStr::new("--kubeconfig"), kubeconfig.as_os_str()];
+        all.push(std::ffi::OsStr::new("--no-import"));
+        all.extend(args.iter().map(std::ffi::OsStr::new));
+        Self::spawn_bare(bin, &all, setup)
+    }
+
+    /// [`Self::spawn_with`] with exactly `args`: no `--kubeconfig`, no
+    /// `--no-import`, so that start-up finds things by itself.
+    ///
+    /// # Panics
+    /// Like [`Self::spawn`].
+    pub fn spawn_bare(
+        bin: &Path,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+    ) -> Self {
         let home = tempfile::tempdir().expect("tempdir");
         let extra_env = setup(home.path());
         let pair = native_pty_system()
@@ -137,9 +153,6 @@ impl Term {
             })
             .expect("openpty");
         let mut cmd = CommandBuilder::new(bin);
-        cmd.arg("--kubeconfig");
-        cmd.arg(kubeconfig);
-        cmd.arg("--no-import");
         cmd.args(args);
         cmd.env_clear();
         for k in ["PATH", "LANG", "LC_ALL"] {

@@ -1,6 +1,7 @@
 //! Discovery, resolver, cache and change-watch tests.
 #![allow(clippy::pedantic, clippy::too_many_arguments)]
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use k9rs_core::{Gvr, WatchEvent};
@@ -327,4 +328,53 @@ async fn watches_crds_and_apiservices() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(mgr.subscriber_count(), 0);
     let _ = WatchEvent::Init;
+}
+
+#[tokio::test]
+async fn a_relist_reports_what_changed_while_the_watch_was_down() {
+    let (client, handle) = mock_client();
+    let crd = |name: &str| {
+        json!({"apiVersion":"apiextensions.k8s.io/v1","kind":"CustomResourceDefinition",
+            "metadata":{"name":name,"generation":1,"resourceVersion":"1"}})
+    };
+    let lists = Mutex::new(0);
+    let _server = FakeServer::spawn(handle, move |req| {
+        let crds = req.path == "/apis/apiextensions.k8s.io/v1/customresourcedefinitions";
+        match (crds, req.is_watch()) {
+            (true, false) => {
+                let mut n = lists.lock().unwrap();
+                *n += 1;
+                let second = if *n == 1 {
+                    "old.gone.dev"
+                } else {
+                    "widgets.foo.io"
+                };
+                Reply::list(vec![crd("a.example.com"), crd(second)], &n.to_string())
+            }
+            // `410 Gone`: the watcher lists again.
+            (true, true) if req.query_param("resourceVersion") == Some("1") => {
+                Reply::Watch(vec![watch_event(
+                    "ERROR",
+                    json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure",
+                        "message":"too old","reason":"Expired","code":410}),
+                )])
+            }
+            (false, false) => Reply::list(vec![], "1"),
+            _ => Reply::Hang,
+        }
+    });
+    let mgr = ReflectorManager::new(client, ReflectorConfig::default());
+    let mut w = Discovery::watch_changes(&mgr);
+    let mut got = Vec::new();
+    for _ in 0..2 {
+        let c = tokio::time::timeout(Duration::from_secs(5), w.rx.recv()).await;
+        got.push(c.expect("reported").expect("open"));
+    }
+    assert_eq!(
+        got,
+        [
+            DiscoveryChanged("foo.io".into()),
+            DiscoveryChanged("gone.dev".into()),
+        ]
+    );
 }

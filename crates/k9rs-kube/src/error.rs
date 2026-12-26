@@ -16,6 +16,16 @@ pub enum Error {
     /// The kubeconfig could not be parsed.
     #[error("cannot read kubeconfig: {0}")]
     Kubeconfig(#[from] kube::config::KubeconfigError),
+    /// One kubeconfig file could not be read, parsed or merged.
+    #[error("cannot read kubeconfig {}: {reason}", path.display())]
+    KubeconfigFile {
+        /// The offending file.
+        path: PathBuf,
+        /// What is wrong with it: one line. The parser's error quotes the
+        /// lines around the mistake, which may hold credentials, so it is not
+        /// kept as the source.
+        reason: String,
+    },
     /// A kubeconfig file exists but could not be read.
     #[error("cannot read {}: {source}", path.display())]
     Io {

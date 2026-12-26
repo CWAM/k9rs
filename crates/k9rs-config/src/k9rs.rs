@@ -132,11 +132,17 @@ impl Default for NodeShellSection {
 pub struct LogsSection {
     /// Start log views with JSON records rendered in pretty form (`J` toggles).
     pub json_pretty: bool,
+    /// Longest log line kept, in bytes; the rest of a longer one is discarded
+    /// and the line is marked. At least 1024.
+    pub max_line_bytes: usize,
 }
 
 impl Default for LogsSection {
     fn default() -> Self {
-        Self { json_pretty: true }
+        Self {
+            json_pretty: true,
+            max_line_bytes: 64 * 1024,
+        }
     }
 }
 
@@ -291,6 +297,18 @@ impl K9rsConfig {
             self.k9rs.allow_read_only_override = true;
         }
         warns
+    }
+
+    /// The kubeconfig files to read, with kubectl's precedence: `--kubeconfig`,
+    /// else `$KUBECONFIG`, else the `k9rs.kubeconfigs` setting, else (an empty
+    /// answer also means this) `~/.kube/config`. `from_cli` says that the list
+    /// held here came from `--kubeconfig`. An empty answer means "the
+    /// environment's": `$KUBECONFIG` or the default file.
+    pub fn kubeconfig_files(&self, env: &Env, from_cli: bool) -> &[String] {
+        if !from_cli && env.var("KUBECONFIG").is_some() {
+            return &[];
+        }
+        &self.k9rs.kubeconfigs
     }
 
     /// Apply command-line overrides (highest precedence).

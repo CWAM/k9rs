@@ -3,7 +3,7 @@
 //! All lookups go through [`Env`] so tests (and the importer) can simulate
 //! Linux/macOS/Windows layouts with temp dirs.
 
-use k9rs_core::fs::expand_home;
+use k9rs_core::fs::{expand_home, home_dir};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -66,7 +66,7 @@ impl Env {
             .collect();
         Self {
             os: Os::current(),
-            home: etcetera::home_dir().ok(),
+            home: home_dir(),
             vars,
         }
     }

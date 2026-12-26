@@ -166,6 +166,10 @@ const RBAC_KINDS: [&str; 4] = [
 /// Changes are gathered for this long before answers are dropped.
 const SETTLE: Duration = Duration::from_millis(500);
 
+/// Changes are reported at most this often: every report re-asks the server
+/// about everything on screen.
+const REPORT_GAP: Duration = Duration::from_secs(10);
+
 /// How stale an answer may get when RBAC objects cannot be watched.
 pub const UNWATCHED_TTL: Duration = Duration::from_mins(1);
 
@@ -212,6 +216,9 @@ pub fn watch_permissions(
         let mut polling = false;
         // When to report: `SETTLE` after a change, or the next poll.
         let mut due: Option<tokio::time::Instant> = None;
+        // Operators may rewrite RBAC objects all the time: the earliest the
+        // next change is reported.
+        let mut not_before = tokio::time::Instant::now();
         loop {
             let report = async {
                 match due {
@@ -234,11 +241,12 @@ pub fn watch_permissions(
                         _ => false,
                     };
                     if dirty {
-                        let soon = tokio::time::Instant::now() + SETTLE;
+                        let soon = (tokio::time::Instant::now() + SETTLE).max(not_before);
                         due = Some(due.map_or(soon, |at| at.min(soon)));
                     }
                 }
                 () = report => {
+                    not_before = tokio::time::Instant::now() + REPORT_GAP.min(unwatched);
                     due = polling.then(|| tokio::time::Instant::now() + unwatched);
                     cache.invalidate_all();
                     // Cluster-wide lists refused before may be allowed now.
@@ -252,9 +260,5 @@ pub fn watch_permissions(
 }
 
 fn events(sub: SharedSubscription) -> futures::stream::BoxStream<'static, WatchEvent> {
-    stream::unfold(
-        sub,
-        |mut s| async move { s.rx.recv().await.map(|e| (e, s)) },
-    )
-    .boxed()
+    stream::unfold(sub, |mut s| async move { s.recv().await.map(|e| (e, s)) }).boxed()
 }
