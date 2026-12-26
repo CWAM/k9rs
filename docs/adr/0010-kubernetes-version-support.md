@@ -21,11 +21,13 @@ Maintainer direction: "copy what other folks do." Reference points:
   through dynamic objects on a best-effort basis.
 - Build with the `latest` k8s-openapi feature. Typed structs are used only for mutating actions. Views use
   `DynamicObject` and server-side columns, so newer and older clusters degrade gracefully instead of failing.
-- **CI matrix (kind):** oldest typed (1.33), middle (1.35) and newest (1.37). Each kube or k8s-openapi upgrade
-  moves the window automatically.
-- The README shows the supported window as a badge, as kube-rs does.
-- **Behaviour outside the window:** k9rs still connects. It shows one status-bar warning (*cluster 1.29 is older
-  than tested range 1.32–1.37*) and disables only the features that need missing APIs.
+- **CI matrix (kind), planned:** oldest typed (1.33), middle (1.35) and newest (1.37). Today the e2e job
+  runs one kind version. Each kube or k8s-openapi upgrade moves the window.
+- The README states the supported window.
+- **Behaviour outside the window:** k9rs still connects and says so once in the status line (*cluster 1.29 is
+  older than the supported range 1.32-1.37*). It disables nothing: a feature whose API is missing reports the
+  server's error. The range is `SUPPORTED` in `crates/k9rs/src/controller/version.rs`; change it with
+  `k8s-openapi`.
 
 ## Consequences
 

@@ -98,6 +98,10 @@ command palette.
 | `y` | YAML | any |
 | `d` | describe | any |
 | `x` | decode | secrets |
+| `o` | show the node the pod runs on | pods |
+| `f` | show the port-forwards (`:pf`), when the object has one | pods, containers, services, deployments, statefulsets, daemonsets, replicasets |
+| `shift-j` | jump to the owner (the controlling one when there are several) | any object with `ownerReferences` |
+| `z` | replica sets of the deployment | deployments |
 | `l` / `p` | logs / previous logs | pods, containers, workloads |
 | `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
 | `ctrl-d` | delete ✎ | deletable kinds |
@@ -119,7 +123,7 @@ command palette.
 | `t` | trigger ✎ | cronjobs |
 | `c` / `u` | cordon / uncordon ✎ | nodes |
 
-Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n` and plugins.
+Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n`, `shift-j` and plugins.
 A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
 
 ## YAML and describe views
@@ -187,7 +191,7 @@ lines are waiting) and is switched off when it finishes no line for 2 s.
 | View | Keys |
 |---|---|
 | `:helm` | `enter` history, `v` values, `m` or `y` manifest, `n` or `d` notes, `shift-d` diff, `ctrl-d` uninstall ✎ (releases), `r` rollback ✎ (history) |
-| `:xray` | `j`/`k` move, `space` mark, `ctrl-space` mark range, `ctrl-\` clear marks, `-` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#resource-tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:`; with nodes marked, delete, kill, restart and the other multi-row actions apply to all of them; the footer greys what RBAC or read-only mode refuses on the node |
+| `:xray` | `j`/`k` move, `space` mark, `ctrl-space` mark range, `ctrl-\` clear marks, `-` collapse, `left`/`right` fold, `g`/`G` ends, `enter` or double click open YAML; the [table keys](#tables) act on the node's object (`d`, `y`, `l`, `p`, `x`, `E`, `e`, `ctrl-d`, `s`, `a`, …), remapped under `table:`; with nodes marked, delete, kill, restart and the other multi-row actions apply to all of them; the footer greys what RBAC or read-only mode refuses on the node |
 | `:pf` | `ctrl-d` stop the selected or marked forwards |
 | `:pulses` | `left`/`right`, `up`/`down`, `h`/`l`, `j`/`k`, `tab` choose a tile (on the pods tile: its running, pending or failed row), `enter` opens its list (those pods) |
 | `:capacity` | `tab` nodes or namespaces, `j`/`k` and `pageup`/`pagedown` move, `g`/`G` ends, `h`/`l` scroll columns, `shift-n`, `shift-c`, `shift-m`, `shift-p` sort by name, CPU requests, memory requests, pods, `<`/`>` sort by the previous or next column, `shift-i` reverse, `enter` open |
@@ -270,6 +274,34 @@ A rule with any other function, a variable or `define`/`template` is listed by
 an error (Go would write `<no value>`). For kinds without a built-in view the
 selectors see object metadata only.
 
+## Differences from k9s
+
+The keys follow k9s where k9rs has the feature. These differ.
+
+| Where | k9s | k9rs |
+|---|---|---|
+| `:xray` | `enter` goes to the resource; no marks, no collapse key | `enter` opens its YAML; `space` marks (as in tables), `-` collapses, and the table's action keys work on the node |
+| Port-forward dialog | container port, local port, address; comma-separated ports in the port field | the port is picked from a list, and more ports go in `Also forward` |
+| Tabs and split panes | none | `{` / `}`, `f1`…`f9` and the `alt` keys ([above](#tabs-and-split-panes)) |
+| `alt` keys on macOS | | the terminal must send Option as Meta (`alt-t`, `alt-v`, `alt-1`, …) |
+| `ctrl-o`, `shift-c`, `shift-e`, `shift-w`, `ctrl-p` | not bound | explain, column chooser, events, warning marks, command palette |
+| `shift-j` with several owners | asks which | goes to the controlling owner |
+| Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `ctrl-s` save, `shift-l` column lock, `m` mark, `a` all containers | `f` follow, `c` clear, `s` save, `shift-l` level filter; no mark or all-containers key, and `c` does not copy |
+| YAML and describe | `f` full screen, `r` auto-refresh | the settings `ui.defaultsToFullScreen` and `liveViewAutoRefresh` instead |
+
+Not in k9rs:
+
+| k9s key | Does in k9s | Instead |
+|---|---|---|
+| `z` on pods | sanitize: delete completed and failed pods | `shift-h` hides completed pods; mark rows and `ctrl-d` |
+| `u` on service accounts, configmaps, secrets, claims, priority classes | used by | `:xray` |
+| `n` | copy the namespace | `c` copies the name |
+| `w` | warp to the row's namespace | `:pods <namespace>`, `0`–`9` |
+| `u` on namespaces | use the namespace | `enter` |
+| `r` on contexts | rename | edit the kubeconfig |
+| `b` on services | benchmark | |
+| `ctrl-r` | refresh | tables are watched |
+
 ## Presets
 
 `--keymap k9s|vim|emacs` (or `k9rs.keymap` in `config.yaml`, or `K9RS_KEYMAP`).
@@ -311,8 +343,8 @@ prompts and dialogs are not remappable.
 | Section | Action ids |
 |---|---|
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
-| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain` |
-| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.enter` |
+| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets` |
+| `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
@@ -325,6 +357,8 @@ prompts and dialogs are not remappable.
 |---|---|
 | per-context `readOnly` (`clusters/<cluster>/<context>/config.yaml`) | overrides the global `readOnly`; `--readonly` wins over both. An unreadable file means read-only |
 | `k9rs.fps`, `--fps` | caps redraws per second (1 to 120, default 60) |
+| `k9rs.metrics_interval_secs`, `--refresh` | seconds between metrics-server polls (default 10) |
+| `k9rs.logs.json_pretty: true` | log views start with JSON lines pretty-printed (`shift-j` toggles) |
 | `ui.skin`, `--skin` | the skin; `--skin` also beats per-context skins. `system` is built in and uses only the terminal's own colours |
 | `k9rs.skins: [{match: <regex>, skin: <name>}]` | a skin by context or cluster name, the first match; a context's own `skin` comes before it, `ui.skin` after |
 | `k9rs.node_shell.deadline_secs` | how long a node shell or node debug pod may live (default 14400, four hours) |
@@ -404,6 +438,7 @@ Read-only mode starts on with `--readonly`, else as the context's `readOnly`
 says, else as the global `readOnly`. `:readonly` changes it until the next
 context switch. `--readonly` can never be switched off. A configured
 `readOnly: true` (context or global) cannot be switched off from the UI unless
+`k9rs.allowReadOnlyOverride: true` is in `config.yaml` or
 `K9RS_ALLOW_READONLY_OVERRIDE=1` is set.
 
 Filters: `text` is a regex with smart case, `!text` inverts, `-l k=v` selects

@@ -26,7 +26,8 @@ conventional_commits = true
 filter_unconventional = true
 protect_breaking_commits = true
 sort_commits = "oldest"
-tag_pattern = "v[0-9].*"
+# Full releases only: a release candidate tag does not end a section.
+tag_pattern = "^v[0-9]+[.][0-9]+[.][0-9]+$"
 # The HTML comments only order the sections.
 commit_parsers = [
   # Merges of work branches repeat the commits they bring in.
