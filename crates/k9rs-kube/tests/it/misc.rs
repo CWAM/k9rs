@@ -268,3 +268,30 @@ async fn a_new_metrics_interval_reaches_a_running_poll() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+async fn a_server_table_is_listed_in_pages() {
+    let (client, handle) = k9rs_testkit::fake_api::mock_client();
+    let server = k9rs_testkit::fake_api::FakeServer::spawn(handle, |req| {
+        let (row, next) = match req.query_param("continue") {
+            None => ("one", "page2"),
+            Some(_) => ("two", ""),
+        };
+        k9rs_testkit::fake_api::Reply::ok(serde_json::json!({
+            "kind":"Table","apiVersion":"meta.k8s.io/v1","metadata":{"continue":next},
+            "columnDefinitions":[],"rows":[{"cells":[row]}]}))
+    });
+    let table = k9rs_kube::fetch::fetch_table(&client, &k9rs_core::Gvr::pods(), None, None, None)
+        .await
+        .expect("table");
+    let cells: Vec<_> = table["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|r| r["cells"][0].as_str().expect("cell"))
+        .collect();
+    assert_eq!(cells, ["one", "two"]);
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].query_param("limit"), Some("500"));
+}

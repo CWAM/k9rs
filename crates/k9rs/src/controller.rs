@@ -205,6 +205,8 @@ struct Live {
     cluster: String,
     watcher: Option<DiscoveryWatcher>,
     forwards: PfSession,
+    /// Server `Table` lists, shared between views.
+    tables: Arc<crate::cluster::TableCache>,
     /// Namespace names as last listed, for the palette.
     namespaces: nav::NamespaceCache,
     /// Requests that got no credentials.
@@ -772,6 +774,7 @@ impl AppController {
         }
         let auth = session.auth_failures();
         self.live = Some(Live {
+            tables: Arc::default(),
             auth,
             forwards,
             session,

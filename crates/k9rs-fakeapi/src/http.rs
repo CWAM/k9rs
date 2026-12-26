@@ -744,11 +744,11 @@ impl Ctx<'_> {
                 .q
                 .get("includeObject")
                 .map_or("Metadata", String::as_str);
-            return resp(
-                200,
-                "application/json",
-                table::table(res, &items, rv, include).to_string(),
-            );
+            let mut table = table::table(res, &items, rv, include);
+            if let Some(next) = next {
+                table["metadata"]["continue"] = json!(next);
+            }
+            return resp(200, "application/json", table.to_string());
         }
         let (kind, items): (String, Vec<Value>) = if fmt == Fmt::Partial {
             (

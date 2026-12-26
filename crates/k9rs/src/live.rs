@@ -17,7 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use crate::cluster::fetch_tables;
+use crate::cluster::{Listed, TableCache, fetch_tables};
 use crate::drill::{RowFilter, row_matches};
 use crate::event_marks::{self, EventColumn, EventMarks};
 use crate::multi::Watch;
@@ -31,8 +31,6 @@ pub type Store = HashMap<StoreKey, Arc<PackedObject>>;
 
 /// Flush interval: deltas are batched per this period.
 pub const FLUSH: Duration = Duration::from_millis(50);
-/// Minimum spacing of Table re-fetches in fallback mode.
-const TABLE_REFETCH: Duration = Duration::from_millis(500);
 /// Rows of a large initial list that are rendered and shown before the rest.
 const FIRST_PAINT: usize = 500;
 /// Smallest set rendered on several threads (and worth a first paint).
@@ -85,6 +83,8 @@ pub struct LiveArgs {
     pub tx: UnboundedSender<Action>,
     /// API client (Table fallback).
     pub client: Client,
+    /// The connection's shared server `Table` lists.
+    pub tables: Arc<TableCache>,
     /// How the table is sorted, kept current by the view.
     pub sort: SortProbe,
     /// Add the CPU sparkline column (`k9rs.sparklines`, pod tables).
@@ -556,10 +556,10 @@ pub async fn run(mut a: LiveArgs) {
     let mut init_buf: Vec<Arc<PackedObject>> = Vec::new();
     let mut pending: HashSet<StoreKey> = HashSet::new();
     let mut deleted: Vec<StoreKey> = Vec::new();
-    let (mut reset, mut dirty_all, mut table_dirty) = (false, false, false);
-    let mut last_fetch = Instant::now()
-        .checked_sub(TABLE_REFETCH)
-        .unwrap_or_else(Instant::now);
+    let (mut reset, mut dirty_all) = (false, false);
+    // Table mode: since when the table on screen is out of date.
+    let mut stale_since: Option<tokio::time::Instant> = None;
+    let table = table_mode.then(|| a.tables.entry(&a.data_gvr, &a.list, &server_fields));
     let mut metrics_now: Option<Arc<MetricsSet>> = None;
     let mut pod_counts = PodCounts::default();
     let mut metrics_dirty = false;
@@ -589,6 +589,9 @@ pub async fn run(mut a: LiveArgs) {
         tokio::select! {
             ev = a.sub.recv() => {
                 let Some(ev) = ev else { break };
+                if table_mode && !matches!(ev, SharedEvent::Status(_) | SharedEvent::Init | SharedEvent::InitApply(_)) {
+                    stale_since = Some(tokio::time::Instant::now());
+                }
                 match ev {
                     SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
                     SharedEvent::Init => init_buf.clear(),
@@ -669,32 +672,38 @@ pub async fn run(mut a: LiveArgs) {
                 }
             }
             _ = tick.tick() => {
-                if table_mode {
+                if let Some(table) = &table {
                     // The watch keeps the store (identities only); any change
                     // to it makes the Table worth listing again.
-                    table_dirty |= reset || !pending.is_empty() || !deleted.is_empty();
                     reset = false;
                     pending.clear();
                     deleted.clear();
-                    if table_dirty && last_fetch.elapsed() >= TABLE_REFETCH {
-                        table_dirty = false;
-                        last_fetch = Instant::now();
-                        match fetch_tables(&a.client, &a.data_gvr, &a.list, &server_fields).await {
-                            Ok(t) => {
-                                let bound = (!server_columns)
-                                    .then(|| desc.with_server_cells(&t.column_definitions));
-                                let desc = bound.as_ref().unwrap_or(&desc);
-                                let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
-                                let rows: Vec<Arc<Row>> = t.rows.iter()
-                                    .filter(|row| local == RowFilter::None || passes(&row.object))
-                                    .filter_map(|row| desc.render_table_row(row, &rc))
-                                    .map(|row| Arc::new(r.present(row)))
-                                    .collect();
-                                let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
-                            }
-                            Err(e) => { let _ = a.tx.send(Action::Error(e)); }
+                    let Some(since) = stale_since else { continue };
+                    let list = || fetch_tables(&a.client, &a.data_gvr, &a.list, &server_fields);
+                    let t = match table.get(since, !painted, list).await {
+                        Listed::Later => continue,
+                        Listed::Stale(t) => t,
+                        Listed::Fresh(Ok(t)) => {
+                            stale_since = None;
+                            t
                         }
-                    }
+                        Listed::Fresh(Err(e)) => {
+                            stale_since = None;
+                            let _ = a.tx.send(Action::Error(e));
+                            continue;
+                        }
+                    };
+                    let bound = (!server_columns)
+                        .then(|| desc.with_server_cells(&t.column_definitions));
+                    let desc = bound.as_ref().unwrap_or(&desc);
+                    let rc = RenderCtx { all_namespaces: all_ns, metrics: None };
+                    let rows: Vec<Arc<Row>> = t.rows.iter()
+                        .filter(|row| local == RowFilter::None || passes(&row.object))
+                        .filter_map(|row| desc.render_table_row(row, &rc))
+                        .map(|row| Arc::new(r.present(row)))
+                        .collect();
+                    let _ = a.tx.send(Action::TableDelta(a.view_gvr.clone(), Delta::Reset(rows)));
+                    painted = true;
                     continue;
                 }
                 if !reset && !dirty_all && !metrics_dirty && pending.is_empty() && deleted.is_empty() {
@@ -882,6 +891,7 @@ mod tests {
             store: Arc::default(),
             tx,
             client: k9rs_testkit::fake_api::mock_client().0,
+            tables: Arc::default(),
             sort: SortProbe::default(),
             sparklines: false,
         })));
