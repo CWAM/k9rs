@@ -23,7 +23,7 @@ pub mod state;
 
 pub use k9rs::{
     CONFIG_FILE, CliOverrides, Config, K9rsConfig, K9rsSection, LoadOutcome, UserFiles,
-    load_context_config, load_skin,
+    configured_read_only, load_context_config, load_skin, read_only_mode,
 };
 pub use parse::{ConfigError, Loaded, Warning, load_file, parse_keymap, parse_str};
 pub use paths::{Env, Os};

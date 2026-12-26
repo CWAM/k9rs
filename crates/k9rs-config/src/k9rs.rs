@@ -434,6 +434,37 @@ pub fn load_context_config(
     Ok(Some(load_file::<ContextConfigFile>(&path)?.value.k9s))
 }
 
+/// The one rule of read-only mode: `--readonly`, else the context's
+/// `readOnly`, else the global one (as k9s).
+#[must_use]
+pub fn read_only_mode(cli: bool, context: Option<bool>, global: bool) -> bool {
+    cli || context.unwrap_or(global)
+}
+
+/// Why the configuration forbids changes to `context` of `cluster`, if it
+/// does: what a front end without the TUI's `:readonly` asks before writing.
+/// Reads `config.yaml`, `K9RS_READ_ONLY` and the per-context file, and fails
+/// closed: a file that cannot be read may say `readOnly: true`.
+#[must_use]
+pub fn configured_read_only(env: &Env, cluster: &str, context: &str) -> Option<String> {
+    let loaded = K9rsConfig::load(env);
+    if let Some(w) = loaded.warnings.iter().find(|w| w.is_skipped()) {
+        return Some(format!(
+            "a config file cannot be read ({}: {})",
+            w.file, w.message
+        ));
+    }
+    let context_setting = match config_dir_in(env) {
+        Some(dir) => match load_context_config(&dir, cluster, context) {
+            Ok(c) => c.and_then(|c| c.read_only),
+            Err(e) => return Some(format!("a config file cannot be read ({})", e.summary())),
+        },
+        None => None,
+    };
+    read_only_mode(false, context_setting, loaded.config.read_only)
+        .then(|| format!("the k9rs configuration sets readOnly: true for context {context:?}"))
+}
+
 /// Load a skin by name from `<config dir>/skins/<name>.yaml`.
 pub fn load_skin(config_dir: &Path, name: &str) -> Result<Loaded<Skin>, ConfigError> {
     let name = if name.is_empty() { "stock" } else { name };

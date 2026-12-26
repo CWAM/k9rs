@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use k9rs_config::Env;
 use k9rs_kube::{ClusterSession, ConnectOptions, Kubeconfigs};
 use k9rs_resources::Registry;
 use rmcp::ErrorData;
@@ -41,6 +42,10 @@ pub struct ServerOptions {
     pub max_response_bytes: usize,
     /// Receives one line per mutating call. Default: stderr.
     pub audit: AuditSink,
+    /// Where the k9rs configuration is read from: its `readOnly` settings
+    /// overrule [`ServerOptions::allow_write`]. Default: the process
+    /// environment.
+    pub config_env: Env,
 }
 
 impl Default for ServerOptions {
@@ -53,6 +58,7 @@ impl Default for ServerOptions {
             request_timeout: Duration::from_secs(30),
             max_response_bytes: 100_000,
             audit: Arc::new(|line| eprintln!("k9rs-mcp audit: {line}")),
+            config_env: Env::from_process(),
         }
     }
 }
@@ -79,6 +85,8 @@ pub struct McpServer {
     pub(crate) opts: ServerOptions,
     pub(crate) registry: Registry,
     cluster: OnceCell<Cluster>,
+    /// Why writing was refused at start-up despite `allow_write`.
+    locked: Option<String>,
 }
 
 impl McpServer {
@@ -93,12 +101,34 @@ impl McpServer {
         {
             return Err(ToolError::NotFound(format!("context {c:?}")));
         }
-        Ok(Self {
+        let mut server = Self {
             kubeconfigs,
             opts,
             registry: Registry::builtin(),
             cluster: OnceCell::new(),
-        })
+            locked: None,
+        };
+        if server.opts.allow_write {
+            server.locked = server.configured_read_only();
+            server.opts.allow_write = server.locked.is_none();
+        }
+        Ok(server)
+    }
+
+    /// Why `--allow-write` has no effect, if the configuration says so.
+    #[must_use]
+    pub fn write_lock(&self) -> Option<&str> {
+        self.locked.as_deref()
+    }
+
+    /// Why the configuration forbids changes right now.
+    pub(crate) fn configured_read_only(&self) -> Option<String> {
+        let context = self.context_name().unwrap_or("default");
+        let cluster = self
+            .kubeconfigs
+            .context(context)
+            .map_or_else(|| context.to_owned(), |c| c.cluster);
+        k9rs_config::configured_read_only(&self.opts.config_env, &cluster, context)
     }
 
     /// The connection, established on first use and retried after failures.
@@ -232,10 +262,10 @@ impl ServerHandler for McpServer {
             .iter()
             .any(|t| t.name == name)
         {
-            let hint = if tools::is_write(name) {
-                " (mutating tools need the --allow-write server flag)"
-            } else {
-                ""
+            let hint = match &self.locked {
+                _ if !tools::is_write(name) => String::new(),
+                Some(why) => format!(" (read-only: {why})"),
+                None => " (mutating tools need the --allow-write server flag)".to_owned(),
             };
             return Err(ErrorData::invalid_params(
                 format!("unknown tool {name:?}{hint}"),

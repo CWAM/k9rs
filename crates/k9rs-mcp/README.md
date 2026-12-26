@@ -28,7 +28,7 @@ transport there is no network port:
 3. **Discovery.** The client sends `tools/list`. The server returns each tool's
    name, a one-line description and a JSON Schema of its arguments
    (`src/tools.rs`). The client shows these to the model. Without
-   `--allow-write` the mutating tools are not in the list at all.
+   `--allow-write` (or on a [read-only](#safety-model) context) the mutating tools are not in the list at all.
    `resources/list` and `resources/templates/list` do the same for
    [resources](#resources).
 4. **Calls.** When the model decides a tool helps, the client sends
@@ -36,7 +36,7 @@ transport there is no network port:
    `{"name":"get_logs","arguments":{"pod":"web-1","tail_lines":200}}`.
    The server checks them, makes the Kubernetes API calls through the same
    `k9rs-kube` client and `k9rs-resources` descriptors as the TUI, redacts
-   Secrets (`src/sanitize.rs`), trims the result to `--max-response-bytes`,
+   Secrets (`k9rs_resources::sanitize`, as in the TUI), trims the result to `--max-response-bytes`,
    and returns it as text. Errors (RBAC denied, not found, timeout) come back
    as tool errors the model can read and react to.
 5. A `resources/read` goes through the same code as the matching tool.
@@ -138,7 +138,7 @@ it; a port can be reached by others, so:
 |---|---|---|
 | `--kubeconfig <path or glob>` | `$KUBECONFIG`, else `~/.kube/config` | Repeatable; files are merged. |
 | `--context <name>` | current context | The one cluster this server talks to. |
-| `--allow-write` | off | Offer the mutating tools. |
+| `--allow-write` | off | Offer the mutating tools, unless the k9rs config says [read-only](#safety-model). |
 | `--allow-secrets` | off | Let `get_resource` return Secret values. |
 | `--connect-timeout <s>` | 10 | Connecting and API discovery. |
 | `--request-timeout <s>` | 30 | One tool call. |
@@ -199,6 +199,16 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
   account.
 * **Read-only by default.** Without `--allow-write` the mutating tools are not
   listed and cannot be called.
+* **k9rs's `readOnly` wins over `--allow-write`.** The server reads the same
+  `config.yaml`, `K9RS_READ_ONLY` and per-context
+  `clusters/<cluster>/<context>/config.yaml` as the TUI, with the same
+  precedence (the context's `readOnly`, true or false, else the global one).
+  When that says read-only, the write tools are not offered and a warning goes
+  to stderr; it is checked again on every write, so locking a context also
+  stops a running server. A config file that cannot be read counts as
+  read-only. There is no override flag, and `allowReadOnlyOverride` does not
+  apply: to allow writes, change the configuration. A k9s configuration that
+  was never imported into k9rs is not read.
 * **`confirm: true`** is required on every mutating call. It is a guard against
   accidents, not against a determined model: the model supplies the argument.
   Keep your client's per-tool approval on for the ✎ tools.

@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use k9rs_config::{Env, Os};
 use k9rs_fakeapi::{FakeApi, Options};
 use k9rs_kube::Kubeconfigs;
 use k9rs_mcp::{McpServer, ServerOptions};
@@ -836,4 +837,50 @@ async fn explain_reads_the_schema() {
         .await
         .unwrap_err();
     assert!(e.starts_with("NotFound:"), "{e}");
+}
+
+/// SEC-1: `readOnly` of the k9rs config overrules `--allow-write`, globally and
+/// per context, also when it is set while the server runs.
+#[tokio::test]
+async fn configured_read_only_overrules_allow_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let env =
+        Env::new(Os::Linux, dir.path()).with_var("K9RS_CONFIG_DIR", dir.path().to_str().unwrap());
+    let write = |file: &str, text: &str| {
+        let path = dir.path().join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let opts = || ServerOptions {
+        config_env: env.clone(),
+        ..writable()
+    };
+    let delete = json!({"kind": "configmaps", "name": "applied", "namespace": "default",
+                        "confirm": true});
+
+    // Allowed at start-up, locked while running: the call itself is refused.
+    let mut f = start(&[], opts()).await;
+    assert!(f.client.tool_names().await.contains(&"delete".to_owned()));
+    write("config.yaml", "k9s:\n  readOnly: true\n");
+    let err = f.client.call("delete", delete.clone()).await.unwrap_err();
+    assert!(err.contains("read-only"), "{err}");
+    assert!(f.audit.lock().unwrap().is_empty());
+
+    // Locked at start-up: no write tools at all. A broken file locks too.
+    for global in ["k9s:\n  readOnly: true\n", "k9s: [\n"] {
+        write("config.yaml", global);
+        let mut f = start(&[], opts()).await;
+        assert!(!f.client.tool_names().await.contains(&"delete".to_owned()));
+    }
+
+    // Per context, and a context may lift the global setting (as in the TUI).
+    let context = "clusters/k9rs-fake/k9rs-fake/config.yaml";
+    write("config.yaml", "k9s: {}\n");
+    write(context, "k9s:\n  readOnly: true\n");
+    let mut f = start(&[], opts()).await;
+    assert!(!f.client.tool_names().await.contains(&"delete".to_owned()));
+    write("config.yaml", "k9s:\n  readOnly: true\n");
+    write(context, "k9s:\n  readOnly: false\n");
+    let mut f = start(&[], opts()).await;
+    assert!(f.client.tool_names().await.contains(&"delete".to_owned()));
 }

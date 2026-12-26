@@ -79,6 +79,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         ..ServerOptions::default()
     };
     let server = McpServer::new(kubeconfigs, opts)?;
+    if let Some(why) = server.write_lock() {
+        eprintln!("k9rs-mcp: warning: --allow-write ignored, read-only: {why}");
+    }
     match cli.http {
         Some(addr) => serve_http(server, addr, cli.http_allow_remote, cli.http_token_file).await?,
         None => {

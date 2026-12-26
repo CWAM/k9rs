@@ -40,7 +40,12 @@ pub(crate) struct CordonArgs {
     confirm: bool,
 }
 
-fn confirmed(confirm: bool) -> Result<(), ToolError> {
+/// The gates of every write that need no cluster. The configuration is read
+/// again each time: it may have been locked since the server started.
+fn confirmed(s: &McpServer, confirm: bool) -> Result<(), ToolError> {
+    if let Some(why) = s.configured_read_only() {
+        return Err(ToolError::Forbidden(format!("read-only: {why}")));
+    }
     if confirm {
         Ok(())
     } else {
@@ -118,7 +123,7 @@ async fn audited(
 }
 
 pub(crate) async fn scale(s: &McpServer, a: ScaleArgs) -> Result<String, ToolError> {
-    confirmed(a.confirm)?;
+    confirmed(s, a.confirm)?;
     let c = s.cluster().await?;
     let (kind, ns) = target(c, &a.kind, &a.name, a.namespace.as_deref()).await?;
     let sub = kind
@@ -137,7 +142,7 @@ pub(crate) async fn scale(s: &McpServer, a: ScaleArgs) -> Result<String, ToolErr
 }
 
 pub(crate) async fn restart(s: &McpServer, a: TargetArgs) -> Result<String, ToolError> {
-    confirmed(a.confirm)?;
+    confirmed(s, a.confirm)?;
     let c = s.cluster().await?;
     let (kind, ns) = target(c, &a.kind, &a.name, a.namespace.as_deref()).await?;
     allowed(c, "patch", &kind.gvr, ns).await?;
@@ -152,7 +157,7 @@ pub(crate) async fn restart(s: &McpServer, a: TargetArgs) -> Result<String, Tool
 }
 
 pub(crate) async fn delete(s: &McpServer, a: TargetArgs) -> Result<String, ToolError> {
-    confirmed(a.confirm)?;
+    confirmed(s, a.confirm)?;
     let c = s.cluster().await?;
     let (kind, ns) = target(c, &a.kind, &a.name, a.namespace.as_deref()).await?;
     allowed(c, "delete", &kind.gvr, ns).await?;
@@ -173,7 +178,7 @@ pub(crate) async fn delete(s: &McpServer, a: TargetArgs) -> Result<String, ToolE
 }
 
 pub(crate) async fn cordon(s: &McpServer, a: CordonArgs) -> Result<String, ToolError> {
-    confirmed(a.confirm)?;
+    confirmed(s, a.confirm)?;
     check_name("node", &a.node)?;
     let c = s.cluster().await?;
     allowed(c, "patch", &Gvr::nodes(), None).await?;

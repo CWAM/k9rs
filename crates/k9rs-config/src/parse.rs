@@ -113,6 +113,12 @@ impl Warning {
             path: None,
         }
     }
+
+    /// The whole file was left out because it could not be read or parsed.
+    #[must_use]
+    pub fn is_skipped(&self) -> bool {
+        self.message.starts_with("skipped: ")
+    }
 }
 
 impl fmt::Display for Warning {
