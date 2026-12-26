@@ -94,21 +94,3 @@ fn k9s_example_expansion_matches_expected_argv() {
             .any(|e| e.name == "stern")
     );
 }
-
-#[test]
-#[ignore = "diagnostic: prints warnings for the shipped k9s plugin files"]
-fn print_warnings_for_shipped_files() {
-    for path in yaml_files() {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("?")
-            .to_owned();
-        let src = std::fs::read_to_string(&path).expect("read");
-        let loaded = k9rs_config::parse_str::<Plugins>(&name, &src).expect("parse");
-        let (_, warnings) = PluginSet::from_config(&loaded.value, &[]);
-        for w in warnings {
-            println!("{name}: {w:?}");
-        }
-    }
-}
