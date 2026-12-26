@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use k9rs_core::{Action, ConnState, Gvr, WatchEvent};
 use k9rs_resources::diff;
+use k9rs_resources::sanitize;
 use k9rs_tui::{DetailFeed, DetailUpdate};
 use kube::Client;
 use serde_json::Value;
@@ -59,6 +60,9 @@ struct State {
 }
 
 struct Target {
+    gvr: Gvr,
+    /// Show Secret values: the view was decoded (`x`).
+    reveal: bool,
     api_version: String,
     kind: String,
     state: Mutex<State>,
@@ -72,8 +76,21 @@ impl Target {
     }
 
     fn render(&self, state: &State) -> Option<(String, Gutter)> {
+        let mut shown = state.seen.obj.clone();
+        if !self.reveal {
+            sanitize::redact_secret_keeping_last_applied(&mut shown, &self.gvr);
+        }
         let (mut text, mut gutter) =
-            diff_view::last_applied(&state.seen.obj, &self.api_version, &self.kind, state.owners)?;
+            diff_view::last_applied(&shown, &self.api_version, &self.kind, state.owners)?;
+        if !self.reveal && sanitize::is_secret(&shown, &self.gvr) {
+            text.insert_str(
+                0,
+                "# Secret values are redacted; x, then shift-d, compares them\n",
+            );
+            if !gutter.is_empty() {
+                gutter.insert(0, ('-', String::new()));
+            }
+        }
         if state.seen.deleted {
             text.insert_str(0, "# deleted; this is its last state\n");
             if !gutter.is_empty() {
@@ -112,12 +129,15 @@ impl LiveDiff {
         gvr: &Gvr,
         kind: String,
         obj: Value,
+        reveal: bool,
         actions: UnboundedSender<Action>,
     ) -> Option<(Self, String, Gutter)> {
         let meta = |k: &str| obj.pointer(k).and_then(Value::as_str).map(str::to_owned);
         let name = meta("/metadata/name")?;
         let namespace = meta("/metadata/namespace");
         let target = Arc::new(Target {
+            gvr: gvr.clone(),
+            reveal,
             api_version: gvr.api_version(),
             kind,
             state: Mutex::new(State {

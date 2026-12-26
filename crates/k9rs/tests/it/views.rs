@@ -27,7 +27,9 @@ fn web_pod(name: &str, containers: &[&str]) -> Value {
 
 fn secret() -> Value {
     json!({"apiVersion":"v1","kind":"Secret","type":"Opaque",
-        "metadata":{"name":"db","namespace":"default"},
+        "metadata":{"name":"db","namespace":"default","annotations":{
+            "kubectl.kubernetes.io/last-applied-configuration":
+            "{\"apiVersion\":\"v1\",\"kind\":\"Secret\",\"metadata\":{\"name\":\"db\",\"namespace\":\"default\"},\"stringData\":{\"password\":\"hunter2\"}}"}},
         "data":{"password":"aHVudGVyMg=="}})
 }
 
@@ -292,6 +294,48 @@ async fn x_decodes_a_secret_and_toggles_back() {
     let encoded = toggle().await;
     assert!(encoded.contains("aHVudGVyMg==") && !encoded.contains("hunter2"));
     assert!(toggle().await.contains("hunter2"));
+}
+
+/// SEC-2: the annotation `kubectl apply` leaves repeats a Secret's values.
+#[tokio::test]
+async fn an_applied_secret_shows_no_value_in_yaml_or_diff_until_decoded() {
+    let mut a = app("secrets").await;
+    a.select("default/db", Intent::Yaml).await;
+    let yaml = a
+        .ui_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            UiCmd::PushDetail { text, .. } => Some(text),
+            _ => None,
+        })
+        .expect("detail pushed");
+    assert!(!yaml.contains("hunter2"), "{yaml}");
+    assert!(yaml.contains("last-applied-configuration hidden"), "{yaml}");
+
+    a.ctl.handle(CtlMsg::ToggleDiff).await;
+    let diff = a
+        .ui_cmds()
+        .into_iter()
+        .find_map(|c| match c {
+            UiCmd::SetDiff { text, .. } => Some(text),
+            _ => None,
+        })
+        .expect("diff shown");
+    assert!(!diff.contains("hunter2"), "{diff}");
+    assert!(!diff.contains("aHVudGVyMg=="), "{diff}");
+
+    a.ctl.handle(CtlMsg::ToggleDecode).await;
+    let decoded = a
+        .ui_cmds()
+        .into_iter()
+        .filter_map(|c| match c {
+            UiCmd::SetDetailText(t) => Some(t),
+            _ => None,
+        })
+        .last()
+        .expect("text replaced");
+    assert!(decoded.contains("hunter2"), "{decoded}");
+    assert!(decoded.contains("last-applied-configuration:"), "{decoded}");
 }
 
 #[tokio::test]

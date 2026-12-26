@@ -612,6 +612,7 @@ impl AppController {
     pub(super) fn toggle_diff(&mut self) {
         let task_actions = self.task_actions();
         let Some(top) = self.views.last() else { return };
+        let decoded = top.decoded;
         let Some(obj) = top.detail.as_ref().map(|d| d.obj.clone()) else {
             return;
         };
@@ -627,7 +628,8 @@ impl AppController {
             .map(|i| i.kind.clone())
             .unwrap_or_default();
         let client = live.session.client().clone();
-        let Some((diff, text, gutter)) = LiveDiff::open(client, &top.gvr, kind, obj, task_actions)
+        let Some((diff, text, gutter)) =
+            LiveDiff::open(client, &top.gvr, kind, obj, decoded, task_actions)
         else {
             self.act(k9rs_core::Action::Status(
                 "no last-applied-configuration annotation".into(),

@@ -27,7 +27,6 @@ mod error;
 pub mod http;
 mod read;
 mod resources;
-mod sanitize;
 mod server;
 mod tools;
 mod write;

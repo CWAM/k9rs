@@ -37,6 +37,7 @@ pub mod jsonpath;
 pub mod metrics;
 pub mod owners;
 pub mod registry;
+pub mod sanitize;
 pub mod strip;
 pub mod table;
 pub mod template;

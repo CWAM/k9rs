@@ -13,6 +13,7 @@ use k9rs_kube::{
     NodeMetrics, PodMetrics, fetch, fetch_openapi,
 };
 use k9rs_resources::explain::Schema;
+use k9rs_resources::sanitize::sanitize;
 use k9rs_resources::{
     Descriptor, MetricsSample, MetricsSet, OwnerGraph, RenderCtx, ServerTable, TreeNode, diff,
 };
@@ -22,7 +23,6 @@ use serde_json::{Value, json};
 
 use crate::cluster::{Cluster, Kind, METADATA_ACCEPT, check_name, stamp};
 use crate::error::ToolError;
-use crate::sanitize::sanitize;
 use crate::server::McpServer;
 
 const DEFAULT_LIMIT: usize = 100;
