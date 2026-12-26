@@ -34,92 +34,115 @@ impl AppController {
     }
 
     /// Read the object again and show it as it was shown.
-    pub(super) async fn reopen_object(
+    pub(super) fn reopen_object(
         &mut self,
         gvr: Gvr,
         namespace: Option<String>,
         name: String,
         view: ObjectView,
     ) {
-        let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
-            return;
-        };
-        let obj = match fetch::get_object(&client, &gvr, namespace.as_deref(), &name).await {
-            Ok(obj) => obj,
-            Err(e) => return self.err(e.to_string()),
-        };
+        let Some(live) = &self.live else { return };
+        let client = live.session.client().clone();
+        let kind = live.discovery.get(&gvr).map(|i| i.kind.clone());
         let key = namespace
             .as_ref()
             .map_or_else(|| name.clone(), |ns| format!("{ns}/{name}"));
+        let get = {
+            let gvr = gvr.clone();
+            let describe = view == ObjectView::Describe;
+            async move {
+                let obj = fetch::get_object(&client, &gvr, namespace.as_deref(), &name)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let related = if describe {
+                    fetch::describe_related(&client, &gvr, kind.as_deref(), &obj).await
+                } else {
+                    Related::default()
+                };
+                Ok::<_, String>((obj, related))
+            }
+        };
+        self.fetch(get, move |c, got| {
+            Box::pin(async move {
+                match got {
+                    Ok((obj, related)) => c.show_again(gvr, &obj, related, &key, view).await,
+                    Err(e) => c.err(e),
+                }
+            })
+        });
+    }
+
+    async fn show_again(
+        &mut self,
+        gvr: Gvr,
+        obj: &Value,
+        related: Related,
+        key: &str,
+        view: ObjectView,
+    ) {
         match view.clone() {
             ObjectView::Yaml { decoded } => {
                 let title = if decoded { "decoded" } else { "yaml" };
-                self.push_detail(
-                    format!("{title} {key}"),
-                    gvr.clone(),
-                    &obj,
-                    Intent::Yaml,
-                    decoded,
-                    Related::default(),
-                );
-                self.record_object(&gvr, &obj, view);
+                let title = format!("{title} {key}");
+                self.push_detail(title, gvr.clone(), obj, Intent::Yaml, decoded, related);
+                self.record_object(&gvr, obj, view);
             }
             ObjectView::Describe => {
-                let related = self.related_for(&gvr, &obj).await;
-                self.push_detail(
-                    format!("describe {key}"),
-                    gvr.clone(),
-                    &obj,
-                    Intent::Describe,
-                    false,
-                    related,
-                );
-                self.record_object(&gvr, &obj, view);
+                let title = format!("describe {key}");
+                self.push_detail(title, gvr.clone(), obj, Intent::Describe, false, related);
+                self.record_object(&gvr, obj, view);
             }
             ObjectView::Logs {
                 container,
                 previous,
-            } => self.open_logs(&gvr, &obj, container, previous).await,
+            } => self.open_logs(&gvr, obj, container, previous).await,
         }
     }
 
     /// Show one page of a release revision, and remember it.
-    pub(super) async fn show_helm_page(
-        &mut self,
-        data: SharedHelm,
-        meta: ReleaseMeta,
-        page: HelmPage,
-    ) {
+    pub(super) fn show_helm_page(&mut self, data: SharedHelm, meta: ReleaseMeta, page: HelmPage) {
         let Some(live) = &self.live else { return };
         let client = live.session.client().clone();
         let mgr = live.session.reflectors().clone();
-        let release = match helm_view::load(&client, &data, &meta).await {
-            Ok(r) => r,
-            Err(e) => return self.err(e),
-        };
-        let (content, follow) = match &page {
-            HelmPage::Values => (Content::Values { all: false }, None),
-            HelmPage::Manifest => (Content::Manifest, None),
-            HelmPage::Notes => (Content::Notes, None),
-            HelmPage::Diff { old, latest } => {
-                let old = match helm_view::load(&client, &data, old).await {
-                    Ok(r) => r,
-                    Err(e) => return self.err(e),
+        let get = {
+            let (client, data) = (client.clone(), data.clone());
+            let (meta, page) = (meta.clone(), page.clone());
+            async move {
+                let release = helm_view::load(&client, &data, &meta).await?;
+                let old = match &page {
+                    HelmPage::Diff { old, .. } => Some(helm_view::load(&client, &data, old).await?),
+                    _ => None,
                 };
-                let follow = DiffSource {
-                    mgr,
-                    client,
-                    data,
-                    id: meta.id.clone(),
-                    // From the releases table the diff follows upgrades; a
-                    // history row stays on its revision.
-                    revision: (!latest).then_some(meta.revision),
-                };
-                (Content::Diff(old), Some(follow))
+                Ok::<_, String>((release, old))
             }
         };
-        self.push_helm_detail(release, content, follow);
-        let scope = Scope::Namespace(meta.id.namespace.clone()).into();
-        self.record(Target::HelmPage { meta, page }, scope);
+        self.fetch(get, move |c, got| {
+            Box::pin(async move {
+                let (release, old) = match got {
+                    Ok(got) => got,
+                    Err(e) => return c.err(e),
+                };
+                let (content, follow) = match (&page, old) {
+                    (HelmPage::Manifest, _) => (Content::Manifest, None),
+                    (HelmPage::Notes, _) => (Content::Notes, None),
+                    (HelmPage::Diff { latest, .. }, Some(old)) => {
+                        let follow = DiffSource {
+                            mgr,
+                            client,
+                            data,
+                            id: meta.id.clone(),
+                            // From the releases table the diff follows
+                            // upgrades; a history row stays on its revision.
+                            revision: (!latest).then_some(meta.revision),
+                        };
+                        (Content::Diff(old), Some(follow))
+                    }
+                    _ => (Content::Values { all: false }, None),
+                };
+                c.push_helm_detail(release, content, follow);
+                let scope = Scope::Namespace(meta.id.namespace.clone()).into();
+                c.record(Target::HelmPage { meta, page }, scope);
+            })
+        });
     }
 }

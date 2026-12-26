@@ -186,3 +186,8 @@ Run it locally with `npx jscpd@4 crates --config .jscpd.json`.
 ## Commit style
 
 Conventional commits (`feat(tui): …`, `fix(kube): …`, `docs: …`), small and logical.
+
+## Dependencies
+
+After adding, removing or updating one, run `cargo xtask licenses` and commit
+`THIRD-PARTY-LICENSES.md`; CI checks that it is current.

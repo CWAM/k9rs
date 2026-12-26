@@ -97,6 +97,11 @@ pub trait Component {
         None
     }
 
+    /// The state of the watch that feeds this view, when it has its own.
+    fn conn_state(&self) -> Option<k9rs_core::ConnState> {
+        None
+    }
+
     /// The columns of a table as `(name, shown)`, in display order; `None`
     /// for views without columns to choose.
     fn column_choices(&self) -> Option<Vec<(String, bool)>> {

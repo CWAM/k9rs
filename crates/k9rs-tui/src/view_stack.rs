@@ -68,6 +68,7 @@ impl ViewStack {
             Action::TableDelta(..)
                 | Action::SetColumns(..)
                 | Action::ConnState(_)
+                | Action::ViewConn(..)
                 | Action::Tick
                 | Action::Resize(..)
         )
@@ -113,6 +114,10 @@ impl Component for ViewStack {
 
     fn frame_title(&self, theme: &crate::theme::Theme) -> Option<ratatui::text::Line<'static>> {
         self.views.last().and_then(|v| v.frame_title(theme))
+    }
+
+    fn conn_state(&self) -> Option<k9rs_core::ConnState> {
+        self.views.last().and_then(|v| v.conn_state())
     }
 
     fn column_choices(&self) -> Option<Vec<(String, bool)>> {

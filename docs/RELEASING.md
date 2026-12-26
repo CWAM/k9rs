@@ -20,18 +20,25 @@ config and run `dist generate --mode ci`.
 
 1. **Start from green `main`.** The `ci` workflow must pass, including the
    `packaging` job (`cargo xtask completions`, `cargo xtask man`, `dist plan`,
-   `dist generate --mode ci --check`).
-2. **Pick the version and bump it everywhere.** It lives in three places:
-   `[workspace.package] version` in the root `Cargo.toml`, and the `version = "…"`
-   of every internal crate in `[workspace.dependencies]` (`k9rs-*`). They must match.
-   `packaging/` also carries the version (`aur/PKGBUILD` `pkgver`, `nix/flake.nix`
-   `version`, `winget/*.yaml`, `Dockerfile` has none).
-3. **Write the changelog.** `git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`
+   `dist generate --mode ci --check`, `cargo xtask licenses --check`).
+2. **Pick the version and bump it everywhere.** The first one is `0.0.1`, which
+   the files already say; a release candidate needs `X.Y.Z-rc.N` here before its
+   tag. It lives in `[workspace.package] version` in the root `Cargo.toml` and in
+   the `version = "…"` of every internal crate in `[workspace.dependencies]`
+   (`k9rs-*`); they must match. `packaging/` also carries the version
+   (`aur/PKGBUILD` `pkgver`, `nix/flake.nix` `version`, `winget/*.yaml`; leave
+   those on the last full release for a candidate). Then run
+   `cargo check --workspace` (updates `Cargo.lock`).
+3. **Write the changelog** (not for a release candidate: skip to step 4, without
+   `CHANGELOG.md`). The first time, `touch CHANGELOG.md` (there is none
+   yet, and `--prepend` adds to a file). Then
+   `git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`
    (configured by [`cliff.toml`](../cliff.toml), which follows the conventional-commit
    prefixes; merge commits are left out).
    Review the entries and edit them by hand if needed.
-4. **Commit and tag.** `git commit -am "chore(release): vX.Y.Z"`, then
-   `git tag -s vX.Y.Z -m "vX.Y.Z"` and `git push origin main vX.Y.Z`.
+4. **Commit and tag.** `git add CHANGELOG.md` (`-a` skips new files), then
+   `git commit -am "chore(release): vX.Y.Z"`, then
+   `git tag -s vX.Y.Z -m "vX.Y.Z"` (`-a` instead of `-s` without a signing key) and `git push origin main vX.Y.Z`.
    The tag must match the workspace version.
 5. **Let CI build the release.** The release workflow runs in this order:
    - `plan` reads the tag and the config.
@@ -46,7 +53,7 @@ config and run `dist generate --mode ci`.
 6. **Check the release page.** Each archive has a `.sha256` file. The
    `k9rs-installer.sh`/`.ps1` installers and `k9rs.rb` formula are present. Try
    `curl … k9rs-installer.sh | sh` and `brew install` on one machine each.
-7. **Publish to crates.io**: `cargo publish --workspace` (below). Then try
+7. **Publish to crates.io** (full releases only): `cargo publish --workspace` (below). Then try
    `cargo binstall k9rs`: it looks the crate up on crates.io, so it cannot work
    before this step.
 8. **Update the packaging recipes** (they follow the release, they do not publish it):

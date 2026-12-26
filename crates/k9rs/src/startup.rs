@@ -233,9 +233,6 @@ pub async fn run(cli: Cli) -> Result<()> {
         read_only: config.read_only,
     };
     ccfg.cli_read_only = cli.readonly;
-    ccfg.allow_read_only_override = env
-        .var("K9RS_ALLOW_READONLY_OVERRIDE")
-        .is_some_and(|v| matches!(v, "1" | "true"));
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
     let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
@@ -250,7 +247,6 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
         legacy_exec: cli.legacy_exec,
-        restore_port_forwards: config.k9rs.restore_port_forwards,
         forwards_path: ccfg.state_path.clone(),
         ..ExecSettings::default()
     });
@@ -289,6 +285,8 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.reload_user_files = true;
 
     let mouse = config.ui.enable_mouse;
+    // Before raw mode, so that `kill` never leaves the terminal in it.
+    crate::signals::install();
     let mut tui = terminal::init_with(mouse).wrap_err("cannot initialise the terminal")?;
     assert!(!cli.debug_panic, "--debug-panic: simulated crash");
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel();

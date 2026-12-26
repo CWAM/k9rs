@@ -13,16 +13,27 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+/// The exit status of a Rust program that panicked.
+const PANIC_STATUS: i32 = 101;
+
 /// The concrete terminal type used by the app.
 pub type Tui = Terminal<CrosstermBackend<Stdout>>;
 
 /// Install the panic hook. Call once, **after** installing any reporting hook
 /// (color-eyre), and **before** [`init`].
+///
+/// A panic on any thread ends the process. The terminal is restored by then, so
+/// a program that kept running (tokio contains a task's panic) would draw over
+/// the shell's screen, with some part of it dead.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = restore();
         previous(info);
+        // The main thread unwinds out of the program by itself.
+        if std::thread::current().name() != Some("main") {
+            std::process::exit(PANIC_STATUS);
+        }
     }));
 }
 
@@ -71,4 +82,28 @@ pub fn restore() -> io::Result<()> {
     let raw = disable_raw_mode();
     let screen = out.execute(LeaveAlternateScreen).map(|_| ());
     raw.and(screen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_on_another_thread_ends_the_process() {
+        // The hook is for a whole process, so this test runs itself in one.
+        const CHILD: &str = "K9RS_TEST_PANIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            install_panic_hook();
+            let _ = std::thread::spawn(|| panic!("in a thread")).join();
+            // Reached only if the process survived.
+            std::process::exit(0);
+        }
+        let name = "terminal::tests::a_panic_on_another_thread_ends_the_process";
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run the child");
+        assert_eq!(child.status.code(), Some(PANIC_STATUS));
+    }
 }

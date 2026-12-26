@@ -1,6 +1,7 @@
 //! What the command palette offers and what choosing an entry does. The list
 //! widget itself is [`k9rs_tui::palette`].
 
+use crate::history::Location;
 use k9rs_core::Key;
 use k9rs_tui::palette::PaletteItem;
 use k9rs_tui::{KeyHint, KeySpec};
@@ -18,7 +19,7 @@ pub enum Run {
     /// Open the `:` prompt with this typed: the command needs arguments.
     Prompt(String),
     /// Jump to a history entry.
-    History(usize),
+    History(Box<Location>),
 }
 
 /// The entries of one palette, built by the controller.

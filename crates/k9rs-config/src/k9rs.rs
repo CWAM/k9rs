@@ -206,6 +206,11 @@ pub struct LoadOutcome {
     pub first_run: bool,
 }
 
+/// Can `seconds` be the pause between two refreshes?
+fn usable_rate(seconds: f32) -> bool {
+    seconds.is_finite() && seconds > 0.0
+}
+
 impl K9rsConfig {
     /// Load defaults < `<config dir>/config.yaml` < `K9RS_*` env. A missing
     /// file is not an error (`first_run`); an invalid file is skipped with a
@@ -238,10 +243,19 @@ impl K9rsConfig {
             Ok(l) => {
                 out.config = l.value;
                 out.warnings = l.warnings;
+                // YAML knows `.nan` and `.inf`; a pause cannot be either.
+                let rate = out.config.k9s.refresh_rate;
+                if !usable_rate(rate) {
+                    out.config.k9s.refresh_rate = K9sSettings::default().refresh_rate;
+                    out.warnings.push(Warning::new(
+                        path.display().to_string(),
+                        format!("ignoring invalid refreshRate {rate}"),
+                    ));
+                }
             }
             Err(e) => out
                 .warnings
-                .push(Warning::skipped_file(path.display().to_string(), &e)),
+                .push(Warning::skipped(path.display().to_string(), e.summary())),
         }
         out
     }
@@ -259,7 +273,8 @@ impl K9rsConfig {
         };
         parse("K9RS_READ_ONLY", &mut |v| set(v, &mut self.k9s.read_only));
         parse("K9RS_REFRESH_RATE", &mut |v| {
-            set(v, &mut self.k9s.refresh_rate)
+            let rate = v.trim().parse().ok().filter(|r| usable_rate(*r));
+            rate.map(|r| self.k9s.refresh_rate = r).is_some()
         });
         parse("K9RS_FPS", &mut |v| set(v, &mut self.k9rs.fps));
         parse("K9RS_METRICS_INTERVAL_SECS", &mut |v| {
@@ -276,6 +291,11 @@ impl K9rsConfig {
             v.clone_into(&mut self.k9rs.keymap);
             true
         });
+        // Only ever lifts the lock: unset leaves what the file says.
+        let lift = env.var("K9RS_ALLOW_READONLY_OVERRIDE");
+        if lift.is_some_and(|v| matches!(v, "1" | "true")) {
+            self.k9rs.allow_read_only_override = true;
+        }
         warns
     }
 
@@ -296,7 +316,7 @@ impl K9rsConfig {
         if let Some(v) = cli.read_only {
             self.k9s.read_only = v;
         }
-        if let Some(v) = cli.refresh_rate {
+        if let Some(v) = cli.refresh_rate.filter(|r| usable_rate(*r)) {
             self.k9s.refresh_rate = v;
         }
         if let Some(v) = &cli.skin {
@@ -409,7 +429,7 @@ fn load_keymap(path: &Path, warnings: &mut Vec<Warning>) -> KeymapFile {
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::skipped_file(name, &e));
+            warnings.push(Warning::skipped(name, e.summary()));
             KeymapFile::default()
         }
     }
@@ -428,7 +448,7 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::skipped_file(path.display().to_string(), &e));
+            warnings.push(Warning::skipped(path.display().to_string(), e.summary()));
             T::default()
         }
     }
@@ -460,4 +480,55 @@ pub fn load_skin(config_dir: &Path, name: &str) -> Result<Loaded<Skin>, ConfigEr
         value: l.value.k9s,
         warnings: l.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refresh_rate_that_is_no_duration_is_ignored() {
+        for rate in [".nan", ".inf", "-.inf", "-1", "0"] {
+            let dir = tempfile::tempdir().expect("dir");
+            let file = dir.path().join(CONFIG_FILE);
+            std::fs::write(&file, format!("k9s:\n  refreshRate: {rate}\n")).expect("write");
+            let out = K9rsConfig::load_dir(Some(dir.path()));
+            assert!(
+                (out.config.k9s.refresh_rate - 2.0).abs() < f32::EPSILON,
+                "{rate}"
+            );
+            let warned = |w: &Warning| w.message.contains("refreshRate");
+            assert!(
+                out.warnings.iter().any(warned),
+                "{rate}: {:?}",
+                out.warnings
+            );
+        }
+        let mut config = K9rsConfig::default();
+        config.apply_cli(&CliOverrides {
+            refresh_rate: Some(f32::NAN),
+            ..CliOverrides::default()
+        });
+        assert!((config.k9s.refresh_rate - 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_environment_can_allow_lifting_read_only() {
+        let env = Env::new(crate::paths::Os::Linux, "/home/u");
+        for (value, allowed) in [("1", true), ("true", true), ("0", false)] {
+            let env = env.clone().with_var("K9RS_ALLOW_READONLY_OVERRIDE", value);
+            let mut config = K9rsConfig::default();
+            config.apply_env(&env);
+            assert_eq!(config.k9rs.allow_read_only_override, allowed, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_broken_file_is_marked_as_left_out() {
+        let dir = tempfile::tempdir().expect("dir");
+        std::fs::write(dir.path().join(CONFIG_FILE), "k9s: [").expect("write");
+        let out = K9rsConfig::load_dir(Some(dir.path()));
+        assert!(out.warnings.iter().any(|w| w.skipped), "{:?}", out.warnings);
+        assert!(!Warning::new("f", "unknown field").skipped);
+    }
 }

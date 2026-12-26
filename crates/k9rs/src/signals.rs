@@ -1,7 +1,7 @@
 //! Process signals, handled in one place.
 //!
-//! Nothing is installed until something here is first used; from then on a
-//! signal still ends k9rs (terminal restored, exit status `128 + n`), except:
+//! The handlers are installed at start-up ([`install`]), or by the first use
+//! of anything here. A signal still ends k9rs (terminal restored, exit status `128 + n`), except:
 //!
 //! * while an [`InterruptGuard`] lives, and shortly after, `SIGINT` (ctrl-c on
 //!   a terminal in cooked mode) is left to the child in the foreground, so
@@ -86,6 +86,12 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         listen();
     }
     f(s)
+}
+
+/// Start handling signals, so that one received at any time restores the
+/// terminal. Needs a tokio runtime.
+pub fn install() {
+    with(|_| ());
 }
 
 /// See [`hold_interrupt`].

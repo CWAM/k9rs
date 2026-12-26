@@ -1,6 +1,8 @@
 //! Views over more than one watch: several namespaces merged into one stream,
 //! and mixed-kind tables with a `KIND` column.
 
+use crate::live::combined;
+use k9rs_core::ConnState;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -391,6 +393,8 @@ struct Kind {
     /// Keep [`Pending::sent`].
     polled: bool,
     pending: Pending,
+    /// The state of this kind's watch.
+    conn: ConnState,
 }
 
 impl Kind {
@@ -533,6 +537,7 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
                 metrics: None,
             },
             store: s.store,
+            conn: ConnState::default(),
             polled,
             pending: Pending::default(),
         });
@@ -581,7 +586,9 @@ pub async fn run_mixed(view: Gvr, sources: Vec<Source>, tx: UnboundedSender<Acti
             ev = all.next() => {
                 let Some((i, ev)) = ev else { break };
                 if let SharedEvent::Status(c) = &ev {
-                    let _ = tx.send(Action::ConnState(c.clone()));
+                    kinds[i].conn = c.clone();
+                    let worst = combined(kinds.iter().map(|k| &k.conn));
+                    let _ = tx.send(Action::ViewConn(view.clone(), worst));
                 }
                 synced |= matches!(ev, SharedEvent::InitDone);
                 kinds[i].apply(ev);

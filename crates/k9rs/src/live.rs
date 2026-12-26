@@ -1,6 +1,7 @@
 //! A live table: one background task per open table view that turns
 //! watch events into rendered [`Delta`]s, batched per flush interval.
 
+use k9rs_core::ConnState;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -103,6 +104,21 @@ fn store_key(obj: &Value) -> Option<StoreKey> {
 /// The [`StoreKey`] of a stored object.
 pub fn packed_key(obj: &PackedObject) -> StoreKey {
     (obj.namespace().map(str::to_owned), obj.name().to_owned())
+}
+
+/// The connection state of a view fed by several watches: one that is catching
+/// up marks the whole view; refusals and failures show only when no watch is
+/// live.
+pub(crate) fn combined<'a>(states: impl Iterator<Item = &'a ConnState> + Clone) -> ConnState {
+    let lagging =
+        |s: &&ConnState| matches!(s, ConnState::Reconnecting { .. } | ConnState::Stale { .. });
+    states
+        .clone()
+        .find(lagging)
+        .or_else(|| states.clone().find(|s| **s == ConnState::Live))
+        .or_else(|| states.clone().next())
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn present_row(mut row: Row, view_gvr: &Arc<Gvr>) -> Row {
@@ -593,7 +609,7 @@ pub async fn run(mut a: LiveArgs) {
                     stale_since = Some(tokio::time::Instant::now());
                 }
                 match ev {
-                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ConnState(c)); }
+                    SharedEvent::Status(c) => { let _ = a.tx.send(Action::ViewConn(a.view_gvr.clone(), c)); }
                     SharedEvent::Init => init_buf.clear(),
                     SharedEvent::InitApply(o) => if shown(&o) { init_buf.push(o); },
                     SharedEvent::InitDone => {
@@ -716,6 +732,9 @@ pub async fn run(mut a: LiveArgs) {
                 // block the controller's reads of the store.
                 let (all, changed): (Vec<Arc<PackedObject>>, Vec<Arc<PackedObject>>) = {
                     let st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Recreated since it was deleted: it is updated instead,
+                    // which also keeps the cursor and the mark on it.
+                    deleted.retain(|k| !st.contains_key(k));
                     let all = if whole || metrics_dirty {
                         st.values().cloned().collect()
                     } else {
@@ -763,6 +782,7 @@ pub async fn run(mut a: LiveArgs) {
                         send(Delta::Reset(rows));
                     } else {
                         send(Delta::Upsert(rows));
+                        send_deleted(&send, &a.view_gvr, &deleted);
                     }
                 } else {
                     if let Some(cache) = &mut cache {
@@ -791,12 +811,7 @@ pub async fn run(mut a: LiveArgs) {
                     if !rows.is_empty() {
                         send(Delta::Upsert(rows));
                     }
-                    if !deleted.is_empty() {
-                        let keys = deleted.iter().map(|(ns, n)| {
-                            ObjectKey::new(a.view_gvr.clone(), ns.clone(), n.clone())
-                        }).collect();
-                        send(Delta::Delete(keys));
-                    }
+                    send_deleted(&send, &a.view_gvr, &deleted);
                 }
                 tracing::debug!(
                     target: "profile",
@@ -819,6 +834,18 @@ pub async fn run(mut a: LiveArgs) {
             }
         }
     }
+}
+
+/// Tell the table `view` which rows are gone.
+fn send_deleted(send: &impl Fn(Delta), view: &Gvr, deleted: &[StoreKey]) {
+    if deleted.is_empty() {
+        return;
+    }
+    let keys = deleted
+        .iter()
+        .map(|(ns, n)| ObjectKey::new(view.clone(), ns.clone(), n.clone()))
+        .collect();
+    send(Delta::Delete(keys));
 }
 
 async fn marks_changed(m: &mut Option<watch::Receiver<Arc<pf::Marks>>>) -> Arc<pf::Marks> {
@@ -861,6 +888,17 @@ pub(crate) async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_lagging_watch_marks_a_mixed_view_and_a_refused_one_does_not() {
+        use k9rs_core::ConnState::{Connecting, Forbidden, Live, Reconnecting};
+        let of = |s: &[k9rs_core::ConnState]| super::combined(s.iter());
+        let lagging = Reconnecting { attempt: 2 };
+        assert_eq!(of(&[Live, lagging.clone()]), lagging);
+        assert_eq!(of(&[Forbidden("no".into()), Live]), Live);
+        assert_eq!(of(&[Connecting, Live]), Live);
+        assert_eq!(of(&[Forbidden("no".into())]), Forbidden("no".into()));
+    }
+
     use super::*;
     use serde_json::json;
 
@@ -917,6 +955,83 @@ mod tests {
         }
         assert_eq!(sizes, [FIRST_PAINT, PARALLEL_MIN, PARALLEL_MIN]);
         drop(task);
+    }
+
+    /// What a table shows once the flush after `events` has arrived.
+    async fn after_a_flush(events: Vec<SharedEvent>, marks_change: bool) -> Vec<String> {
+        let (tx_events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let (marks, marks_rx) = watch::channel(Arc::new(pf::Marks::default()));
+        let registry = Registry::builtin();
+        let desc = registry.get(&Gvr::pods()).expect("pods");
+        let _task = TaskGuard(tokio::spawn(run(LiveArgs {
+            view_gvr: Gvr::pods(),
+            data_gvr: Gvr::pods(),
+            scope: Scope::AllNamespaces,
+            list: vec![Scope::AllNamespaces],
+            namespaced: true,
+            desc: Some(Arc::new(desc.clone())),
+            filter: RowFilter::None,
+            containers_of: None,
+            sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
+            metrics: Vec::new(),
+            pods: None,
+            warnings: None,
+            forwards: Some(marks_rx),
+            store: Arc::default(),
+            tx,
+            client: k9rs_testkit::fake_api::mock_client().0,
+            tables: Arc::default(),
+            sort: SortProbe::default(),
+            sparklines: false,
+        })));
+        let send = |e| tx_events.send(e).expect("running");
+        send(SharedEvent::Init);
+        send(SharedEvent::InitApply(shared_pod("web", "ns")));
+        send(SharedEvent::InitApply(shared_pod("old", "ns")));
+        send(SharedEvent::InitDone);
+        let mut shown = std::collections::BTreeSet::new();
+        let mut flushes = 0;
+        let mut events = Some(events);
+        loop {
+            let wait = Duration::from_millis(if flushes == 0 { 30_000 } else { 500 });
+            let Ok(action) = tokio::time::timeout(wait, actions.recv()).await else {
+                break;
+            };
+            match action.expect("running") {
+                Action::TableDelta(_, Delta::Reset(rows)) => {
+                    shown = rows.iter().map(|r| r.key.name.clone()).collect();
+                }
+                Action::TableDelta(_, Delta::Upsert(rows)) => {
+                    shown.extend(rows.iter().map(|r| r.key.name.clone()));
+                }
+                Action::TableDelta(_, Delta::Delete(keys)) => {
+                    for k in keys {
+                        shown.remove(&k.name);
+                    }
+                }
+                _ => continue,
+            }
+            flushes += 1;
+            // All at once, so that one flush sees them.
+            if let Some(events) = events.take() {
+                if marks_change {
+                    marks.send(Arc::default()).expect("watched");
+                }
+                events.into_iter().for_each(send);
+            }
+        }
+        shown.into_iter().collect()
+    }
+
+    #[tokio::test]
+    async fn deletions_and_recreations_within_one_flush_keep_their_order() {
+        let gone = |name: &str| SharedEvent::Delete(pod(name, None));
+        let back = |name: &str| SharedEvent::Apply(shared_pod(name, "ns"));
+        let recreated = vec![back("web"), gone("web"), back("web"), gone("old")];
+        assert_eq!(after_a_flush(recreated, false).await, ["web"]);
+        // Also in the flush that renders every row again.
+        assert_eq!(after_a_flush(vec![gone("old")], true).await, ["web"]);
     }
 
     #[test]

@@ -230,6 +230,22 @@ impl History {
         Some(loc)
     }
 
+    /// Move to a place picked from a list made earlier. The entry is looked
+    /// up again, so a history that changed since then still leads there; a
+    /// place that left the list is recorded anew.
+    pub fn revisit(&mut self, place: Location) -> Location {
+        let entries = &self.entries;
+        let found = entries
+            .iter()
+            .position(|l| *l == place)
+            .or_else(|| entries.iter().rposition(|l| l.same_place(&place)));
+        if let Some(loc) = found.and_then(|i| self.jump(i)) {
+            return loc;
+        }
+        self.record(place.clone());
+        place
+    }
+
     /// One step back.
     pub fn back(&mut self) -> Option<Location> {
         self.jump(self.pos.checked_sub(1)?)
@@ -303,6 +319,22 @@ mod tests {
         h.record(loc("d"));
         assert_eq!(titles(&h), ["a(all)", "b(all)", "d(all)"]);
         assert!(h.forward().is_none());
+    }
+
+    #[test]
+    fn a_picked_place_is_found_after_the_list_changed() {
+        let mut h = History::default();
+        for r in ["a", "b", "c"] {
+            h.record(loc(r));
+        }
+        let listed = h.entries()[1].clone();
+        // `b` leaves the list and its index now holds something else.
+        h.jump(0);
+        h.record(loc("d"));
+        assert_eq!(h.revisit(listed), loc("b"));
+        assert_eq!(h.current(), Some(&loc("b")));
+        assert_eq!(h.revisit(loc("a")), loc("a"));
+        assert_eq!(h.position(), 0);
     }
 
     #[test]

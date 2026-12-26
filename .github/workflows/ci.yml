@@ -88,6 +88,8 @@ jobs:
         run: |
           cargo xtask completions
           cargo xtask man
+      - name: third-party licence notices are up to date
+        run: cargo xtask licenses --check
       - name: install cargo-dist
         uses: taiki-e/install-action@v2
         with:
@@ -114,11 +116,14 @@ jobs:
     name: e2e (kind)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Not yet a matrix: the job runs against kind's default image. ADR-0010 plans
+    # the oldest typed, a middle and the newest supported version:
     # strategy:
     #   fail-fast: false
     #   matrix:
-    #     node-image: [kindest/node:v1.31.0, kindest/node:v1.34.0]
+    #     node-image: [kindest/node:v1.33.0, kindest/node:v1.35.0, kindest/node:v1.37.0]
     # ...then run: cargo xtask e2e --image ${{ matrix.node-image }}
+    # (take the exact image tags from the kind release notes).
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

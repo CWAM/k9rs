@@ -48,6 +48,7 @@ pub struct Shared {
     pub deny: DenyRules,
     /// Interval between lines of a followed log.
     pub log_interval: Duration,
+    pub minor: u32,
     /// How many list and watch requests were served.
     pub counts: CountLog,
 }
@@ -362,7 +363,8 @@ impl Ctx<'_> {
             Route::Health => resp(200, "text/plain", "ok"),
             Route::Version => json_resp(
                 200,
-                &json!({"major": "1", "minor": "31", "gitVersion": "v1.31.0-k9rs-fake",
+                &json!({"major": "1", "minor": self.sh.minor.to_string(),
+                        "gitVersion": format!("v1.{}.0-k9rs-fake", self.sh.minor),
                         "gitCommit": "fake", "gitTreeState": "clean", "buildDate": "2026-01-01T00:00:00Z",
                         "goVersion": "go1.23", "compiler": "gc", "platform": "linux/amd64"}),
             ),

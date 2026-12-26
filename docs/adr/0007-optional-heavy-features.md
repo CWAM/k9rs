@@ -17,7 +17,10 @@ binary size and attack surface.
   `grype` binary when one is on PATH, and parse its JSON output. No scanner libraries are embedded.
 - **Benchmarks:** deferred. If they come back, a small built-in HTTP load runner sits behind
   `--features bench` and is reached through a port-forward.
-- Optional capabilities use cargo features (`lua`, `bench`, `mcp`), and `k9rs info` lists which ones the binary has.
+- Optional capabilities would use cargo features (`lua`, `bench`), listed by a `k9rs info` command.
+
+**As built so far:** there are no cargo features and no `k9rs info`; MCP is a separate binary (`k9rs-mcp`).
+On-demand scans, report descriptors and benchmarks are not built.
 
 ## Consequences
 

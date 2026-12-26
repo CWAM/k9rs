@@ -437,8 +437,16 @@ impl ViewCtx {
         }
     }
 
-    /// The context of the kind `key` is a row of (`self` outside mixed views).
+    /// The context of the kind `key` is a row of (`self` outside mixed views);
+    /// `None` for a row of another view, which must not be acted on with this
+    /// view's kind.
     fn of_row(&self, key: &ObjectKey) -> Option<&ViewCtx> {
+        if *key.gvr != self.view_gvr {
+            return self
+                .peers
+                .iter()
+                .find(|c| crate::multi::row_kind(&self.view_gvr, key) == Some(&c.gvr.to_string()));
+        }
         if self.peers.is_empty() {
             return Some(self);
         }
@@ -622,6 +630,10 @@ const IMPLEMENTED: &[&str] = &[
     "debug",
     "transfer",
     "create",
+    "show_node",
+    "show_forwards",
+    "jump_owner",
+    "replicasets",
 ];
 
 /// The `gvr_string` plugin scopes match against.
@@ -1641,6 +1653,36 @@ async fn run_drain(client: &Client, io: &Io, node: &str, opts: &DrainOpts) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_row_of_another_view_is_not_acted_on() {
+        let (client, _handle) = k9rs_testkit::fake_api::mock_client();
+        let ctx = ViewCtx {
+            view_gvr: Gvr::new("k9rs.view", "2", "deployments"),
+            gvr: Gvr::new("apps", "v1", "deployments"),
+            descriptor: None,
+            scope_ns: None,
+            store: Arc::default(),
+            discovery: Arc::new(Discovery::default()),
+            access: Arc::new(AccessCache::new(client.clone())),
+            client,
+            read_only: false,
+            singular: String::new(),
+            short_names: Vec::new(),
+            cluster: ClusterInfo::default(),
+            plain: true,
+            pod: None,
+            exec: crate::shell::ExecEnv::default(),
+            peers: Arc::from([]),
+        };
+        let row = |view: &str| ObjectKey::new(Gvr::new("k9rs.view", view, "pods"), None, "web");
+        assert!(
+            ctx.of_row(&row("1")).is_none(),
+            "a pod name is no deployment"
+        );
+        let own = ObjectKey::new(ctx.view_gvr.clone(), None, "web");
+        assert!(ctx.of_row(&own).is_some());
+    }
 
     #[test]
     fn the_vim_preset_needs_two_gs_for_the_top() {

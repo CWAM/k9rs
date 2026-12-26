@@ -100,7 +100,7 @@ pub struct Warning {
     pub column: Option<u32>,
     /// Dotted path of the offending field, for unknown-field warnings.
     pub path: Option<String>,
-    /// The whole file was left out: it could not be read or parsed.
+    /// The whole file was left out: what it set is not in the result.
     pub skipped: bool,
 }
 
@@ -117,11 +117,11 @@ impl Warning {
         }
     }
 
-    /// The warning for a file that was left out as a whole.
-    pub fn skipped_file(file: impl Into<String>, why: &ConfigError) -> Self {
+    /// A file that could not be used at all.
+    pub fn skipped(file: impl Into<String>, why: impl fmt::Display) -> Self {
         Self {
             skipped: true,
-            ..Self::new(file, format!("skipped: {}", why.summary()))
+            ..Self::new(file, format!("skipped: {why}"))
         }
     }
 }

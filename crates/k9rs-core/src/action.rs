@@ -127,6 +127,9 @@ pub enum Action {
     SetColumns(Gvr, Vec<ColumnSpec>),
     /// Row changes for a resource.
     TableDelta(Gvr, Delta),
-    /// Connection state changed.
+    /// The state of the session's connection changed.
     ConnState(ConnState),
+    /// The state of the watch feeding the views of one resource changed. It
+    /// says nothing about other views.
+    ViewConn(Gvr, ConnState),
 }

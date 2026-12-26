@@ -91,7 +91,9 @@ fn the_files_of_a_context_apply_to_it_alone() {
     s.term.send(":pods\r");
     s.term.expect("crashloop");
     s.term.send("!");
-    s.term.expect("deployments(default)");
+    // The crumbs already named deployments: wait for the pods to leave. A key
+    // pressed while they are still shown is about them, not about what follows.
+    s.term.expect_gone("crashloop");
     s.term.send("2");
     s.term.expect("NS: kube-system");
     // The other context has neither alias nor hot key.

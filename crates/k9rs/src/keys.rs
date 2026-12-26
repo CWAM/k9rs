@@ -453,7 +453,7 @@ impl Keys {
     }
 
     /// Is `id` offered in table views of `resource`?
-    fn applies(&self, id: &str, resource: &str) -> bool {
+    pub(crate) fn applies(&self, id: &str, resource: &str) -> bool {
         if id.starts_with("helm.") {
             return resource == "releases";
         }
@@ -475,7 +475,7 @@ impl Keys {
                 // A custom resource.
                 None => matches!(
                     id,
-                    "yaml" | "describe" | "edit" | "delete" | "scale" | "create"
+                    "yaml" | "describe" | "edit" | "delete" | "scale" | "create" | "jump_owner"
                 ),
             },
         }
@@ -968,6 +968,38 @@ mod tests {
         Keys::load(Preset::K9s, &file)
     }
 
+    /// A view's own default key that is also a global one: one of the two is
+    /// dead unless the root knows which wins. `gone` are the pairs it does.
+    #[test]
+    fn default_keys_do_not_clash_with_the_global_ones() {
+        let known = [(Scope::Xray, "xray.collapse", "history.last")];
+        let mut clashes = Vec::new();
+        for preset in [Preset::K9s, Preset::Vim, Preset::Emacs] {
+            let keys = Keys::new(preset);
+            let global = keys.entries.iter().filter(|e| e.scope == Scope::Global);
+            for g in global.filter(|e| !soft(e)) {
+                for e in keys.entries.iter().filter(|e| e.scope != Scope::Global) {
+                    let shared = e.keys.iter().any(|s| {
+                        g.keys.iter().any(|t| {
+                            let n = s.keys().len().min(t.keys().len());
+                            s.keys()[..n] == t.keys()[..n]
+                        })
+                    });
+                    // The same action under the same name is one binding.
+                    if shared && g.id != e.id && !known.contains(&(e.scope, e.id, g.id)) {
+                        clashes.push(format!(
+                            "{preset:?} {}: {} and {}",
+                            e.scope.name(),
+                            e.id,
+                            g.id
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "{clashes:#?}");
+    }
+
     #[test]
     fn a_remapped_action_answers_to_the_new_key_only() {
         let (keys, problems) = load("table:\n  delete: ctrl-x\nlogs:\n  logs.follow: [shift-f]\n");
@@ -1053,10 +1085,10 @@ mod tests {
 
     #[test]
     fn global_entries_reach_every_scope_and_sequences_reach_the_trie() {
-        let (keys, problems) = load("global:\n  nav.down: ctrl-j\ntable:\n  nav.top: z z\n");
+        let (keys, problems) = load("global:\n  nav.down: ctrl-j\ntable:\n  nav.top: b b\n");
         assert!(problems.is_empty(), "{problems:?}");
         let map = keys.table_keymap();
-        assert_eq!(map.lookup(&[k("z")]), k9rs_tui::keymap::Lookup::Pending);
+        assert_eq!(map.lookup(&[k("b")]), k9rs_tui::keymap::Lookup::Pending);
         assert_eq!(keys.press(Scope::Xray, "", k("ctrl-j")).key, k("down"));
         assert_eq!(keys.press(Scope::Detail, "", k("ctrl-j")).key, k("down"));
     }
