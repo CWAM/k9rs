@@ -44,7 +44,7 @@ async fn shares_one_watch_and_serves_snapshot_without_relisting() {
     });
 
     let mut s1 = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    let seen = recv_until(&mut s1.rx, |e| matches!(e, WatchEvent::Delete(_))).await;
+    let seen = recv_until(&mut s1, |e| matches!(e, WatchEvent::Delete(_))).await;
     assert!(seen.contains(&WatchEvent::Status(ConnState::Live)));
     let init: Vec<_> = seen
         .iter()
@@ -58,7 +58,7 @@ async fn shares_one_watch_and_serves_snapshot_without_relisting() {
 
     // A second subscriber gets the current store (p1, p3) as its snapshot.
     let mut s2 = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    let snap = recv_until(&mut s2.rx, is_init_done).await;
+    let snap = recv_until(&mut s2, is_init_done).await;
     assert_eq!(names(&snap), ["p1", "p3"]);
     assert_eq!(server.count_lists("/api/v1/pods"), 1, "no second list call");
     assert_eq!(mgr.watch_count(), 1);
@@ -82,11 +82,11 @@ async fn namespace_subscriber_filters_cluster_wide_watch() {
         }
     });
     let mut ns = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("one".into()));
-    let seen = recv_until(&mut ns.rx, is_init_done).await;
+    let seen = recv_until(&mut ns, is_init_done).await;
     assert_eq!(names(&seen), ["a"]);
     // A different namespace reuses the same cluster-wide watch.
     let mut other = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("two".into()));
-    let seen = recv_until(&mut other.rx, is_init_done).await;
+    let seen = recv_until(&mut other, is_init_done).await;
     assert_eq!(names(&seen), ["b"]);
     assert_eq!(mgr.watch_count(), 1);
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
@@ -119,9 +119,9 @@ async fn gone_triggers_relist() {
         }
     });
     let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    let first = recv_until(&mut sub.rx, is_init_done).await;
+    let first = recv_until(&mut sub, is_init_done).await;
     assert_eq!(names(&first), ["old"]);
-    let second = recv_until(&mut sub.rx, is_init_done).await;
+    let second = recv_until(&mut sub, is_init_done).await;
     assert_eq!(names(&second), ["new"], "relist replaces the rows");
     assert!(second.contains(&WatchEvent::Init));
     assert_eq!(server.count_lists("/api/v1/pods"), 2);
@@ -137,7 +137,7 @@ async fn forbidden_cluster_wide_falls_back_to_namespace() {
         other => panic!("unexpected {other:?}"),
     });
     let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::Namespace("team".into()));
-    let seen = recv_until(&mut sub.rx, is_init_done).await;
+    let seen = recv_until(&mut sub, is_init_done).await;
     assert_eq!(names(&seen), ["mine"]);
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
     // The next namespaced subscriber goes straight to a namespaced watch.
@@ -147,7 +147,7 @@ async fn forbidden_cluster_wide_falls_back_to_namespace() {
 
     // Someone who needs all namespaces is told it failed.
     let mut all = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    let seen = recv_until(&mut all.rx, |e| {
+    let seen = recv_until(&mut all, |e| {
         matches!(e, WatchEvent::Status(ConnState::Forbidden(_)))
     })
     .await;
@@ -165,12 +165,12 @@ async fn watch_stays_warm_for_grace_period_then_stops() {
         }
     });
     let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    recv_until(&mut s.rx, is_init_done).await;
+    recv_until(&mut s, is_init_done).await;
     drop(s);
     assert_eq!(mgr.watch_count(), 1, "kept warm");
     // Re-subscribing within the grace period is instant and does not re-list.
     let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    let snap = recv_until(&mut s.rx, is_init_done).await;
+    let snap = recv_until(&mut s, is_init_done).await;
     assert_eq!(names(&snap), ["x"]);
     drop(s);
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -178,7 +178,7 @@ async fn watch_stays_warm_for_grace_period_then_stops() {
     assert_eq!(server.count_lists("/api/v1/pods"), 1);
     // A new subscription starts a fresh watch.
     let mut s = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    recv_until(&mut s.rx, is_init_done).await;
+    recv_until(&mut s, is_init_done).await;
     assert_eq!(server.count_lists("/api/v1/pods"), 2);
 }
 
@@ -196,7 +196,7 @@ async fn metadata_and_selected_watches_are_not_shared_with_full_ones() {
         }
     });
     let mut sub = mgr.subscribe_metadata(&Gvr::secrets(), &Scope::AllNamespaces);
-    let seen = recv_until(&mut sub.rx, is_init_done).await;
+    let seen = recv_until(&mut sub, is_init_done).await;
     assert_eq!(names(&seen), ["s1"]);
     let list = &server.requests()[0];
     assert!(
@@ -214,7 +214,7 @@ async fn metadata_and_selected_watches_are_not_shared_with_full_ones() {
     // A selected watch filters on the server, and never serves those who want everything.
     let mut selected =
         mgr.subscribe_metadata_selected(&Gvr::secrets(), &Scope::AllNamespaces, "owner=helm");
-    recv_until(&mut selected.rx, is_init_done).await;
+    recv_until(&mut selected, is_init_done).await;
     assert_eq!(mgr.watch_count(), 3);
     assert!(
         server
@@ -229,7 +229,7 @@ async fn api_errors_report_reconnecting() {
     let (mgr, handle) = manager(30_000);
     let _server = FakeServer::spawn(handle, |_| Reply::status(500, "InternalError", "boom"));
     let mut sub = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
-    recv_until(&mut sub.rx, |e| {
+    recv_until(&mut sub, |e| {
         matches!(
             e,
             WatchEvent::Status(ConnState::Reconnecting { attempt: 1 })
@@ -362,4 +362,28 @@ async fn a_lagging_shared_subscriber_gets_one_upsert_per_object_with_the_latest_
             "apply last 17",
         ]
     );
+}
+
+#[tokio::test]
+async fn a_late_snapshot_queues_the_stored_objects_not_copies() {
+    let (mgr, handle) = manager(30_000);
+    let _server = FakeServer::spawn(handle, |req| {
+        if req.is_watch() {
+            Reply::Hang
+        } else {
+            Reply::list(vec![pod("a", "p1", "5")], "10")
+        }
+    });
+    let mut first = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    recv_until(&mut first, is_init_done).await;
+    let stored = || {
+        mgr.snapshot(&Gvr::pods(), &Scope::AllNamespaces)
+            .expect("synced")
+            .remove(0)
+    };
+    let before = Arc::strong_count(&stored());
+    // Not read yet: what is queued for it is the object in the store itself,
+    // which nothing had to parse under the manager's lock.
+    let _late = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    assert_eq!(Arc::strong_count(&stored()), before + 1);
 }

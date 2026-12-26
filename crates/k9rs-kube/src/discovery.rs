@@ -11,7 +11,7 @@
 //! `CustomResourceDefinition` and `APIService` objects and emits
 //! [`DiscoveryChanged`] so callers can call [`Discovery::refresh_group`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -285,6 +285,10 @@ struct ChangeTracker {
     /// Both reduce to "everything after the first dot".
     _apiservice: bool,
     generations: HashMap<String, Option<i64>>,
+    /// What was known when the relist in progress began.
+    before: Option<HashMap<String, Option<i64>>>,
+    /// Groups still to be reported.
+    changed: BTreeSet<String>,
     closed: bool,
 }
 
@@ -295,6 +299,8 @@ impl ChangeTracker {
             synced: false,
             _apiservice: apiservice,
             generations: HashMap::new(),
+            before: None,
+            changed: BTreeSet::new(),
             closed: false,
         }
     }
@@ -303,24 +309,39 @@ impl ChangeTracker {
     /// keeps serving the other source), returns `None` only when both would.
     async fn next(&mut self) -> Option<String> {
         loop {
+            if let Some(group) = self.changed.pop_first() {
+                return Some(group);
+            }
             if self.closed {
                 return std::future::pending().await;
             }
-            let Some(ev) = self.sub.rx.recv().await else {
+            let Some(ev) = self.sub.recv().await else {
                 self.closed = true;
                 continue;
             };
             match ev {
+                // A relist: keep what was known, to report what changed
+                // while the watch was down.
                 WatchEvent::Init => {
+                    if self.synced {
+                        self.before = Some(std::mem::take(&mut self.generations));
+                    } else {
+                        self.generations.clear();
+                    }
                     self.synced = false;
-                    self.generations.clear();
                 }
                 WatchEvent::InitApply(o) => {
                     if let Some((n, g)) = name_gen(&o) {
                         self.generations.insert(n, g);
                     }
                 }
-                WatchEvent::InitDone => self.synced = true,
+                WatchEvent::InitDone => {
+                    self.synced = true;
+                    if let Some(before) = self.before.take() {
+                        self.changed
+                            .extend(changed_groups(&before, &self.generations));
+                    }
+                }
                 WatchEvent::Apply(o) if self.synced => {
                     if let Some((name, generation)) = name_gen(&o) {
                         let prev = self.generations.insert(name.clone(), generation);
@@ -343,6 +364,23 @@ impl ChangeTracker {
             }
         }
     }
+}
+
+/// The groups of the names that appeared, vanished or got a new generation.
+fn changed_groups(
+    before: &HashMap<String, Option<i64>>,
+    after: &HashMap<String, Option<i64>>,
+) -> BTreeSet<String> {
+    let differs = |a: &HashMap<String, Option<i64>>, b: &HashMap<String, Option<i64>>| {
+        a.iter()
+            .filter(|(name, generation)| b.get(*name) != Some(*generation))
+            .map(|(name, _)| group_of(name))
+            .collect::<Vec<_>>()
+    };
+    differs(before, after)
+        .into_iter()
+        .chain(differs(after, before))
+        .collect()
 }
 
 fn name_gen(o: &serde_json::Value) -> Option<(String, Option<i64>)> {
