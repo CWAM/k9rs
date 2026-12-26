@@ -86,14 +86,39 @@ walking the 50 000 rows and building their usage cells.
 5. **`jaq` log filters** run on their own thread, so a heavy expression no
    longer freezes the view.
 
+## Allocator and second views (final audit, 2026-12-26)
+
+Two causes of memory growth were found and fixed. A new view of an already
+synced watch (`:pods` again, a split pane, the nodes view) had the whole
+snapshot parsed into `serde_json::Value`s under the reflector's lock and queued;
+the channel now carries the store's packed objects. And rows built on many
+threads and freed on another stayed behind in glibc's per-thread arenas; the
+`k9rs` binary now uses mimalloc.
+
+50 000 pods, release builds, same harness, load average under 3 on two cores.
+"Second view" is the RSS after splitting the loaded view (`alt-v`).
+
+| MiB of RSS (runs) | Loaded | End of run | Second view |
+|---|--:|--:|--:|
+| Before, glibc (2) | 604, 585 | 840, 741 | 1404, 1159 |
+| Before, `MALLOC_ARENA_MAX=2` (2) | 494, 486 | 576, 518 | 1033, 901 |
+| Shared snapshot, glibc (2) | 574, 620 | 833, 856 | 878, 893 |
+| Shared snapshot, `MALLOC_ARENA_MAX=2` (2) | 482, 420 | 573, 523 | 602, 532 |
+| Shared snapshot, mimalloc (3) | 455, 445, 435 | 359, 345, 356 | 425, 416, 419 |
+
+With mimalloc, watch synced → every row rendered took 494–626 ms (glibc:
+759–1203) and idle CPU 5.0–5.7 % (6–7 %); filtering, scrolling and churn were
+within the noise. The mimalloc runs were made later than the others, on the
+branch after merging `main`. The binary grows by 0.3 MiB. `k9rs-mcp` and the
+library crates keep the system allocator.
+
 ## Where the time and memory still go
 
-* About 12 KiB of RSS per pod at 50 000. The parts were not measured again.
-  A packed object is its JSON (about 900 bytes for these synthetic pods; real
-  pods with `managedFields` are several times larger); the rest is rows, key
-  indexes and allocator overhead.
-* RSS grows during a run (by about 100 MiB at 50 000 pods, 300–500 MiB at
-  100 000) while filtering, scrolling and updating. The cause is not known.
+* About 9 KiB of RSS per pod at 50 000 after loading. The parts were not
+  measured again. A packed object is its JSON (about 900 bytes for these
+  synthetic pods; real pods with `managedFields` are several times larger); the
+  rest is rows, key indexes and allocator overhead. RSS no longer grows over a
+  run at 50 000; 100 000 was not measured again.
 * Everything that needs an object's fields parses it: the first render,
   drill-down filters and mixed views (but not metrics polls).
 * At 100 000 pods a filter keystroke takes about 100–300 ms.

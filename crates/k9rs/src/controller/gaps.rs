@@ -521,6 +521,14 @@ impl AppController {
         let after = current.as_ref().and_then(|c| new.fingerprint(c));
         // Kept even when nothing differs: it may come from other files.
         self.cfg.kubeconfigs = Arc::new(new);
+        let was = crate::startup::kubeconfig_problems(&old);
+        let now = crate::startup::kubeconfig_problems(&self.cfg.kubeconfigs);
+        if was != now {
+            self.cfg.problems.retain(|p| !was.contains(p));
+            self.cfg.problems.extend(now);
+            self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();
+            self.flash_problems();
+        }
         if same_contexts && before == after && current.is_some() {
             return;
         }

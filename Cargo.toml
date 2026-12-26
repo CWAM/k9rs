@@ -79,6 +79,7 @@ clap_mangen = "0.3"
 color-eyre = "0.6"
 ctrlc = "3"
 miette = "7"
+mimalloc = "0.1"
 notify = "8"
 rustix = { version = "1", features = ["event", "process", "stdio", "system"] }
 thiserror = "2"
