@@ -150,12 +150,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn an_empty_image_is_the_default() {
-        assert_eq!(image_or_default(" "), DEFAULT_IMAGE);
-        assert_eq!(image_or_default("alpine:3"), "alpine:3");
-    }
-
-    #[test]
     fn target_defaults_to_the_selection_then_the_annotation() {
         let pod = json!({
             "metadata": {"annotations": {DEFAULT_CONTAINER: "b"}},

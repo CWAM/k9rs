@@ -160,18 +160,13 @@ mod tests {
         assert_eq!(p.selection().len(), 1);
         p.handle_action(&Action::Key(Key::new(KeyCode::Char(' '))));
         assert!(p.selection().is_empty());
+        // The skipped second item cannot be ticked, alone or with "all".
+        p.handle_action(&Action::Key(Key::new(KeyCode::Down)));
+        p.handle_action(&Action::Key(Key::new(KeyCode::Char(' '))));
+        assert!(p.selection().is_empty());
         p.handle_action(&Action::Key(Key::new(KeyCode::Char('a'))));
         let q = p.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
         assert_eq!(q, vec![Action::Quit]);
         assert_eq!(*out.borrow(), Some(Decision::Import(BTreeSet::from([0]))));
-    }
-
-    #[test]
-    fn skipped_items_cannot_be_ticked() {
-        let out: Outcome = Rc::default();
-        let mut p = ImportPreview::new(&plan(), out);
-        p.handle_action(&Action::Key(Key::new(KeyCode::Down)));
-        p.handle_action(&Action::Key(Key::new(KeyCode::Char(' '))));
-        assert!(!p.selection().contains(&1));
     }
 }

@@ -679,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn options_map_the_logger_config() {
+    fn the_logger_config_shapes_the_stream_and_the_view() {
         let mut l = logger();
         l.tail = 250;
         let o = options(&l, false, Window::Tail);
@@ -699,18 +699,17 @@ mod tests {
 
         l.tail = -1;
         assert_eq!(options(&l, false, Window::Tail).tail_lines, None);
-    }
 
-    #[test]
-    fn configured_since_seconds_is_the_opening_window() {
-        let mut l = logger();
         assert_eq!(Window::from_config(&l), Window::Tail);
         l.since_seconds = 900;
         assert_eq!(Window::from_config(&l), Window::Last(900));
-    }
 
-    #[test]
-    fn view_config_maps_the_logger_config() {
+        l.log_buffer_size = 7;
+        assert_eq!(options(&l, false, Window::Tail).buffer, 7);
+        l.log_buffer_size = 0;
+        let fallback = LogOptions::default().buffer;
+        assert_eq!(options(&l, false, Window::Tail).buffer, fallback);
+
         let l = Logger {
             buffer: 42,
             show_time: true,
@@ -817,10 +816,8 @@ mod tests {
             },
         });
         assert!(matches!(a.take().status, Some(LogStatus::Ended { .. })));
-    }
 
-    #[test]
-    fn single_pod_lines_carry_only_the_container() {
+        // Lines of a single pod carry only the container.
         let mut a = LogAdapter::new(false);
         a.event(LogEvent::Line {
             source: src("web-1", "app"),
@@ -828,17 +825,5 @@ mod tests {
             text: "x".into(),
         });
         assert_eq!(a.take().lines[0].source, "app");
-    }
-
-    #[test]
-    fn log_buffer_size_sizes_the_stream_buffer() {
-        let mut l = Logger {
-            log_buffer_size: 7,
-            ..Logger::default()
-        };
-        assert_eq!(options(&l, false, Window::Tail).buffer, 7);
-        l.log_buffer_size = 0;
-        let fallback = LogOptions::default().buffer;
-        assert_eq!(options(&l, false, Window::Tail).buffer, fallback);
     }
 }

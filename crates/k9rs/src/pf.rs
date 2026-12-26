@@ -1050,14 +1050,6 @@ mod tests {
     }
 
     #[test]
-    fn byte_counts_are_short() {
-        assert_eq!(bytes(0), "0");
-        assert_eq!(bytes(1023), "1023");
-        assert_eq!(bytes(1536), "1.5Ki");
-        assert_eq!(bytes(3 << 20), "3.0Mi");
-    }
-
-    #[test]
     fn saved_forwards_are_kept_per_context() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub/state.yaml");

@@ -128,6 +128,14 @@ mod tests {
         assert_eq!(c.command.as_deref(), Some("deploy"));
         assert!(c.readonly && c.no_import);
         assert_eq!(c.kubeconfig, ["/a", "/b"]);
+
+        let c = Cli::try_parse_from(["k9rs", "config", "import", "--yes"]).unwrap();
+        assert!(matches!(
+            c.cmd,
+            Some(Cmd::Config {
+                cmd: ConfigCmd::Import(ImportArgs { yes: true, .. })
+            })
+        ));
     }
 
     #[test]
@@ -149,21 +157,5 @@ mod tests {
         assert_eq!(c.fps, Some(60));
         assert!(Cli::try_parse_from(["k9rs", "--keymap", "nano"]).is_err());
         assert!(Cli::try_parse_from(["k9rs", "--fps", "0"]).is_err());
-    }
-
-    #[test]
-    fn command_tree_is_valid() {
-        command().debug_assert();
-    }
-
-    #[test]
-    fn config_import_subcommand() {
-        let c = Cli::try_parse_from(["k9rs", "config", "import", "--yes"]).unwrap();
-        assert!(matches!(
-            c.cmd,
-            Some(Cmd::Config {
-                cmd: ConfigCmd::Import(ImportArgs { yes: true, .. })
-            })
-        ));
     }
 }

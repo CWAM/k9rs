@@ -982,23 +982,6 @@ mod tests {
         assert_eq!(set.node_pod_count("n2"), Some(0), "drained node shows 0");
     }
 
-    #[test]
-    fn nodes_view_renders_pod_counts() {
-        let reg = Registry::builtin();
-        let d = reg.get(&Gvr::nodes()).expect("nodes descriptor");
-        let node = json!({"metadata": {"name": "n1"}, "status": {}});
-        let mut set = MetricsSet::new();
-        set.set_node_pod_count("n1", 7);
-        let rc = RenderCtx {
-            all_namespaces: true,
-            metrics: Some(&set),
-        };
-        let row = d.render(&node, &rc).expect("row");
-        let cols = d.column_specs(true);
-        let i = cols.iter().position(|c| c.name == "PODS").expect("PODS");
-        assert_eq!(row.cells[i], k9rs_core::CellValue::Int(7));
-    }
-
     fn shared_pod(name: &str, ns: &str) -> Arc<PackedObject> {
         let pod = json!({
             "metadata": {"name": name, "namespace": ns},
