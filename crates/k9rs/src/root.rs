@@ -961,6 +961,20 @@ impl Root {
             {
                 return self.copy_name(&selection);
             }
+            KeyCode::Char('n') if plain && press.allows("table.copy_namespace") => {
+                match self.row_namespace(&selection, "table.copy_namespace") {
+                    Some(ns) => return self.copy(&format!("namespace {ns:?}"), &ns),
+                    None => None,
+                }
+            }
+            KeyCode::Char('w') if plain && press.allows("table.warp") => {
+                if let Some(namespace) = self.row_namespace(&selection, "table.warp") {
+                    self.snapshot();
+                    self.send_on_view(CtlMsg::Warp(namespace));
+                    return Vec::new();
+                }
+                None
+            }
             KeyCode::Char(c) if plain => self.related_intent(c, &press, &selection),
             _ => None,
         };
@@ -997,6 +1011,7 @@ impl Root {
                     Intent::ShowForwards => "Show port-forwards",
                     Intent::JumpOwner => "Jump owner",
                     Intent::ReplicaSets => "ReplicaSets",
+                    Intent::UsedBy => "Used by",
                 };
                 return vec![Action::Status(crate::actions::no_row(what))];
             }
@@ -1014,6 +1029,7 @@ impl Root {
             'f' => ("show_forwards", Intent::ShowForwards),
             'J' => ("jump_owner", Intent::JumpOwner),
             'z' => ("replicasets", Intent::ReplicaSets),
+            'u' => ("used_by", Intent::UsedBy),
             _ => return None,
         };
         let view = self.top_gvr()?;
@@ -1028,6 +1044,16 @@ impl Root {
             _ => view.resource.as_str(),
         };
         (press.allows(id) && self.keys.applies(id, resource)).then_some(intent)
+    }
+
+    /// The namespace of the selected row, where `id` works on it.
+    fn row_namespace(&self, selection: &Selection, id: &str) -> Option<String> {
+        let resource = &self.top_gvr()?.resource;
+        let row = selection.key.as_ref()?;
+        self.keys
+            .applies(id, resource)
+            .then(|| row.namespace.clone())
+            .flatten()
     }
 
     /// A key the user's files give a meaning to: it wins over the views' own

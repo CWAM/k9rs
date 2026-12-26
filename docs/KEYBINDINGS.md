@@ -70,7 +70,8 @@ drill-downs and object views are not) and opened again, instead.
 | `pageup`/`ctrl-b`, `pagedown`/`ctrl-f`, `ctrl-u` | page up, page down, half page up |
 | `left`, `right` | scroll columns |
 | `space`, `ctrl-space`, `ctrl-\` | mark, mark range, clear marks |
-| `w` / `ctrl-w` | wide columns |
+| `ctrl-w` | wide columns |
+| `n` / `w` | copy the row's namespace / show the whole kind in that namespace (namespaced kinds, k9s) |
 | `shift-n`, `shift-a`, `shift-s` | sort by name, age, status |
 | `shift-o` | sort by the selected column (k9s); again flips the direction |
 | `shift-c` | choose the columns: `space` shows or hides, `shift-j`/`shift-k` move, `r` goes back to the default, `enter` applies; remembered per kind |
@@ -81,6 +82,7 @@ drill-downs and object views are not) and opened again, instead.
 | `0`, `1`–`9` | all namespaces, favourite namespaces (namespaced kinds) |
 | `c` | copy the name (on nodes: cordon, unless read-only) |
 | `shift-x` | xray the selected object |
+| `r` (in `:ctx`) | rename the context ✎. This **writes your kubeconfig**: the dialog names the file, only the name (and `current-context`) changes, comments and layout stay, and the old file is kept as `<file>.bak`. Its k9rs settings and pin move with it. Refused when the file cannot be edited that safely |
 | `ctrl-o` | explain: browse the schema of the table's kind ([below](#explain)) |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
 | `shift-h` | hide or show completed pods (pod tables; remembered) |
@@ -99,6 +101,7 @@ command palette.
 | `d` | describe | any |
 | `x` | decode | secrets |
 | `o` | show the node the pod runs on | pods |
+| `u` | used by: the workloads (and pods no controller owns) that use it; `enter` goes to one | configmaps, secrets, serviceaccounts, persistentvolumeclaims, priorityclasses |
 | `f` | show the port-forwards (`:pf`), when the object has one | pods, containers, services, deployments, statefulsets, daemonsets, replicasets |
 | `shift-j` | jump to the owner (the controlling one when there are several) | any object with `ownerReferences` |
 | `z` | replica sets of the deployment | deployments |
@@ -311,11 +314,7 @@ Not in k9rs:
 
 | k9s key | Does in k9s | Instead |
 |---|---|---|
-| `u` on service accounts, configmaps, secrets, claims, priority classes | used by | `:xray` |
-| `n` | copy the namespace | `c` copies the name |
-| `w` | warp to the row's namespace | `:pods <namespace>`, `0`–`9` |
 | `u` on namespaces | use the namespace | `enter` |
-| `r` on contexts | rename | edit the kubeconfig |
 | `b` on services | benchmark | |
 | `ctrl-r` | refresh | tables are watched |
 
@@ -360,9 +359,9 @@ prompts and dialogs are not remappable.
 | Section | Action ids |
 |---|---|
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
-| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets` |
+| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets`, `used_by` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
-| `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
+| `table` | `table.events`, `node.debug`, `table.copy`, `table.copy_namespace`, `table.warp`, `context.rename`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.mark`, `xray.mark_range`, `xray.mark_clear`, `xray.collapse`, `table.enter` |

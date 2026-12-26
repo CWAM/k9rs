@@ -178,6 +178,7 @@ pub static ACTIONS: &[ActionDef] = &[
         "get",
     ),
     def("jump_owner", "Jump owner", &["shift-j"], C::Yaml, "get"),
+    def("used_by", "Used by", &["u"], C::Yaml, "get").on(crate::usedby::USED_BY),
     def("replicasets", "ReplicaSets", &["z"], C::Yaml, "get").on(&["deployments"]),
 ];
 

@@ -102,6 +102,9 @@ const TABLE: Fixed = &[
     ("table.events", &["shift-e"]),
     ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
+    ("table.copy_namespace", &["n"]),
+    ("table.warp", &["w"]),
+    ("context.rename", &["r"]),
     ("table.xray", &["shift-x"]),
     ("table.explain", &["ctrl-o"]),
     ("table.warnings", &["shift-w"]),
@@ -460,6 +463,19 @@ impl Keys {
         if id == "node.debug" {
             return resource == "nodes";
         }
+        if id == "context.rename" {
+            return resource == "contexts";
+        }
+        // `n` is a release's notes.
+        if matches!(id, "table.copy_namespace" | "table.warp") {
+            return !matches!(resource, "releases" | "contexts" | "aliases" | "help");
+        }
+        if resource.starts_with("used-by(") {
+            return !ACTIONS.iter().any(|a| a.id == id);
+        }
+        if id == "used_by" {
+            return k9rs_resources::usedby::USED_BY.contains(&resource);
+        }
         if id == ids::HIDE_COMPLETED {
             return resource == "pods";
         }
@@ -494,7 +510,7 @@ impl Keys {
                 .kinds
                 .keys()
                 .map(String::as_str)
-                .chain(["releases", "portforwards"])
+                .chain(["releases", "portforwards", "contexts"])
                 .any(|r| self.applies(a.id, r) && self.applies(b.id, r))
     }
 

@@ -20,7 +20,7 @@ use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
 use k9rs_resources::{describe, sanitize, strip_managed_fields};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
-use k9rs_tui::{DialogValue, PickerDialog, Theme};
+use k9rs_tui::{DialogValue, KeyHint, PickerDialog, Theme};
 use serde_json::Value;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
@@ -59,6 +59,8 @@ mod pins;
 mod reapply;
 mod recall;
 mod related;
+mod rename;
+mod used_by;
 use extras::Extra;
 mod settings;
 mod version;
@@ -229,6 +231,8 @@ enum Special {
     Mixed,
     /// The events of one object.
     Events,
+    /// What uses one object (`u`).
+    UsedBy,
 }
 
 enum ViewKind {
@@ -655,6 +659,7 @@ impl AppController {
                 }
             }
             CtlMsg::LogWindow(w) => self.restart_logs(w),
+            CtlMsg::Warp(namespace) => self.warp(namespace),
         }
     }
 
@@ -675,6 +680,18 @@ impl AppController {
     async fn key(&mut self, press: Press, selection: Selection) {
         let key = press.key;
         if press.builtin && self.extra_key(&press, &selection).await {
+            return;
+        }
+        if self
+            .views
+            .last()
+            .is_some_and(|v| v.special == Special::Contexts)
+            && key == Key::new(KeyCode::Char('r'))
+            && press.allows("context.rename")
+        {
+            if let Some(row) = selection.key {
+                self.rename_context(row.name);
+            }
             return;
         }
         if matches!(self.views.last().map(|v| &v.kind), Some(ViewKind::Tree)) {
@@ -1444,6 +1461,16 @@ impl AppController {
             }
         }
         self.push_static("contexts", Special::Contexts, cols, rows);
+        let rename = self
+            .svc
+            .keys()
+            .first(crate::keys::Scope::Table, "context.rename");
+        if let (Some(key), Some(view)) = (rename, self.views.last()) {
+            self.ui(UiCmd::Hints {
+                view: view.view_gvr.clone(),
+                hints: vec![KeyHint::new(key, "rename")],
+            });
+        }
     }
 
     fn push_aliases(&mut self) {
@@ -1692,6 +1719,23 @@ impl AppController {
             ));
     }
 
+    /// `w` (k9s): all of the top table's kind in the row's namespace, on a
+    /// fresh stack.
+    fn warp(&mut self, namespace: String) {
+        let Some(top) = self.views.last() else { return };
+        if top.special != Special::None || top.containers_of.is_some() {
+            return;
+        }
+        let gvr = top.gvr.clone();
+        if !self.namespaced(&gvr) {
+            return;
+        }
+        let scope = Scope::Namespace(namespace);
+        self.use_namespace(scope.clone());
+        self.reset_views();
+        self.open_table(gvr, scope, RowFilter::None, None, None);
+    }
+
     async fn set_namespace(&mut self, ns: NsArg) {
         self.use_active(ns.into());
         self.send_header(Rbac::Unknown);
@@ -1910,6 +1954,16 @@ impl AppController {
                 }
                 return;
             }
+            Special::UsedBy => {
+                // The key is `<gvr>|ns/name`, split above.
+                if let Some(kind) = row_kind
+                    && intent == Intent::Drill
+                    && let Some((ns, name)) = key.split_once('/')
+                {
+                    self.open_user(kind, ns, name);
+                }
+                return;
+            }
             Special::Events | Special::Mixed | Special::None => {}
         }
         let (ns, name) = match key.split_once('/') {
@@ -2083,6 +2137,7 @@ impl AppController {
                 self.show_forwards(&gvr, &obj, in_containers.then_some(name.as_str()));
             }
             Intent::JumpOwner => self.jump_owner(&obj).await,
+            Intent::UsedBy => self.used_by(&gvr, &obj),
             Intent::ReplicaSets => self.show_replica_sets(&obj).await,
         }
     }

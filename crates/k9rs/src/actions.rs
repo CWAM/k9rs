@@ -66,7 +66,12 @@ pub fn table_keymap() -> Keymap {
 pub fn table_keymap_for(preset: Preset) -> Keymap {
     let mut over: HashMap<String, Vec<KeySpec>> = HashMap::new();
     over.insert(ids::HALF_DOWN.to_owned(), Vec::new());
-    for (id, key) in [(ids::RIGHT, "right"), (ids::LEFT, "left")] {
+    // `w` warps to the row's namespace; wide columns are `ctrl-w`, as in k9s.
+    for (id, key) in [
+        (ids::RIGHT, "right"),
+        (ids::LEFT, "left"),
+        (ids::TOGGLE_WIDE, "ctrl-w"),
+    ] {
         if let Ok(spec) = key.parse() {
             over.insert(id.to_owned(), vec![spec]);
         }
@@ -652,6 +657,7 @@ const IMPLEMENTED: &[&str] = &[
     "jump_owner",
     "replicasets",
     "sanitize",
+    "used_by",
 ];
 
 /// The `gvr_string` plugin scopes match against.

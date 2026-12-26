@@ -42,6 +42,7 @@ pub mod strip;
 pub mod table;
 pub mod template;
 pub mod tree;
+pub mod usedby;
 
 pub use actions::{
     ActionDef, ActionState, Confirm, DisabledReason, available_actions, high_blast_radius,
