@@ -45,6 +45,11 @@ pub struct ReflectorConfig {
     /// Serve namespaced subscribers from a cluster-wide watch when RBAC allows.
     /// Default `true`.
     pub prefer_cluster_wide: bool,
+    /// How long past the retry delay a synced watch that failed must go without
+    /// another error to count as live again. A watch resumed on a quiet
+    /// resource says nothing, so silence is the only sign. Default 20 s, longer
+    /// than a request may take to fail.
+    pub recovery_quiet: Duration,
 }
 
 impl Default for ReflectorConfig {
@@ -53,6 +58,7 @@ impl Default for ReflectorConfig {
             grace_period: Duration::from_secs(30),
             streaming_lists: false,
             prefer_cluster_wide: true,
+            recovery_quiet: Duration::from_secs(20),
         }
     }
 }
@@ -619,8 +625,24 @@ pub(crate) fn is_forbidden(e: &watcher::Error) -> bool {
 }
 
 async fn pump(weak: Weak<Inner>, mut stream: EvStream, key: WatchKey) {
-    while let Some(item) = stream.next().await {
+    // Set after an error: how long silence has to last to mean "watching again".
+    let mut quiet = None;
+    loop {
+        let item = match quiet {
+            Some(wait) => match tokio::time::timeout(wait, stream.next()).await {
+                Ok(item) => item,
+                Err(_) => {
+                    quiet = None;
+                    let Some(inner) = weak.upgrade() else { return };
+                    on_recovered(&inner, &key);
+                    continue;
+                }
+            },
+            None => stream.next().await,
+        };
+        let Some(item) = item else { return };
         let Some(inner) = weak.upgrade() else { return };
+        quiet = None;
         let keep_going = match item {
             Ok(ev) => on_event(&inner, &key, ev),
             Err(e) if is_forbidden(&e) => {
@@ -630,7 +652,9 @@ async fn pump(weak: Weak<Inner>, mut stream: EvStream, key: WatchKey) {
             }
             Err(e) => {
                 tracing::warn!(gvr = %key.gvr, error = %e, "watch error");
-                on_error(&inner, &key)
+                let attempt = on_error(&inner, &key);
+                quiet = attempt.map(|n| retry_delay(n) + inner.cfg.recovery_quiet);
+                attempt.is_some()
             }
         };
         if !keep_going {
@@ -639,15 +663,29 @@ async fn pump(weak: Weak<Inner>, mut stream: EvStream, key: WatchKey) {
     }
 }
 
-fn on_error(inner: &Arc<Inner>, key: &WatchKey) -> bool {
+/// The longest the watcher's backoff (with its jitter) waits before retry `attempt`.
+fn retry_delay(attempt: u32) -> Duration {
+    let doubled = Duration::from_millis(800) * 2u32.pow(attempt.saturating_sub(1).min(6));
+    doubled.min(Duration::from_secs(30)) * 2
+}
+
+/// The attempt number, or `None` when the watch is gone.
+fn on_error(inner: &Arc<Inner>, key: &WatchKey) -> Option<u32> {
     let mut st = inner.lock();
-    let Some(w) = st.watches.get_mut(key) else {
-        return false;
-    };
+    let w = st.watches.get_mut(key)?;
     w.failures += 1;
     let attempt = w.failures;
     w.set_conn(ConnState::Reconnecting { attempt });
-    true
+    Some(attempt)
+}
+
+/// No error since the retry was due. A watch that never listed stays as it is.
+fn on_recovered(inner: &Arc<Inner>, key: &WatchKey) {
+    let mut st = inner.lock();
+    if let Some(w) = st.watches.get_mut(key).filter(|w| w.synced) {
+        w.failures = 0;
+        w.set_conn(ConnState::Live);
+    }
 }
 
 /// Apply a watcher event to the store and fan it out. Returns `false` when the
