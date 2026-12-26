@@ -175,8 +175,8 @@ pub async fn dialog(env: &CopyEnv, io: &Io, ns: &str, pod: &str, selected: Optio
 
 /// Check, pick a container if needed, and copy with progress in the flash line.
 pub async fn run(env: &CopyEnv, io: &Io, t: Transfer) {
-    if env.read_only {
-        return io.error("read-only mode: copying files is disabled");
+    if !io.writable(env.read_only, "copying files") {
+        return;
     }
     let ns = t.remote.ns.clone().unwrap_or_else(|| env.namespace.clone());
     let pod = t.remote.pod.clone();
@@ -220,6 +220,9 @@ pub async fn run(env: &CopyEnv, io: &Io, t: Transfer) {
     } else {
         format!("{} → {remote}", local.display())
     };
+    if !io.writable(env.read_only, "copying files") {
+        return;
+    }
     // Keys are held so that Esc means "cancel the copy".
     io.hold_keys();
     let done = Arc::new(AtomicU64::new(0));

@@ -286,8 +286,7 @@ pub(crate) async fn running_pod(
     pod: &str,
     what: &str,
 ) -> Option<Value> {
-    if ctx.read_only {
-        io.error(format!("read-only mode: {what} is disabled"));
+    if !io.writable(ctx.read_only, what) {
         return None;
     }
     let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
@@ -334,6 +333,9 @@ pub async fn open(
             None => return,
         },
     };
+    if !io.writable(ctx.read_only, mode.label()) {
+        return;
+    }
     // Whatever is typed while connecting is not for the table.
     io.hold_keys();
     let command = match mode {
@@ -639,8 +641,8 @@ fn node_pod_config(ctx: &ViewCtx, kind: NodePod) -> ShellPodConfig {
 
 async fn node_session(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str, kind: NodePod) {
     let what = kind.label();
-    if ctx.read_only {
-        return io.error(format!("read-only mode: {what} is disabled"));
+    if !io.writable(ctx.read_only, what) {
+        return;
     }
     if !node_shell_enabled(ctx) {
         return io.error(format!(
@@ -675,7 +677,7 @@ async fn node_session(ctx: &ViewCtx, rt: &Runtime, io: &Io, node: &str, kind: No
         NodePod::Debug => "Node debug",
     };
     let confirm = TypeNameDialog::new(title, lines, node.to_owned());
-    if io.ask(confirm).await.is_none() {
+    if io.ask(confirm).await.is_none() || !io.writable(ctx.read_only, what) {
         return;
     }
     // Esc cancels: the pod is then deleted again without opening the shell.

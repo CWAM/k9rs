@@ -35,8 +35,8 @@ pub struct CmdEnv {
 
 /// Run `:create`, `:apply` or `:cp` in the background.
 pub fn command(env: CmdEnv, rt: Runtime, io: Io, verb: &str, args: &str) {
-    if env.read_only {
-        return io.error(format!("read-only mode: :{verb} is disabled"));
+    if !io.writable(env.read_only, &format!(":{verb}")) {
+        return;
     }
     let args = args.trim().to_owned();
     match verb {
@@ -105,7 +105,7 @@ async fn apply_file(env: &CmdEnv, io: &Io, path: &str) {
         Err(e) => return io.error(format!("{path}: {e}")),
     };
     // The context may have been switched while reading.
-    if io.stale() {
+    if io.stale() || !io.writable(env.read_only, ":apply") {
         return;
     }
     let resolve = resolver(&env.discovery);
@@ -117,8 +117,8 @@ async fn apply_file(env: &CmdEnv, io: &Io, path: &str) {
 
 /// `ctrl-n` in a resource table: create an object of the table's kind.
 pub async fn from_table(ctx: &ViewCtx, rt: &Runtime, io: &Io) {
-    if ctx.read_only {
-        return io.error("read-only mode: create is disabled");
+    if !io.writable(ctx.read_only, "create") {
+        return;
     }
     let env = CmdEnv {
         client: ctx.client.clone(),
@@ -200,6 +200,9 @@ async fn create(env: &CmdEnv, rt: &Runtime, io: &Io, gvr: &Gvr) {
         }
         reopened = false;
         if io.stale() {
+            break (false, "create cancelled".into());
+        }
+        if !io.writable(env.read_only, "create") {
             break (false, "create cancelled".into());
         }
         let resolve = resolver(&env.discovery);

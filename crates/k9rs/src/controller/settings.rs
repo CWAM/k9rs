@@ -229,9 +229,16 @@ impl AppController {
                 themes.invert = config.ui.invert;
                 themes.rules.clone_from(&config.k9rs.skins);
             }
-            if read_only != config.read_only {
-                self.apply_context_read_only(self.context_read_only);
-            }
+            // The context's file may have changed too; one that cannot be read
+            // (often half-written) keeps what it said before.
+            let context = match (&self.live, &self.cfg.config_dir) {
+                (Some(l), Some(dir)) => {
+                    k9rs_config::load_context_config(dir, &l.cluster, &l.context)
+                        .map_or(self.context_read_only, |c| c.and_then(|c| c.read_only))
+                }
+                _ => self.context_read_only,
+            };
+            self.reload_read_only(read_only, context);
         }
         problems.extend(self.cfg.key_problems.iter().cloned());
         let changed = problems != self.cfg.problems;

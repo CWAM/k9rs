@@ -522,7 +522,7 @@ pub async fn mutate(io: Io, rt: Runtime, m: Mutation) {
             .await
             .is_some(),
     };
-    if !confirmed {
+    if !confirmed || !io.writable(false, "helm changes") {
         return;
     }
     let kubeconfig = m.kubeconfig;

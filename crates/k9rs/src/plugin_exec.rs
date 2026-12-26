@@ -290,6 +290,10 @@ pub async fn run_plugin(ctx: &ViewCtx, rt: &Runtime, io: &Io, name: &str, sel: &
         }
     }
 
+    if spec.dangerous && !io.writable(ctx.read_only, &format!("plugin {name}")) {
+        return;
+    }
+
     // 5. Run. A long run must not hold the keyboard.
     io.idle();
     execute(rt, io, name, spec).await;

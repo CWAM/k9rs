@@ -116,6 +116,9 @@ pub async fn open(
             .and_then(|p| p.parse().ok())
             .unwrap_or_default(),
     };
+    if !io.writable(ctx.read_only, "debug") {
+        return;
+    }
     // Esc stops waiting and does not attach.
     io.hold_keys();
     let name = match add_debug_container(&ctx.client, ns, pod, &spec).await {

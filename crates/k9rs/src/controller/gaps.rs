@@ -197,11 +197,38 @@ impl AppController {
             .then_some("the configuration sets readOnly: true")
     }
 
-    /// The mode a freshly connected context starts in: `--readonly`, else the
-    /// context's `readOnly`, else the global setting (as k9s).
+    /// The mode a freshly connected context starts in.
     pub(super) fn apply_context_read_only(&mut self, context: Option<bool>) {
         self.context_read_only = context;
-        let on = self.cfg.cli_read_only || context.unwrap_or(self.cfg.state.read_only);
+        let on = self.configured_read_only(context, self.cfg.state.read_only);
+        self.switch_read_only(on);
+    }
+
+    fn configured_read_only(&self, context: Option<bool>, global: bool) -> bool {
+        k9rs_config::read_only_mode(self.cfg.cli_read_only, context, global)
+    }
+
+    /// Apply a re-read configuration (`global` is the old `readOnly`). Only a
+    /// change of what is configured switches the mode: a `:readonly` typed
+    /// since stays.
+    pub(super) fn reload_read_only(&mut self, global: bool, context: Option<bool>) {
+        let before = self.configured_read_only(self.context_read_only, global);
+        let after = self.configured_read_only(context, self.cfg.state.read_only);
+        self.context_read_only = context;
+        if before != after && after != self.state.read_only {
+            self.set_read_only(after);
+        }
+    }
+
+    /// The one place the mode changes: connect, reload and `:readonly`.
+    fn switch_read_only(&mut self, on: bool) {
+        self.svc
+            .read_only_gate()
+            .store(on, std::sync::atomic::Ordering::SeqCst);
+        // A half-answered action dialog must not survive switching writes off.
+        if on {
+            self.svc.reset();
+        }
         self.state.read_only = on;
         self.ui(UiCmd::ReadOnly(on));
     }
@@ -240,13 +267,7 @@ impl AppController {
 
     /// Switch the mode and refresh what depends on it.
     pub(super) fn set_read_only(&mut self, on: bool) {
-        self.tree_read_only.store(on, Ordering::Relaxed);
-        // A half-answered action dialog must not survive switching writes off.
-        if on {
-            self.svc.reset();
-        }
-        self.state.read_only = on;
-        self.ui(UiCmd::ReadOnly(on));
+        self.switch_read_only(on);
         self.send_header(Rbac::Unknown);
         if let Some(ctx) = self.view_ctx() {
             let view = ctx.view_gvr.clone();

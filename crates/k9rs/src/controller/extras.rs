@@ -472,10 +472,8 @@ impl AppController {
             access: live.access.clone(),
             registry: self.cfg.registry.clone(),
         });
-        self.tree_read_only
-            .store(self.state.read_only, Ordering::Relaxed);
         let view = TreeView::new(Vec::new())
-            .with_read_only(self.tree_read_only.clone())
+            .with_read_only(self.svc.read_only_gate())
             .with_theme(self.cfg.theme.clone())
             .with_note(limits.note.clone());
         let tree = SharedTree::new(view);

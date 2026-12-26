@@ -365,7 +365,6 @@ pub struct AppController {
     /// Where the file watchers report, to start them again on new files.
     watch_tx: Option<tokio::sync::mpsc::UnboundedSender<CtlMsg>>,
     /// Read-only mode as the `:xray` footers see it.
-    tree_read_only: Arc<std::sync::atomic::AtomicBool>,
     /// Refreshes the open YAML or describe view (`liveViewAutoRefresh`).
     live_refresh: Option<tokio::time::Interval>,
     /// When credentials were last re-requested.
@@ -399,6 +398,8 @@ impl AppController {
         };
         let problems = [cfg.problems.clone(), cfg.user_problems.clone()].concat();
         let svc = ActionService::new(ui.clone(), actions.clone(), Runtime::default());
+        svc.read_only_gate()
+            .store(state.read_only, std::sync::atomic::Ordering::SeqCst);
         Self {
             cfg,
             ui,
@@ -434,7 +435,6 @@ impl AppController {
             context_logo: String::new(),
             config_watcher: None,
             watch_tx: None,
-            tree_read_only: Arc::default(),
             live_refresh: None,
             marks: watch::Sender::new(Arc::default()),
         }

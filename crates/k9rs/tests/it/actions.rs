@@ -133,6 +133,14 @@ fn no_extra() -> Handler {
 }
 
 async fn harness(read_only: bool, deny: &[(&str, &str)], extra: Handler) -> Harness {
+    harness_with(deny, extra, |cfg| cfg.state.read_only = read_only).await
+}
+
+async fn harness_with(
+    deny: &[(&str, &str)],
+    extra: Handler,
+    set_up: impl FnOnce(&mut ControllerConfig),
+) -> Harness {
     let (client, handle) = mock_client();
     let deny: Deny = Arc::new(Mutex::new(
         deny.iter()
@@ -145,7 +153,7 @@ async fn harness(read_only: bool, deny: &[(&str, &str)], extra: Handler) -> Harn
     let (ctl_tx, ctl_rx) = unbounded_channel();
     let mut cfg = ControllerConfig::new(Kubeconfigs::load::<&str>(&[]).unwrap());
     cfg.namespace = Some(k9rs::command::NsArg::Named("default".into()));
-    cfg.state.read_only = read_only;
+    set_up(&mut cfg);
     let mut ctl = AppController::new(cfg, ui_tx, act_tx);
     ctl.attach(ClusterSession::from_client(client), false)
         .await
@@ -288,6 +296,48 @@ async fn read_only_mode_blocks_mutating_keys_with_a_flash() {
     assert!(h.requests(Method::DELETE).is_empty());
     // And the hints do not advertise mutating keys.
     assert!(!h.screen().contains("<ctrl-d>"));
+}
+
+/// ARC-1: a reload that switches read-only on, by either config file, also ends
+/// the action dialogs that were open, as `:readonly on` does.
+#[tokio::test]
+async fn a_reload_to_read_only_voids_an_open_delete_dialog() {
+    for file in ["config.yaml", "clusters/default/default/config.yaml"] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/k9rs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = k9rs_config::Env::new(k9rs_config::Os::Linux, home.path());
+        let mut h = harness_with(&[], no_extra(), |cfg| {
+            cfg.config_dir = Some(dir.clone());
+            cfg.source = Some(k9rs::controller::ConfigSource {
+                env,
+                cli: k9rs_config::CliOverrides::default(),
+            });
+        })
+        .await;
+        h.open("po", "web-1").await;
+        h.press(Key::ctrl('d'));
+        h.settle("the delete dialog", |h| h.root.has_dialog()).await;
+
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "k9s:\n  readOnly: true\n").unwrap();
+        h.ctl.handle(CtlMsg::ConfigChanged).await;
+        h.pump().await;
+
+        h.press(Key::new(KeyCode::Left)); // Cancel -> Delete
+        h.press(enter());
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            h.pump().await;
+        }
+        assert!(h.requests(Method::DELETE).is_empty(), "{file}");
+        h.press(Key::ctrl('d'));
+        h.settle("the read-only flash", |h| {
+            h.screen().contains("read-only mode")
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

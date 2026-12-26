@@ -216,6 +216,8 @@ pub struct Io {
     epoch: Arc<AtomicU64>,
     /// The session this `Io` belongs to.
     born: u64,
+    /// The live read-only switch, shared by every flow.
+    gate: Arc<AtomicBool>,
     /// This flow has told the root to hold keys back ([`UiCmd::Busy`]).
     busy: Arc<AtomicBool>,
 }
@@ -239,6 +241,7 @@ impl Io {
             broker: Arc::default(),
             epoch: Arc::default(),
             born: 0,
+            gate: Arc::default(),
             busy: Arc::default(),
         }
     }
@@ -261,6 +264,18 @@ impl Io {
 
     pub(crate) fn stale(&self) -> bool {
         self.born != self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// The one read-only gate: every flow that changes the cluster asks it
+    /// right before it does, after its last dialog. `read_only` is what the
+    /// flow was started with; the live switch counts too. `false`, with the
+    /// reason shown, when `what` may not run.
+    pub fn writable(&self, read_only: bool, what: &str) -> bool {
+        let locked = read_only || self.gate.load(Ordering::SeqCst);
+        if locked {
+            self.error(format!("read-only mode: {what} is disabled"));
+        }
+        !locked
     }
 
     /// Show `dialog` and wait for the answer; `None` when cancelled.
@@ -700,6 +715,12 @@ impl ActionService {
             io: Io::new(ui, actions),
             rt,
         }
+    }
+
+    /// The switch [`Io::writable`] reads. The controller owns its value; the
+    /// xray tree shares it.
+    pub fn read_only_gate(&self) -> Arc<AtomicBool> {
+        self.io.gate.clone()
     }
 
     /// What suspends the UI.
@@ -1228,6 +1249,9 @@ async fn run_action(ctx: &ViewCtx, rt: &Runtime, io: &Io, def: &ActionDef, sel: 
 }
 
 async fn edit(ctx: &ViewCtx, rt: &Runtime, io: &Io, t: &Target) {
+    if !io.writable(ctx.read_only, "edit") {
+        return;
+    }
     let ns = t.ns.as_deref();
     let obj = match ctx.object(ns, &t.name).await {
         Ok(o) => (*o).clone(),
@@ -1304,6 +1328,9 @@ async fn delete(io: &Io, groups: &[Group<'_>], skipped: &[String]) {
             return;
         }
     }
+    if !io.writable(groups.iter().any(|(c, _)| c.read_only), "delete") {
+        return;
+    }
     let mut results = Vec::new();
     for (ctx, ts) in groups {
         for t in ts {
@@ -1327,7 +1354,8 @@ async fn simple_confirm(
         lines.push(note.to_owned());
     }
     let d = ConfirmDialog::new(def.label, lines);
-    if io.ask(d).await.is_none() {
+    if io.ask(d).await.is_none() || !io.writable(groups.iter().any(|(c, _)| c.read_only), def.label)
+    {
         return;
     }
     let mut results = Vec::new();
@@ -1376,6 +1404,9 @@ async fn scale(ctx: &ViewCtx, io: &Io, t: &Target) {
     let Some(n) = v.field("replicas").and_then(|s| s.parse::<i32>().ok()) else {
         return io.error("replicas must be a whole number");
     };
+    if !io.writable(ctx.read_only, "scale") {
+        return;
+    }
     let r = ops::scale(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, n).await;
     io.report(&r);
 }
@@ -1438,6 +1469,9 @@ async fn set_image(ctx: &ViewCtx, io: &Io, t: &Target) {
     let (Some(c), Some(image)) = (v.field("container"), v.field("image")) else {
         return;
     };
+    if !io.writable(ctx.read_only, "set image") {
+        return;
+    }
     let r = ops::set_image(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, c, image).await;
     io.report(&r);
 }
@@ -1463,6 +1497,9 @@ async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
             .field("revision")
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        if !io.writable(ctx.read_only, "rollback") {
+            return;
+        }
         ops::undo_deployment(&ctx.client, &ns, &t.name, rev).await
     } else {
         let d = ConfirmDialog::new(
@@ -1472,7 +1509,7 @@ async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
                 t.label()
             )],
         );
-        if io.ask(d).await.is_none() {
+        if io.ask(d).await.is_none() || !io.writable(ctx.read_only, "rollback") {
             return;
         }
         ops::rollback_replicaset(&ctx.client, &ns, &t.name).await
@@ -1489,6 +1526,9 @@ async fn suspend(ctx: &ViewCtx, io: &Io, t: &Target) {
         .pointer("/spec/suspend")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    if !io.writable(ctx.read_only, "suspend") {
+        return;
+    }
     let r = ops::cronjob_suspend(
         &ctx.client,
         t.ns.as_deref().unwrap_or_default(),
@@ -1561,7 +1601,7 @@ async fn drain(ctx: &ViewCtx, io: &Io, t: &Target) {
         vec![format!("Evict every pod from node {}.", t.name)],
         t.name.clone(),
     );
-    if io.ask(d).await.is_none() {
+    if io.ask(d).await.is_none() || !io.writable(ctx.read_only, "drain") {
         return;
     }
     run_drain(&ctx.client, io, &t.name, &opts).await;

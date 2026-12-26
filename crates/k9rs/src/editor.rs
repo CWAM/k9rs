@@ -258,6 +258,10 @@ impl Session {
             if unchanged_draft && !confirm_draft(io, "Apply").await {
                 return End::Status("edit cancelled".into());
             }
+            // The mode may have changed while the editor was open.
+            if !io.writable(false, "edit") {
+                return End::Status("edit cancelled".into());
+            }
             self.reopened = false;
             let apply = |force_conflicts| {
                 let opts = ApplyOpts {
@@ -289,10 +293,12 @@ impl Session {
                     .with_selected(1);
                     match io.ask(picker).await {
                         // Apply again without reopening the editor.
-                        Some(DialogValue::Picked(0)) => match apply(true).await {
-                            Ok(out) => return End::Done(out.message),
-                            Err(e) => return End::Error(e.to_string()),
-                        },
+                        Some(DialogValue::Picked(0)) if io.writable(false, "edit") => {
+                            match apply(true).await {
+                                Ok(out) => return End::Done(out.message),
+                                Err(e) => return End::Error(e.to_string()),
+                            }
+                        }
                         Some(DialogValue::Picked(1)) => self.working = cleaned,
                         _ => return End::Status("edit cancelled".into()),
                     }
