@@ -86,6 +86,13 @@ fn sandbox(os: Os) -> Sandbox {
     }
 }
 
+/// The default ticks plus every kubeconfig, which are not ticked by default.
+fn with_kubeconfigs(plan: &k9rs_config::import::ImportPlan) -> std::collections::BTreeSet<usize> {
+    let mut sel = plan.default_selection();
+    sel.extend((0..plan.items.len()).filter(|i| plan.items[*i].kind == ItemKind::Kubeconfig));
+    sel
+}
+
 fn run_import(
     env: &Env,
 ) -> (
@@ -94,8 +101,7 @@ fn run_import(
 ) {
     let d = discover(env);
     let plan = plan_import(&d);
-    let sel = plan.default_selection();
-    let rep = apply_import(&plan, &sel);
+    let rep = apply_import(&plan, &with_kubeconfigs(&plan));
     (plan, rep)
 }
 
@@ -333,7 +339,7 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
             .iter()
             .all(|i| i.kind == ItemKind::Kubeconfig && i.action == Action::Reference)
     );
-    let rep = apply_import(&plan, &plan.default_selection());
+    let rep = apply_import(&plan, &with_kubeconfigs(&plan));
     assert!(rep.failed.is_empty());
     let cfg = K9rsConfig::load_dir(Some(&sb.home.join(".config/k9rs"))).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
@@ -342,12 +348,17 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
             .kubeconfigs
             .contains(&"~/.kube/prod.yaml".to_owned())
     );
+    // The merge order: the default file first (its `current-context` wins, as
+    // for kubectl), the `$KUBECONFIG` files of that day last.
+    assert_eq!(cfg.k9rs.kubeconfigs[0], "~/.kube/config");
+    assert_eq!(cfg.k9rs.kubeconfigs[5], "~/b.kubeconfig");
+    assert!(plan.default_selection().is_empty());
     let all = fs::read_to_string(sb.home.join(".config/k9rs/config.yaml")).unwrap();
     assert!(!all.contains("SECRET-TOKEN"));
     assert!(!sb.home.join(".config/k9rs/.kube").exists());
 
     // re-import is idempotent (no duplicates)
-    let rep = apply_import(&plan, &plan.default_selection());
+    let rep = apply_import(&plan, &with_kubeconfigs(&plan));
     assert!(rep.failed.is_empty());
     let cfg = K9rsConfig::load_dir(Some(&sb.home.join(".config/k9rs"))).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
@@ -492,4 +503,58 @@ fn env_and_cli_layering() {
     assert_eq!(c.k9rs.fps, 10);
     assert!(!c.read_only);
     assert!(K9rsConfig::load(&sandbox(Os::Linux).env).first_run);
+}
+
+#[test]
+fn update_leaves_unchanged_sources_alone_and_backs_up_what_it_replaces() {
+    let sb = sandbox(Os::Linux);
+    let k9s = sb.home.join(".config/k9s");
+    write(
+        &k9s.join("aliases.yaml"),
+        "aliases:\n  dd: apps/v1/deployments\n",
+    );
+    write(&k9s.join("hotkeys.yaml"), "hotKeys: {}\n");
+    let (_, rep) = run_import(&sb.env);
+    assert!(rep.backups.is_empty(), "{:?}", rep.backups);
+    let dest = sb.home.join(".config/k9rs");
+    // Edited in k9rs since; only the hotkeys change in k9s.
+    write(&dest.join("aliases.yaml"), "aliases:\n  mine: v1/pods\n");
+    write(&dest.join("hotkeys.yaml"), "hotKeys: {}\n# mine\n");
+    write(&k9s.join("hotkeys.yaml"), "hotKeys: {}\n# theirs\n");
+
+    let plan = plan_import(&discover(&sb.env));
+    let lock = ImportLock::load(&dest).unwrap();
+    let sel = k9rs_config::import::update_selection(&plan, lock.as_ref());
+    let rep = apply_import(&plan, &sel);
+    let read = |n: &str| fs::read_to_string(dest.join(n)).unwrap();
+    assert!(read("aliases.yaml").contains("mine"), "source unchanged");
+    assert!(read("hotkeys.yaml").contains("theirs"));
+    assert_eq!(rep.backups, [dest.join("hotkeys.yaml.bak")]);
+    assert!(read("hotkeys.yaml.bak").contains("mine"));
+
+    // A second replacement does not lose the first copy.
+    write(&k9s.join("hotkeys.yaml"), "hotKeys: {}\n# again\n");
+    let plan = plan_import(&discover(&sb.env));
+    let rep = apply_import(&plan, &plan.default_selection());
+    assert!(
+        rep.backups.contains(&dest.join("hotkeys.yaml.bak.1")),
+        "{:?}",
+        rep.backups
+    );
+    assert!(read("hotkeys.yaml.bak").contains("mine"));
+}
+
+#[test]
+fn a_skipped_import_is_remembered() {
+    let sb = sandbox(Os::Linux);
+    let dest = sb.home.join(".config/k9rs");
+    k9rs_config::import::mark_skipped(&dest).unwrap();
+    let loaded = K9rsConfig::load(&sb.env);
+    assert!(!loaded.first_run);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(loaded.config, K9rsConfig::default());
+    // It never replaces a config file.
+    write(&dest.join("config.yaml"), "k9rs:\n  fps: 90\n");
+    k9rs_config::import::mark_skipped(&dest).unwrap();
+    assert_eq!(K9rsConfig::load(&sb.env).config.k9rs.fps, 90);
 }

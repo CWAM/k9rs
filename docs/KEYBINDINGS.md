@@ -336,7 +336,7 @@ prompts and dialogs are not remappable.
 | `screenDumpDir` | where `s` in a log view and `ctrl-s` on a table save (`<dir>/<cluster>/<context>/`) |
 | `k9rs.sync_kubectl_context` | **modifies your kubeconfig**: switching context in k9rs sets `current-context` in the file that defines the context |
 | `--refresh <seconds>` | the metrics-server poll interval (at least 1 s). Everything else is watched, so there is nothing to refresh |
-| `config import --update` | lists what changed since the last import and what would be written, then asks; `--yes` skips the question |
+| `config import --update` | lists what changed since the last import and what would be written (only new or changed k9s sources; replaced files are kept as `.bak`), then asks; `--yes` skips the question |
 
 With `sync_kubectl_context`, only the `current-context` line is rewritten
 (comments and formatting are kept), atomically and under `<file>.lock`. A file

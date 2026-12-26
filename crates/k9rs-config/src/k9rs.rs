@@ -233,10 +233,9 @@ impl K9rsConfig {
                 out.config = l.value;
                 out.warnings = l.warnings;
             }
-            Err(e) => out.warnings.push(Warning::new(
-                path.display().to_string(),
-                format!("skipped: {}", e.summary()),
-            )),
+            Err(e) => out
+                .warnings
+                .push(Warning::skipped_file(path.display().to_string(), &e)),
         }
         out
     }
@@ -272,6 +271,18 @@ impl K9rsConfig {
             true
         });
         warns
+    }
+
+    /// The kubeconfig files to read, with kubectl's precedence: `--kubeconfig`,
+    /// else `$KUBECONFIG`, else the `k9rs.kubeconfigs` setting, else (an empty
+    /// answer also means this) `~/.kube/config`. `from_cli` says that the list
+    /// held here came from `--kubeconfig`. An empty answer means "the
+    /// environment's": `$KUBECONFIG` or the default file.
+    pub fn kubeconfig_files(&self, env: &Env, from_cli: bool) -> &[String] {
+        if !from_cli && env.var("KUBECONFIG").is_some() {
+            return &[];
+        }
+        &self.k9rs.kubeconfigs
     }
 
     /// Apply command-line overrides (highest precedence).
@@ -392,7 +403,7 @@ fn load_keymap(path: &Path, warnings: &mut Vec<Warning>) -> KeymapFile {
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::new(name, format!("skipped: {}", e.summary())));
+            warnings.push(Warning::skipped_file(name, &e));
             KeymapFile::default()
         }
     }
@@ -411,10 +422,7 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
             l.value
         }
         Err(e) => {
-            warnings.push(Warning::new(
-                path.display().to_string(),
-                format!("skipped: {}", e.summary()),
-            ));
+            warnings.push(Warning::skipped_file(path.display().to_string(), &e));
             T::default()
         }
     }

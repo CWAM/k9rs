@@ -34,6 +34,11 @@ pub fn describe(item: &ImportItem) -> String {
     )
 }
 
+/// What the screen asks, and what ticking a kubeconfig does.
+const HEADING: &str = "Import your k9s setup into k9rs? (k9s's files are not changed)\n\
+    A ticked kubeconfig is listed by path in k9rs.kubeconfigs: k9rs then reads the listed\n\
+    files instead of ~/.kube/config. $KUBECONFIG and --kubeconfig still take precedence.";
+
 /// The preview screen.
 pub struct ImportPreview {
     items: Vec<(String, bool)>,
@@ -101,14 +106,13 @@ impl Component for ImportPreview {
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         let [head, body, foot] = Layout::vertical([
-            Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Min(1),
             Constraint::Length(1),
         ])
         .areas(area);
         frame.render_widget(
-            Paragraph::new("First run: import your k9s config and kubeconfigs?\nKubeconfigs are referenced by path, never copied.")
-                .style(Style::new().add_modifier(Modifier::BOLD)),
+            Paragraph::new(HEADING).style(Style::new().add_modifier(Modifier::BOLD)),
             head,
         );
         let list = List::new(self.items.iter().enumerate().map(|(i, (text, ok))| {
@@ -124,7 +128,9 @@ impl Component for ImportPreview {
         .highlight_style(Style::new().add_modifier(Modifier::REVERSED));
         frame.render_stateful_widget(list, body, &mut self.state);
         frame.render_widget(
-            Paragraph::new("<space> toggle  <a> all  <n> none  <enter> import  <q> skip"),
+            Paragraph::new(
+                "<space> toggle  <a> all  <n> none  <enter> import  <q> skip (--no-import: never ask)",
+            ),
             foot,
         );
     }

@@ -500,12 +500,12 @@ impl AppController {
 
     /// `k9rs.kubeconfigs` names other files now: read and watch those.
     pub(super) async fn load_kubeconfig_list(&mut self) {
-        let files = &self.cfg.kubeconfig_files;
-        let new = if files.is_empty() {
-            Kubeconfigs::from_env()
-        } else {
-            Kubeconfigs::load(files)
-        };
+        let from_cli = self
+            .cfg
+            .source
+            .as_ref()
+            .is_some_and(|s| s.cli.kubeconfigs.is_some());
+        let new = crate::startup::load_kubeconfigs(&self.cfg.kubeconfig_files, from_cli);
         match new {
             Ok(new) if !new.is_empty() => {
                 self.adopt_kubeconfigs(new).await;

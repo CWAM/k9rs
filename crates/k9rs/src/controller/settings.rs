@@ -40,7 +40,12 @@ impl ControllerConfig {
         self.logger = config.logger.clone();
         self.json_pretty = config.k9rs.logs.json_pretty;
         self.sparklines = config.k9rs.sparklines;
-        self.kubeconfig_files.clone_from(&config.k9rs.kubeconfigs);
+        self.kubeconfig_files = match &self.source {
+            Some(s) => config
+                .kubeconfig_files(&s.env, s.cli.kubeconfigs.is_some())
+                .to_vec(),
+            None => config.k9rs.kubeconfigs.clone(),
+        };
         let refresh = self.source.as_ref().and_then(|s| s.cli.refresh_rate);
         // k9rs watches, so there is no view to refresh: `--refresh` paces the
         // one thing that is polled.
@@ -215,10 +220,7 @@ impl AppController {
         let mut problems: Vec<Problem> =
             loaded.warnings.iter().map(Problem::from_warning).collect();
         // A broken file (often half-written) changes nothing.
-        let broken = loaded
-            .warnings
-            .iter()
-            .any(|w| w.message.starts_with("skipped: "));
+        let broken = loaded.warnings.iter().any(|w| w.skipped);
         let files = self.cfg.kubeconfig_files.clone();
         if !broken {
             let mut config = loaded.config;
@@ -237,6 +239,7 @@ impl AppController {
             }
         }
         problems.extend(self.cfg.key_problems.iter().cloned());
+        problems.extend(crate::startup::kubeconfig_problems(&self.cfg.kubeconfigs));
         let changed = problems != self.cfg.problems;
         self.cfg.problems = problems;
         self.problems = [self.cfg.problems.clone(), self.cfg.user_problems.clone()].concat();

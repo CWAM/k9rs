@@ -406,3 +406,79 @@ fn import_update_shows_changes_and_asks() {
     run(&["--update", "--yes"]);
     assert!(read().contains("zz"));
 }
+
+/// No `--kubeconfig`, no `--no-import`: the first start and the precedence of
+/// kubeconfigs, in one `HOME` that outlives the runs.
+#[test]
+fn first_start_and_kubeconfig_precedence() {
+    let Some(bin) = k9rs_binary() else {
+        return;
+    };
+    let api = FakeApi::start_blocking(Options::default()).expect("fake api");
+    let home = tempfile::tempdir().expect("tempdir");
+    let at = |p: &str| home.path().join(p);
+    let write = |p: &str, text: &str| {
+        std::fs::create_dir_all(at(p).parent().expect("parent")).expect("mkdir");
+        std::fs::write(at(p), text).expect("write");
+    };
+    let named = |name: &str| {
+        kubeconfig_for(&api.url())
+            .replace("current-context: ", &format!("current-context: {name}\n# "))
+            + &format!("- name: {name}\n  context:\n    cluster: k9rs-fake\n    user: fake\n")
+    };
+    write(".kube/config", &named("from-default"));
+    let spawn = |extra: &[(&str, String)]| {
+        Term::spawn_bare(&bin, &[] as &[&str], |_| {
+            let mut vars = vec![
+                ("HOME".to_owned(), home.path().display().to_string()),
+                (
+                    "XDG_CONFIG_HOME".to_owned(),
+                    at("config").display().to_string(),
+                ),
+                (
+                    "XDG_STATE_HOME".to_owned(),
+                    at("state").display().to_string(),
+                ),
+            ];
+            vars.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), v.clone())));
+            vars
+        })
+    };
+
+    // Without k9s there is nothing to import, whatever the kubeconfigs.
+    let term = spawn(&[]);
+    term.expect("from-default");
+    assert!(!term.screen().contains("Import your k9s"));
+    drop(term);
+
+    // With k9s it is offered once; skipping is remembered.
+    write("config/k9s/aliases.yaml", "aliases: {}\n");
+    let mut term = spawn(&[]);
+    term.expect("Import your k9s setup");
+    term.expect("$KUBECONFIG and --kubeconfig still take precedence");
+    term.send("q");
+    term.expect("from-default");
+    drop(term);
+    let term = spawn(&[]);
+    term.expect("from-default");
+    assert!(!term.screen().contains("Import your k9s"));
+    drop(term);
+
+    // The imported list is read; a broken extra file is only a warning...
+    write("imported.yaml", &named("from-list"));
+    write("old.yaml", "clusters: [");
+    write(
+        "config/k9rs/config.yaml",
+        "k9rs:\n  kubeconfigs: [~/imported.yaml, ~/old.yaml]\n",
+    );
+    let mut term = spawn(&[]);
+    term.expect("from-list");
+    term.send(":warnings\r");
+    term.expect("old.yaml");
+    drop(term);
+
+    // ...and `$KUBECONFIG` wins over the list.
+    write("staging.yaml", &named("from-env"));
+    let term = spawn(&[("KUBECONFIG", at("staging.yaml").display().to_string())]);
+    term.expect("from-env");
+}
