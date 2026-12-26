@@ -217,46 +217,49 @@ async fn l_streams_the_pod_log_and_window_keys_restart_it() {
 }
 
 #[tokio::test]
-async fn p_asks_for_the_previous_instance_of_every_container() {
-    let mut a = app("pods").await;
-    a.select("default/duo", Intent::PreviousLogs).await;
-    a.pick(0).await;
-    let log = a.pushed_log();
-    eventually("both containers", || a.log_requests().len() == 2).await;
-    let mut containers = Vec::new();
-    for r in a.log_requests() {
-        assert_eq!(r.path, "/api/v1/namespaces/default/pods/duo/log");
-        assert_eq!(r.query_param("previous"), Some("true"));
-        assert_eq!(r.query_param("follow"), None);
-        containers.push(r.query_param("container").unwrap().to_owned());
-    }
-    containers.sort();
-    assert_eq!(containers, ["app", "side"]);
-    eventually("lines", || has_line(&log)).await;
-}
-
-#[tokio::test]
-async fn the_container_picker_reads_the_chosen_container() {
-    let mut a = app("pods").await;
-    a.select("default/duo", Intent::Logs).await;
-    assert!(a.log_requests().is_empty(), "asked before reading");
-    a.pick(2).await;
-    let _log = a.pushed_log();
-    eventually("the request", || !a.log_requests().is_empty()).await;
-    assert_eq!(a.log_requests()[0].query_param("container"), Some("side"));
-}
-
-#[tokio::test]
-async fn l_on_a_container_row_reads_only_that_container() {
-    let mut a = app("pods").await;
-    a.select("default/duo", Intent::Drill).await;
-    a.rows().await;
-    a.select("default/side", Intent::Logs).await;
-    let _log = a.pushed_log();
-    eventually("the request", || !a.log_requests().is_empty()).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    for r in a.log_requests() {
-        assert_eq!(r.query_param("container"), Some("side"));
+async fn multi_container_logs_read_what_was_picked() {
+    // (picker item, or the container row to drill to; `p`?; containers read)
+    let cases: [(Result<usize, &str>, bool, &[&str]); 3] = [
+        (Ok(0), true, &["app", "side"]),
+        (Ok(2), false, &["side"]),
+        (Err("default/side"), false, &["side"]),
+    ];
+    for (how, previous, want) in cases {
+        let case = format!("{how:?} previous={previous}");
+        let intent = if previous {
+            Intent::PreviousLogs
+        } else {
+            Intent::Logs
+        };
+        let mut a = app("pods").await;
+        match how {
+            Ok(item) => {
+                a.select("default/duo", intent).await;
+                assert!(a.log_requests().is_empty(), "{case}: asked before reading");
+                a.pick(item).await;
+            }
+            Err(row) => {
+                a.select("default/duo", Intent::Drill).await;
+                a.rows().await;
+                a.select(row, intent).await;
+            }
+        }
+        let log = a.pushed_log();
+        eventually("the requests", || a.log_requests().len() >= want.len()).await;
+        eventually("lines", || has_line(&log)).await;
+        let mut containers = Vec::new();
+        for r in a.log_requests() {
+            assert_eq!(r.path, "/api/v1/namespaces/default/pods/duo/log", "{case}");
+            assert_eq!(
+                r.query_param("previous"),
+                previous.then_some("true"),
+                "{case}"
+            );
+            assert_eq!(r.query_param("follow").is_none(), previous, "{case}");
+            containers.push(r.query_param("container").unwrap().to_owned());
+        }
+        containers.sort();
+        assert_eq!(containers, want, "{case}");
     }
 }
 
