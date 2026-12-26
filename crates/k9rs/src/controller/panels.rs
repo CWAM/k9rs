@@ -248,6 +248,7 @@ impl AppController {
             self.cfg.json_pretty,
             task_actions,
         );
+        self.set_log_save_dir(&shared);
         let mut view = panel(ViewKind::Log, "logs", None);
         view.log = Some(session);
         self.views.push(view);

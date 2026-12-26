@@ -2123,13 +2123,7 @@ impl AppController {
             self.cfg.json_pretty,
             task_actions,
         );
-        let place = self
-            .live
-            .as_ref()
-            .map(|l| (l.cluster.as_str(), l.context.as_str()));
-        if let Some(dir) = self.cfg.dump_dir(place) {
-            shared.lock().set_save_dir(dir);
-        }
+        self.set_log_save_dir(&shared);
         self.views.push(ViewState {
             kind: ViewKind::Log,
             view_gvr: gvr.clone(),
@@ -2251,5 +2245,19 @@ impl ViewState {
         f: &dyn Fn(&ViewState) -> Option<Arc<PackedObject>>,
     ) -> Option<Arc<PackedObject>> {
         f(self)
+    }
+}
+
+impl AppController {
+    /// Point a log view's save command at the screen-dump directory
+    /// (`screenDumpDir`) of the current cluster and context.
+    pub(crate) fn set_log_save_dir(&self, shared: &crate::logs::SharedLog) {
+        let place = self
+            .live
+            .as_ref()
+            .map(|l| (l.cluster.as_str(), l.context.as_str()));
+        if let Some(dir) = self.cfg.dump_dir(place) {
+            shared.lock().set_save_dir(dir);
+        }
     }
 }

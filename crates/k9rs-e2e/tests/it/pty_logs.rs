@@ -206,13 +206,18 @@ fn muted_sources_interactive_pipes_saved_lines_and_log_settings() {
     s.term.send("s");
     s.term.expect("saved ");
     let context = dumps.join("k9rs-fake/k9rs-fake");
-    assert_eq!(std::fs::read_dir(context).expect("dump dir").count(), 1);
+    assert_eq!(std::fs::read_dir(&context).expect("dump dir").count(), 1);
     s.term.send(ESC);
     s.term.expect_gone("logs default/");
 
     s.term.send(":logs /fghij\r");
     s.term.expect("web-7d9f8b6c5-fghij/sidecar");
     s.term.expect("web-7d9f8b6c5-fghij/nginx");
+    // `:logs` views save to the dump dir too (they once used the default).
+    s.term.send("s");
+    wait_until("a second dump file", || {
+        std::fs::read_dir(&context).is_ok_and(|d| d.count() == 2)
+    });
     s.term.send("P");
     s.term.expect("space mute/unmute");
     s.term.send(" ");
