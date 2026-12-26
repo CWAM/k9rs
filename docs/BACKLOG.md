@@ -30,7 +30,6 @@ may have been fixed in passing; check before working on it.
 
 See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
-- `z` on pods (sanitize): a bulk delete that needs a typed confirmation.
 - `u` (used by), `n` (copy namespace), `w` (warp to namespace), context rename.
 - Log views: mark (`m`), all containers (`a`), `ctrl-s` to save, column lock.
 - `shift-j` with several owners goes to the controlling one without asking.

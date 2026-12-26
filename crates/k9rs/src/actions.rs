@@ -630,6 +630,7 @@ const IMPLEMENTED: &[&str] = &[
     "logs_previous",
     "delete",
     "kill",
+    "sanitize",
     "scale",
     "restart",
     "set_image",
@@ -650,6 +651,7 @@ const IMPLEMENTED: &[&str] = &[
     "show_forwards",
     "jump_owner",
     "replicasets",
+    "sanitize",
 ];
 
 /// The `gvr_string` plugin scopes match against.
@@ -998,6 +1000,11 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Sel
             io.hold_keys();
             crate::create::from_table(ctx, rt, io).await;
         }
+        // Acts on the view's pods, whatever the cursor is on.
+        Some(Bound::Action(def, ActionState::Enabled)) if def.id == "sanitize" => {
+            io.hold_keys();
+            crate::sanitize::run(ctx, io).await;
+        }
         _ if sel.key.is_none() => {}
         Some(Bound::Plugin(name)) => {
             plugin_exec::run_plugin(ctx, rt, io, name, sel).await;
@@ -1045,7 +1052,9 @@ async fn needs_row(ctx: &ViewCtx, rt: &Runtime, press: &Press) -> Option<String>
         let mut binds = bindings(kind, rt, &acts);
         binds.retain(|(_, b)| reaches(press, b));
         match lookup(&binds, press.key) {
-            Some(Bound::Action(def, _)) if def.id != "create" => return Some(def.label.to_owned()),
+            Some(Bound::Action(def, _)) if !matches!(def.id, "create" | "sanitize") => {
+                return Some(def.label.to_owned());
+            }
             Some(Bound::Plugin(name)) => return Some(name.clone()),
             _ => {}
         }

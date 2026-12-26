@@ -122,6 +122,11 @@ pub static ACTIONS: &[ActionDef] = &[
     def("kill", "Kill", &["ctrl-k"], C::Delete, "delete")
         .on(&["pods"])
         .mutating(Confirm::YesNo),
+    // Deletes every completed or failed pod of the view, not the selected row.
+    def("sanitize", "Sanitize", &["z"], C::Delete, "delete")
+        .on(&["pods"])
+        .mutating(Confirm::TypeName)
+        .dangerous(),
     def("shell", "Shell", &["s"], C::Exec, "create")
         .via("pods/exec")
         .mutating(Confirm::None),

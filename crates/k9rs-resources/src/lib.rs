@@ -50,7 +50,7 @@ pub use descriptor::{
     AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, DataSource, Descriptor,
     DescriptorError, Enter, MetricsBase, RenderCtx, When, cell_matches_kind,
 };
-pub use funcs::{HealthReport, cell_fn_names};
+pub use funcs::{HealthReport, cell_fn_names, sanitizable_status};
 pub use metrics::{MetricsSample, MetricsSet, node_usage, pod_usage};
 pub use registry::{Registry, UserColumns};
 pub use strip::strip_managed_fields;

@@ -106,6 +106,7 @@ command palette.
 | `e` | edit ✎ (text that does not reach the cluster is kept in `<state dir>/drafts` and offered at the next `e`) | editable kinds |
 | `ctrl-d` | delete ✎ (type the name, or `delete N` for several: namespaces, nodes, CRDs, persistent volumes, cluster roles and bindings, and any multi-row delete) | deletable kinds |
 | `ctrl-k` | kill ✎ | pods |
+| `z` | sanitize ✎: delete every pod of the view whose status is `Completed`, `Pending`, `CrashLoopBackOff`, `Error`, `ImagePullBackOff`, `ContainerStatusUnknown`, `Evicted` or `OOMKilled` (k9s' list). The dialog names them and takes `delete N` (the name for one) | pods |
 | `s` | shell ✎ | pods, containers |
 | `s` | node shell ✎ (needs the `nodeShell` feature gate; type the node name) | nodes |
 | `shift-d` | node debug ✎: a pod of the debug image on the node with its namespaces and `/host`, deleted afterwards (same gate and confirmation) | nodes |
@@ -302,6 +303,7 @@ The keys follow k9s where k9rs has the feature. These differ.
 | `alt` keys on macOS | | the terminal must send Option as Meta (`alt-t`, `alt-v`, `alt-1`, …) |
 | `ctrl-o`, `shift-c`, `shift-e`, `shift-w`, `ctrl-p` | not bound | explain, column chooser, events, warning marks, command palette |
 | `shift-j` with several owners | asks which | goes to the controlling owner |
+| `z` on pods (sanitize) | asks for a fixed phrase, deletes with grace period 0, the whole namespace | names the pods and takes `delete N`; each pod keeps its grace period; in a drilled-down view only its pods |
 | Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `ctrl-s` save, `shift-l` column lock, `m` mark, `a` all containers | `f` follow, `c` clear, `s` save, `shift-l` level filter; no mark or all-containers key, and `c` does not copy |
 | YAML and describe | `f` full screen, `r` auto-refresh | the settings `ui.defaultsToFullScreen` and `liveViewAutoRefresh` instead |
 
@@ -309,7 +311,6 @@ Not in k9rs:
 
 | k9s key | Does in k9s | Instead |
 |---|---|---|
-| `z` on pods | sanitize: delete completed and failed pods | `shift-h` hides completed pods; mark rows and `ctrl-d` |
 | `u` on service accounts, configmaps, secrets, claims, priority classes | used by | `:xray` |
 | `n` | copy the namespace | `c` copies the name |
 | `w` | warp to the row's namespace | `:pods <namespace>`, `0`–`9` |
@@ -359,7 +360,7 @@ prompts and dialogs are not remappable.
 | Section | Action ids |
 |---|---|
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
-| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets` |
+| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |

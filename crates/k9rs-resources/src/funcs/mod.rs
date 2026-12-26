@@ -15,6 +15,7 @@ mod misc;
 mod net;
 mod node;
 pub(crate) mod pod;
+pub use pod::sanitizable_status;
 mod storage;
 mod workload;
 
