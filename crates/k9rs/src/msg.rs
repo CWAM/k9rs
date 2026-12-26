@@ -8,6 +8,11 @@ use k9rs_tui::{Dialog, DialogValue, KeyHint, LayoutOp, PaneId, Selection};
 
 use crate::keys::Press;
 
+/// The identity of a view, assigned by the controller when it pushes it
+/// ([`UiCmd::Tag`]). The UI and the controller name views by it, so that a
+/// message or a late result about a view that is gone is dropped.
+pub type ViewId = u64;
+
 /// What the user wants done with the selected row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
@@ -59,8 +64,16 @@ pub enum CtlMsg {
         /// The intent.
         intent: Intent,
     },
-    /// The view stack now has this many views (views above were popped).
-    Depth(usize),
+    /// The user closed these views (those without an identity are left out).
+    Closed(Vec<ViewId>),
+    /// A message about the view it was sent from: it is dropped when that view
+    /// is no longer the controller's top one.
+    On {
+        /// The view the user was looking at.
+        view: ViewId,
+        /// What was asked of it.
+        msg: Box<CtlMsg>,
+    },
     /// Toggle `managedFields` in the YAML view.
     ToggleManaged,
     /// Enter on a tree node.
@@ -170,6 +183,16 @@ pub enum UiCmd {
     Mouse(bool),
     /// The hot keys in effect (they depend on the context).
     Hotkeys(std::sync::Arc<crate::hotkeys::Hotkeys>),
+    /// Identifies the view pushed next in this pane. The push is refused (and
+    /// answered with [`CtlMsg::Closed`]) when the view it belongs on is gone.
+    Tag {
+        /// The new view.
+        id: ViewId,
+        /// The view it was opened from.
+        under: Option<ViewId>,
+        /// The view it takes the place of.
+        replaces: Option<ViewId>,
+    },
     /// Push a table view for this (view-unique) GVR.
     PushTable {
         /// View GVR (see `controller::view_gvr`).
@@ -205,6 +228,8 @@ pub enum UiCmd {
     },
     /// Replace the top detail view by a diff.
     SetDiff {
+        /// The view meant; nothing happens when another one is on top.
+        view: Option<ViewId>,
         /// Content.
         text: String,
         /// One marker per line.
@@ -217,13 +242,18 @@ pub enum UiCmd {
     /// Push the schema browser of `:explain`.
     PushSchema(k9rs_tui::SharedSchema),
     /// Replace the text of the top detail view.
-    SetDetailText(String),
+    SetDetailText {
+        /// The view meant; nothing happens when another one is on top.
+        view: Option<ViewId>,
+        /// The new text.
+        text: String,
+    },
     /// Throw the view stack away; the next push becomes the root view.
     ResetAll,
     /// Update the header.
     Header(k9rs_tui::chrome::HeaderInfo),
-    /// Drop the top view (never the only one: use [`UiCmd::ResetAll`] for that).
-    PopView,
+    /// Drop this view and whatever is above it, if it is still there.
+    PopView(ViewId),
     /// Use this theme for the chrome and every view pushed from now on.
     Theme(Box<k9rs_tui::Theme>),
     /// How to open the table pushed next.

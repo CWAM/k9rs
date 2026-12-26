@@ -20,7 +20,7 @@ use crate::drill::RowFilter;
 use crate::helm_view::{Page, SharedHelm};
 use crate::history::{History, Location, Target};
 use crate::live::Store;
-use crate::msg::UiCmd;
+use crate::msg::{UiCmd, ViewId};
 use crate::multi::{Namespaces, Watch};
 use crate::palette::{Palette, Run};
 
@@ -152,8 +152,9 @@ impl AppController {
     }
 
     /// The filter and cursor of the top view, as the UI reports them.
-    pub(super) fn snapshot(&mut self, filter: String, selected: Option<ObjectKey>) {
-        let Some(loc) = self.views.last_mut().and_then(|v| v.loc.as_mut()) else {
+    pub(super) fn snapshot(&mut self, view: ViewId, filter: String, selected: Option<ObjectKey>) {
+        let of = self.views.iter_mut().find(|v| v.id == view);
+        let Some(loc) = of.and_then(|v| v.loc.as_mut()) else {
             return;
         };
         loc.filter = filter;
@@ -230,9 +231,11 @@ impl AppController {
             .iter()
             .rposition(|v| v.loc.as_ref().is_some_and(|l| l.same_place(&loc)));
         if let Some(i) = found {
-            while self.views.len() > i + 1 {
-                self.views.pop();
-                self.ui(UiCmd::PopView);
+            if let Some(above) = self.views.get(i + 1).map(|v| v.id) {
+                for v in self.views.split_off(i + 1) {
+                    self.forget_view(&v);
+                }
+                self.ui(UiCmd::PopView(above));
             }
             self.send_header(Rbac::Unknown);
             return;
@@ -256,14 +259,14 @@ impl AppController {
                 namespace,
                 name,
                 view,
-            } => Box::pin(self.reopen_object(gvr, namespace, name, view)).await,
+            } => self.reopen_object(gvr, namespace, name, view),
             Target::HelmHistory(id) => {
                 let scope = Scope::Namespace(id.namespace.clone());
                 self.open_helm_table(Page::History(id), scope, SharedHelm::default())
                     .await;
             }
             Target::HelmPage { meta, page } => {
-                Box::pin(self.show_helm_page(SharedHelm::default(), meta, page)).await;
+                self.show_helm_page(SharedHelm::default(), meta, page);
             }
             Target::Diff(cmd) => self.open_diff(cmd),
         }
@@ -485,7 +488,6 @@ impl AppController {
         scope: Namespaces,
         text_filter: Option<String>,
     ) {
-        self.prepare_table(&title, text_filter.is_some());
         let reopen = Reopen::Mixed {
             title: title.clone(),
             kinds: kinds.clone(),
@@ -493,8 +495,10 @@ impl AppController {
         let mut limits = self.limits(&kinds, scope.clone(), reopen).await;
         limits.marked = self.marks_events();
         if self.live.is_none() {
+            self.restore = None;
             return;
         }
+        self.prepare_table(&title, text_filter.is_some());
         let id = self.next_id;
         self.next_id += 1;
         let vg = view_gvr(id, &Gvr::new("k9rs.local", "v1", "mixed"));
@@ -503,23 +507,26 @@ impl AppController {
             .filter(|gvr| limits.listed(gvr).is_some())
             .map(|gvr| (gvr.clone(), Arc::new(Mutex::new(Store::new()))))
             .collect();
-        let task = self.mixed_task(vg.clone(), &stores, &limits);
         let mut view = super::extras::blank(ViewKind::Table, vg.clone());
         view.special = Special::Mixed;
-        view.mixed = stores;
-        view.task = task;
+        view.mixed.clone_from(&stores);
         view.limits = Some(limits.clone());
-        self.views.push(view);
         let shown = match &scope {
             Namespaces::One(Scope::Namespace(_)) | Namespaces::Many(_) => {
                 format!("{title}({})", scope.label())
             }
             Namespaces::One(_) => title.clone(),
         };
-        self.ui(UiCmd::PushTable {
-            gvr: vg,
-            title: limits.title(shown),
-        });
+        self.push_view(
+            view,
+            UiCmd::PushTable {
+                gvr: vg.clone(),
+                title: limits.title(shown),
+            },
+        );
+        if let Some(task) = self.mixed_task(vg, &stores, &limits) {
+            self.set_task(task);
+        }
         if let Some(f) = text_filter {
             self.ui(UiCmd::SetFilter(f));
         }
@@ -675,8 +682,7 @@ impl AppController {
     /// Several rows of the namespaces table were marked: list all of them.
     pub(super) async fn pick_namespaces(&mut self, names: Vec<String>) {
         self.use_active(crate::command::NsArg::parse(&names.join(",")).into());
-        self.views.clear();
-        self.ui(UiCmd::ResetAll);
+        self.reset_views();
         self.open_alias("pods", None, None, None, None).await;
     }
 

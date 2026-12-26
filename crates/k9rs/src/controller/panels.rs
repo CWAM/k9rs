@@ -9,7 +9,7 @@ use k9rs_tui::{DialogValue, FieldKind, FieldSpec, InputDialog};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::gaps::Reopen;
-use super::{AppController, Extra, Special, ViewKind, ViewState};
+use super::{AppController, ViewKind, ViewState};
 use crate::actions::suspended;
 use crate::capacity_view::{self, CapacityArgs, SharedCapacity};
 use crate::command::{LogsCmd, NsArg};
@@ -71,23 +71,8 @@ impl PipeState {
 fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
     let gvr = Gvr::new("k9rs.local", "v1", name);
     ViewState {
-        kind,
-        view_gvr: gvr.clone(),
-        scope_ns: None,
-        special: Special::None,
-        gvr,
-        containers_of: None,
-        partial: false,
-        store: std::sync::Arc::default(),
-        detail: None,
-        decoded: false,
-        log: None,
-        extra: Extra::None,
         task,
-        opened: None,
-        loc: None,
-        mixed: Vec::new(),
-        limits: None,
+        ..super::extras::blank(kind, gvr)
     }
 }
 
@@ -139,11 +124,11 @@ impl AppController {
             tx: task_actions,
         };
         let task = TaskGuard(tokio::spawn(pulses::run(args)));
-        self.views.push(ViewState {
+        let state = ViewState {
             limits: Some(limits),
             ..panel(ViewKind::Panel, "pulses", Some(task))
-        });
-        self.ui(UiCmd::PushPulses(view));
+        };
+        self.push_view(state, UiCmd::PushPulses(view));
     }
 
     /// `:capacity [ns|all]`: the pods of the current namespaces, or of `ns`.
@@ -191,11 +176,11 @@ impl AppController {
             tx: task_actions,
         };
         let task = TaskGuard(tokio::spawn(capacity_view::run(args)));
-        self.views.push(ViewState {
+        let state = ViewState {
             limits: Some(limits),
             ..panel(ViewKind::Panel, "capacity", Some(task))
-        });
-        self.ui(UiCmd::PushCapacity(view));
+        };
+        self.push_view(state, UiCmd::PushCapacity(view));
     }
 
     /// `:logs`: follow every pod the command selects.
@@ -251,8 +236,7 @@ impl AppController {
         self.set_log_save_dir(&shared);
         let mut view = panel(ViewKind::Log, "logs", None);
         view.log = Some(session);
-        self.views.push(view);
-        self.ui(UiCmd::PushLog(shared));
+        self.push_view(view, UiCmd::PushLog(shared));
     }
 
     fn top_log(&self) -> Option<&SharedLog> {
@@ -379,11 +363,13 @@ impl AppController {
         if !self.top_log().is_some_and(|top| top.same(&log)) {
             return self.act(Action::Status(format!("{command}: output discarded")));
         }
-        self.views.push(panel(ViewKind::Detail, "pipe", None));
-        self.act(Action::Status(format!("{command}: done")));
-        self.ui(UiCmd::PushDetail {
-            title: format!("pipe {command}"),
-            text,
-        });
+        let view = panel(ViewKind::Detail, "pipe", None);
+        self.push_view(
+            view,
+            UiCmd::PushDetail {
+                title: format!("pipe {command}"),
+                text,
+            },
+        );
     }
 }

@@ -135,10 +135,12 @@ async fn pods_render_drill_yaml_describe() {
         intent: Intent::Yaml,
     })
     .await;
-    let mut detail = None;
+    let (mut detail, mut id) = (None, 0);
     while let Ok(c) = ui_rx.try_recv() {
-        if let UiCmd::PushDetail { text, .. } = c {
-            detail = Some(text);
+        match c {
+            UiCmd::Tag { id: new, .. } => id = new,
+            UiCmd::PushDetail { text, .. } => detail = Some(text),
+            _ => {}
         }
     }
     let yaml = detail.expect("detail pushed");
@@ -150,12 +152,12 @@ async fn pods_render_drill_yaml_describe() {
     ctl.handle(CtlMsg::ToggleManaged).await;
     let mut shown = String::new();
     while let Ok(c) = ui_rx.try_recv() {
-        if let UiCmd::SetDetailText(t) = c {
-            shown = t;
+        if let UiCmd::SetDetailText { text, .. } = c {
+            shown = text;
         }
     }
     assert!(shown.contains("managedFields"));
-    ctl.handle(CtlMsg::Depth(1)).await;
+    ctl.handle(CtlMsg::Closed(vec![id])).await;
 
     // Describe includes events.
     ctl.handle(CtlMsg::Select {
@@ -163,17 +165,19 @@ async fn pods_render_drill_yaml_describe() {
         intent: Intent::Describe,
     })
     .await;
-    let mut desc = String::new();
+    let (mut desc, mut id) = (String::new(), 0);
     while let Ok(c) = ui_rx.try_recv() {
-        if let UiCmd::PushDetail { text, .. } = c {
-            desc = text;
+        match c {
+            UiCmd::Tag { id: new, .. } => id = new,
+            UiCmd::PushDetail { text, .. } => desc = text,
+            _ => {}
         }
     }
     assert!(
         desc.contains("Events:") && desc.contains("Scheduled"),
         "{desc}"
     );
-    ctl.handle(CtlMsg::Depth(1)).await;
+    ctl.handle(CtlMsg::Closed(vec![id])).await;
 
     // Enter on a pod opens its containers.
     ctl.handle(CtlMsg::Select {

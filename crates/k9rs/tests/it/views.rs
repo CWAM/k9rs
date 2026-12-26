@@ -284,7 +284,7 @@ async fn x_decodes_a_secret_and_toggles_back() {
         a.ui_cmds()
             .into_iter()
             .find_map(|c| match c {
-                UiCmd::SetDetailText(t) => Some(t),
+                UiCmd::SetDetailText { text, .. } => Some(text),
                 _ => None,
             })
             .expect("text replaced")

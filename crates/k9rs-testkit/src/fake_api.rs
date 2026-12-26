@@ -86,6 +86,9 @@ pub enum Reply {
     /// A plain-text body (e.g. pod logs, one line per `\n`) with a status code;
     /// the stream ends after the body, as when the server closes the connection.
     Text(u16, String),
+    /// The given reply, after a pause (a slow server). Other requests are
+    /// answered meanwhile.
+    Delayed(std::time::Duration, Box<Reply>),
     /// Never answer (a quiet, open watch connection). The request stays pending
     /// until the server is dropped.
     Hang,
@@ -190,6 +193,10 @@ impl FakeServer {
                 log2.lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .push(rec);
+                let (delay, reply) = match reply {
+                    Reply::Delayed(by, then) => (Some(by), *then),
+                    reply => (None, reply),
+                };
                 let (code, bytes) = match reply {
                     Reply::Json(code, v) => (code, v.to_string().into_bytes()),
                     Reply::Watch(events) => {
@@ -201,14 +208,22 @@ impl FakeServer {
                         (200, out.into_bytes())
                     }
                     Reply::Text(code, text) => (code, text.into_bytes()),
-                    Reply::Hang => {
+                    Reply::Hang | Reply::Delayed(..) => {
                         parked.push(send);
                         continue;
                     }
                 };
                 let mut resp = Response::new(Body::from(bytes));
                 *resp.status_mut() = StatusCode::from_u16(code).unwrap_or(StatusCode::OK);
-                send.send_response(resp);
+                match delay {
+                    Some(by) => {
+                        tokio::spawn(async move {
+                            tokio::time::sleep(by).await;
+                            send.send_response(resp);
+                        });
+                    }
+                    None => send.send_response(resp),
+                }
             }
         });
         Self { log, task }

@@ -58,13 +58,10 @@ impl AppController {
     pub(super) async fn run_hotkey(&mut self, line: &str, keep_history: bool) {
         if !keep_history && self.live.is_some() && self.opens_view(line) {
             self.svc.reset();
-            for v in self.views.drain(..) {
-                self.filters.remove(&v.view_gvr);
-            }
             self.pick = None;
             self.pipe.forget();
             self.cancel_compare();
-            self.ui(UiCmd::ResetAll);
+            self.reset_views();
         }
         self.command(line).await;
         if self.views.is_empty() && self.live.is_some() {

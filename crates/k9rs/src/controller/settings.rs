@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use k9rs_config::{CliOverrides, Env, K9rsConfig, paths};
 use k9rs_core::{Action, Related};
+use k9rs_kube::fetch;
 use k9rs_tui::LiveOptions;
 
 use super::{AppController, ControllerConfig};
@@ -108,17 +109,17 @@ impl AppController {
     }
 
     /// Fetch the objects of the YAML and describe views on screen again.
-    pub(super) async fn refresh_live_detail(&mut self) {
+    pub(super) fn refresh_live_detail(&mut self) {
         let home = self.current_pane();
         for id in self.visible_panes() {
             if self.switch_pane(id) {
-                self.refresh_top_detail().await;
+                self.refresh_top_detail();
             }
         }
         self.switch_pane(home);
     }
 
-    async fn refresh_top_detail(&mut self) {
+    fn refresh_top_detail(&mut self) {
         let Some(live) = &self.live else { return };
         let Some(top) = self.views.last() else { return };
         let Some(detail) = &top.detail else { return };
@@ -126,28 +127,45 @@ impl AppController {
             return;
         }
         let text = |p: &str| detail.obj.pointer(p).and_then(serde_json::Value::as_str);
-        let Some(name) = text("/metadata/name") else {
+        let Some(name) = text("/metadata/name").map(str::to_owned) else {
             return;
         };
-        let namespace = text("/metadata/namespace");
-        let client = live.session.client();
-        // A vanished object keeps its last state on screen.
-        let Ok(obj) = cluster::fetch_object(client, &top.gvr, namespace, name).await else {
-            return;
+        let namespace = text("/metadata/namespace").map(str::to_owned);
+        let client = live.session.client().clone();
+        let gvr = top.gvr.clone();
+        let kind = live.discovery.get(&gvr).map(|i| i.kind.clone());
+        let describe = detail.intent == Intent::Describe;
+        let get = async move {
+            let ns = namespace.as_deref();
+            let obj = cluster::fetch_object(&client, &gvr, ns, &name).await.ok()?;
+            let related = if describe {
+                fetch::describe_related(&client, &gvr, kind.as_deref(), &obj).await
+            } else {
+                Related::default()
+            };
+            Some((obj, related))
         };
-        let related = if detail.intent == Intent::Describe {
-            self.related_for(&top.gvr, &obj).await
-        } else {
-            Related::default()
-        };
-        if obj == detail.obj && related == detail.related {
-            return;
-        }
-        if let Some(detail) = self.views.last_mut().and_then(|v| v.detail.as_mut()) {
-            detail.obj = obj;
-            detail.related = related;
-        }
-        self.refresh_detail();
+        self.refresh(get, |c, got| {
+            Box::pin(async move {
+                // A vanished object keeps its last state on screen.
+                let Some((obj, related)) = got else { return };
+                let Some(top) = c.views.last_mut() else {
+                    return;
+                };
+                if !matches!(top.extra, super::Extra::None) {
+                    return;
+                }
+                let Some(detail) = &mut top.detail else {
+                    return;
+                };
+                if obj == detail.obj && related == detail.related {
+                    return;
+                }
+                detail.obj = obj;
+                detail.related = related;
+                c.refresh_detail();
+            })
+        });
     }
 
     /// Keep the view a `:command` opened, to start there next time.

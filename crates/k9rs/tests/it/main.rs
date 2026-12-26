@@ -4,4 +4,5 @@ mod actions;
 mod controller;
 mod exec;
 mod jaq_worker;
+mod navigation;
 mod views;
