@@ -19,13 +19,14 @@ fn o_shift_j_z_and_f_follow_a_row_to_its_relatives() {
     s.term.expect_gone("web-7d9f8b6");
     s.term.send("\x1b");
     s.term.expect("web-7d9f8b6");
+    // Each title counts its one row, which is there to act on by then.
     s.term.send("J"); // shift-j: the pod's replica set
-    s.term.expect("replicasets");
+    s.term.expect("metadata.name=web-7d9f8b6c5[1]");
     s.term.send("J"); // and its deployment
-    s.term.expect("deployments");
+    s.term.expect("metadata.name=web[1]");
     s.term.send("z");
-    s.term.expect("replicasets");
-    s.term.expect("web-7d9f8b6");
+    s.term.expect("replicasets(default)[1]");
+    s.term.expect("web-7d9f8b6c5");
 }
 
 #[test]
