@@ -502,6 +502,10 @@ pub struct LogSession {
     pub request: LogRequest,
     /// `k9rs.logs.max_line_bytes`, kept for restarts.
     max_line: usize,
+    /// The time window being read.
+    window: Window,
+    /// What was read before `a` widened it to all containers.
+    single: Option<LogRequest>,
     task: Option<JoinHandle<()>>,
 }
 
@@ -535,6 +539,8 @@ impl LogSession {
             view: shared.clone(),
             request,
             max_line: logs.max_line_bytes.max(1024),
+            window,
+            single: None,
             task: None,
         };
         s.stream(client, logger, window, actions);
@@ -585,6 +591,7 @@ impl LogSession {
         if let Some(t) = self.task.take() {
             t.abort();
         }
+        self.window = window;
         {
             let mut v = self.view.lock();
             v.clear();
@@ -598,6 +605,49 @@ impl LogSession {
         self.stream(client, logger, window, actions.clone());
         let _ = actions.send(Action::Render);
     }
+
+    /// k9s `a`: read every container of the pod, or go back to the one read
+    /// before. `Ok` says which it is now.
+    ///
+    /// # Errors
+    /// Why there is nothing to toggle.
+    pub fn toggle_all_containers(
+        &mut self,
+        client: &kube::Client,
+        logger: &Logger,
+        actions: UnboundedSender<Action>,
+    ) -> Result<bool, &'static str> {
+        let all = if let Some(before) = self.single.take() {
+            self.request = before;
+            false
+        } else {
+            let wide = all_containers(&self.request)?;
+            self.single = Some(std::mem::replace(&mut self.request, wide));
+            true
+        };
+        {
+            let mut v = self.view.lock();
+            v.set_title(self.request.title.clone());
+            v.set_show_source(self.request.show_source);
+        }
+        self.restart(client, logger, self.window, actions);
+        Ok(all)
+    }
+}
+
+/// `request` widened to every container of its pod.
+fn all_containers(request: &LogRequest) -> Result<LogRequest, &'static str> {
+    let mut wide = request.clone();
+    match &mut wide.targets[..] {
+        [target] if request.selector.is_none() && !target.all_containers => {
+            target.all_containers = true;
+            target.container = None;
+        }
+        _ => return Err("this already reads all containers"),
+    }
+    wide.title = format!("{}/{}", wide.namespace, wide.name);
+    wide.show_source = true;
+    Ok(wide)
 }
 
 impl Drop for LogSession {
@@ -758,6 +808,19 @@ mod tests {
         p["metadata"]["annotations"] = json!({DEFAULT_CONTAINER: "app"});
         let r = pod_request(&p, None, false).unwrap();
         assert_eq!(r.targets[0].container.as_deref(), Some("app"));
+    }
+
+    #[test]
+    fn one_container_widens_to_all_of_them_and_workloads_do_not() {
+        let pod = json!({"metadata": {"namespace": "d", "name": "p"},
+            "spec": {"containers": [{"name": "a"}, {"name": "b"}]}});
+        let one = pod_request(&pod, Some("b"), false).unwrap();
+        let wide = all_containers(&one).unwrap();
+        assert_eq!((wide.title.as_str(), wide.show_source), ("d/p", true));
+        assert!(wide.targets[0].all_containers && wide.targets[0].container.is_none());
+        assert!(all_containers(&wide).is_err());
+        let workload = workload_request(&pod, "app=x", &[], false).unwrap();
+        assert!(all_containers(&workload).is_err());
     }
 
     #[test]

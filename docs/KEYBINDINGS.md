@@ -178,7 +178,10 @@ or a port name.
 | `shift-j` / `shift-l` | JSON pretty form / level filter |
 | `E` (or `:jaq`) | run a `jaq` (jq) expression on JSON lines; an empty one switches it off |
 | `/`, `n`, `N` | search |
-| `c` / `s` | clear / save (to a new file readable by you only) |
+| `c` / `s`, `ctrl-s` | clear / save (to a new file readable by you only; marks are saved as a line of dashes). With `--keymap emacs`, `ctrl-s` searches |
+| `m` | mark: a line across the view after what is there, and follow |
+| `a` | every container of the pod, and back (also `:all-containers`); not for workloads, which already read all |
+| `shift-k` | column lock: keep the horizontal scroll while new lines arrive (`logger.columnLock` sets the start) |
 | `\|` | pipe the visible text to a command (no shell unless "sh -c" is ticked; also `:pipe`). `up` recalls earlier commands, which are kept in `state.yaml` (so do not type secrets into them) |
 
 The `jaq` expression replaces each JSON line with what it yields (strings as
@@ -307,7 +310,7 @@ The keys follow k9s where k9rs has the feature. These differ.
 | `ctrl-o`, `shift-c`, `shift-e`, `shift-w`, `ctrl-p` | not bound | explain, column chooser, events, warning marks, command palette |
 | `shift-j` with several owners | asks which | goes to the controlling owner |
 | `z` on pods (sanitize) | asks for a fixed phrase, deletes with grace period 0, the whole namespace | names the pods and takes `delete N`; each pod keeps its grace period; in a drilled-down view only its pods |
-| Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `ctrl-s` save, `shift-l` column lock, `m` mark, `a` all containers | `f` follow, `c` clear, `s` save, `shift-l` level filter; no mark or all-containers key, and `c` does not copy |
+| Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `shift-l` column lock, `c` copy | `f` follow, `c` clear, `s` also saves, `shift-l` level filter and `shift-k` column lock; there is no copy key |
 | YAML and describe | `f` full screen, `r` auto-refresh | the settings `ui.defaultsToFullScreen` and `liveViewAutoRefresh` instead |
 
 Not in k9rs:
@@ -363,7 +366,7 @@ prompts and dialogs are not remappable.
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.copy_namespace`, `table.warp`, `context.rename`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
-| `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
+| `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.mark`, `logs.all_containers`, `logs.column_lock`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.mark`, `xray.mark_range`, `xray.mark_clear`, `xray.collapse`, `table.enter` |
 | `panels` | `nav.*`, `table.enter`, `panel.back`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 

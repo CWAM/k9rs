@@ -140,3 +140,28 @@ fn r_renames_a_context_in_the_kubeconfig_after_confirmation() {
     let after = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
     assert!(after.contains("current-context: main\n"), "{after}");
 }
+
+#[test]
+fn log_keys_mark_widen_to_all_containers_and_save_with_ctrl_s() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    // A two-container pod: enter lists them, `l` reads the first alone.
+    s.term.send("/fghij\r");
+    s.term.expect_gone("crashloop");
+    s.term.send("\r");
+    s.term.expect("sidecar");
+    s.term.send("l");
+    s.term.expect("web-7d9f8b6c5-fghij:nginx");
+    s.term.send("m");
+    s.term.expect("--------------------");
+    s.term.send("a");
+    s.term.expect("[sidecar]");
+    s.term.send("a");
+    s.term.expect_gone("[sidecar]");
+    s.term.send("K");
+    s.term.expect("column lock");
+    s.term.send("\x13");
+    let screen = s.term.expect("saved ");
+    assert!(screen.contains(".log"), "{screen}");
+}

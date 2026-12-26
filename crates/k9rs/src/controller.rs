@@ -1025,6 +1025,7 @@ impl AppController {
             Command::Capacity(ns) => self.open_capacity(ns).await,
             Command::Pipe => self.ask_pipe(),
             Command::Jaq => self.ask_jaq(),
+            Command::AllContainers => self.toggle_all_containers(),
             Command::Logs(logs) => self.open_matching_logs(logs),
             Command::Crd => {
                 self.open_alias("customresourcedefinitions", None, None, None, None)
@@ -1534,6 +1535,24 @@ impl AppController {
                 "hide or show the header / breadcrumbs",
             ),
             ("{table.save}", "save the table as CSV"),
+            ("{sanitize} (pods)", "delete the completed and failed pods"),
+            ("{used_by}", "what uses this config map, secret, account, …"),
+            (
+                "{table.copy_namespace} / {table.warp}",
+                "copy the row's namespace / show the kind in it",
+            ),
+            (
+                "{context.rename} (:ctx)",
+                "rename a context (writes the kubeconfig)",
+            ),
+            (
+                "{logs:logs.mark} / {logs:logs.all_containers} (logs)",
+                "mark the place / all containers or one",
+            ),
+            (
+                "{logs:logs.save} / {logs:logs.column_lock} (logs)",
+                "save to a file / lock the columns",
+            ),
             ("{table.faults}", "show only unhealthy rows"),
             ("{table.hide_completed}", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
@@ -2328,6 +2347,23 @@ impl AppController {
                 window,
                 task_actions,
             );
+        }
+    }
+
+    /// `a` in the log view (k9s): every container of the pod, or back.
+    fn toggle_all_containers(&mut self) {
+        let task_actions = self.task_actions();
+        let (Some(live), Some(top)) = (&self.live, self.views.last_mut()) else {
+            return;
+        };
+        let Some(session) = &mut top.log else {
+            return self.err("all-containers works in a log view");
+        };
+        let logger = &self.cfg.logger;
+        match session.toggle_all_containers(live.session.client(), logger, task_actions) {
+            Ok(true) => self.act(Action::Status("all containers".into())),
+            Ok(false) => self.act(Action::Status("one container".into())),
+            Err(why) => self.act(Action::Status(why.into())),
         }
     }
 

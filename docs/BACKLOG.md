@@ -30,7 +30,6 @@ may have been fixed in passing; check before working on it.
 
 See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
-- Log views: mark (`m`), all containers (`a`), `ctrl-s` to save, column lock.
 - `shift-j` with several owners goes to the controlling one without asking.
 
 ## App correctness (left from the final audit)
