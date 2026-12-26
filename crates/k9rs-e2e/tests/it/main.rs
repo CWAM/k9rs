@@ -15,7 +15,6 @@ mod pty_keys;
 mod pty_live;
 mod pty_logs;
 mod pty_mixed;
-mod pty_nav;
 mod pty_pf;
 mod pty_rbac_views;
 mod pty_tabs;
