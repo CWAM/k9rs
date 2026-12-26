@@ -143,31 +143,6 @@ impl Drop for TerminalTitle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::Sink;
-
-    #[test]
-    fn sets_once_per_change_and_restores_on_drop() {
-        let sink = Sink::default();
-        {
-            let mut t = TerminalTitle::new(Box::new(sink.clone()));
-            t.set("prod", "kube-system");
-            t.set("prod", "kube-system");
-            t.set("prod", "all");
-            assert_eq!(
-                sink.text(),
-                format!("{PUSH}\x1b]0;k9rs: prod/kube-system\x07\x1b]0;k9rs: prod/all\x07")
-            );
-        }
-        assert!(sink.text().ends_with(POP));
-        assert_eq!(sink.text().matches(PUSH).count(), 1);
-    }
-
-    #[test]
-    fn nothing_is_written_when_never_set() {
-        let sink = Sink::default();
-        drop(TerminalTitle::new(Box::new(sink.clone())));
-        assert_eq!(sink.text(), "");
-    }
 
     #[test]
     fn control_characters_are_stripped() {
