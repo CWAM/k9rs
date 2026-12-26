@@ -267,6 +267,8 @@ struct ViewState {
     opened: Option<reapply::Opened>,
     /// The history entry this view is, if it can be returned to.
     loc: Option<Location>,
+    /// The `:history` view: the places its rows stand for.
+    listed: Vec<Location>,
     /// Mixed views: the kinds and their objects.
     mixed: nav::MixedStores,
     /// Views of several kinds: what RBAC lets them show.
@@ -1895,9 +1897,10 @@ impl AppController {
             }
             Special::History => {
                 if intent == Intent::Drill
-                    && let Ok(i) = key.parse()
+                    && let Some(place) = key.parse().ok().and_then(|i: usize| top.listed.get(i))
                 {
-                    Box::pin(self.history_jump(i)).await;
+                    let place = place.clone();
+                    Box::pin(self.history_jump(place)).await;
                 }
                 return;
             }

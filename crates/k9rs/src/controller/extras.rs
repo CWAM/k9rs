@@ -63,6 +63,7 @@ pub(super) fn blank(kind: ViewKind, gvr: Gvr) -> ViewState {
         task: None,
         opened: None,
         loc: None,
+        listed: Vec::new(),
         mixed: Vec::new(),
         limits: None,
     }

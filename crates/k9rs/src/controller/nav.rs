@@ -213,8 +213,8 @@ impl AppController {
         }
     }
 
-    pub(super) async fn history_jump(&mut self, index: usize) {
-        if let Some(loc) = self.history().and_then(|h| h.jump(index)) {
+    pub(super) async fn history_jump(&mut self, place: Location) {
+        if let Some(loc) = self.history().map(|h| h.revisit(place)) {
             self.go(loc).await;
         }
     }
@@ -279,6 +279,7 @@ impl AppController {
             return;
         };
         let current = h.position();
+        let listed = h.entries().to_vec();
         let rows = h
             .entries()
             .iter()
@@ -303,6 +304,9 @@ impl AppController {
             .map(ColumnSpec::text)
             .to_vec();
         self.push_static("history", Special::History, cols, rows);
+        if let Some(view) = self.views.last_mut() {
+            view.listed = listed;
+        }
     }
 
     // -------------------------------------------------------------- filters
@@ -636,14 +640,14 @@ impl AppController {
             .as_ref()
             .and_then(|l| self.histories.get(&l.context))
         {
-            for (i, loc) in h.entries().iter().enumerate().rev() {
+            for loc in h.entries().iter().rev() {
                 p.add(
                     recent,
                     "history",
                     loc.title(),
                     &loc.filter,
                     "",
-                    Run::History(i),
+                    Run::History(Box::new(loc.clone())),
                 );
             }
         }
@@ -675,7 +679,7 @@ impl AppController {
             Run::Command(c) => self.command(&c).await,
             Run::Key(k) => self.ui(UiCmd::Replay(k)),
             Run::Prompt(text) => self.ui(UiCmd::OpenPrompt(text)),
-            Run::History(i) => self.history_jump(i).await,
+            Run::History(place) => self.history_jump(*place).await,
         }
     }
 
