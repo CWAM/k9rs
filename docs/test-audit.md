@@ -150,3 +150,45 @@ Two test threads, so a time includes some contention.
 | 1.07 | `actions::keys_typed_before_the_dialog_appears_do_not_reach_the_table` |
 | 1.01 | `api::an_object_leaving_or_entering_the_selector_is_deleted_or_added` |
 | 0.88 | `pty_rbac_views::a_mixed_view_leaves_out_what_may_not_be_listed_until_it_may` |
+
+## After consolidation (3112c42)
+
+Each crate's integration tests are now one binary, `tests/it/main.rs`, with a module per
+former file (crates with a single file are unchanged). The harness listing has the same
+1095 names as before, reading a former file name as the module name. Snapshot files moved
+to `tests/it/snapshots/` with an `it__` prefix, contents unchanged. Three identical PTY
+helpers moved to `k9rs-e2e/tests/it/util.rs`. No test needed serializing: none of them
+changes process-wide state.
+
+| Metric | Baseline | After |
+|---|---|---|
+| Tests (PTY among them) | 1095 (165) | 1095 (165) |
+| Integration-test executables | 49 | 9 |
+| Test executables | 66 | 26 |
+| Integration-test files | 49 | 49 (modules) |
+| Snapshot files | 67 | 67 |
+| Target dir after CI | 4.1 GiB (4 343 417 353 bytes) | 3.2 GiB (3 372 112 685 bytes) |
+| Line coverage (llvm-cov, all tests) | 90.77 % | 90.79 % |
+| Line coverage (tarpaulin, without e2e) | 76.47 % | 76.46 % |
+| `cargo xtask ci`, clean | 602 s | 519 s |
+| `cargo test --workspace`, warm, two runs | 267 s / 222 s | 193 s / 199 s |
+| of which test execution | 157 s / 137 s | 118 s / 128 s |
+
+### About the times
+
+The machine's speed changed between sessions, so the two time rows and the execution row
+were measured again for both trees, back to back on one machine; compare only within this
+table. Earlier in the audit the same steps took: clean CI 345 s before and 300 s after,
+warm tests 159 s / 163 s before and 130 s after. For the cuts, re-measure the starting point
+on the same machine.
+
+The slowest tests are unchanged (the same PTY tests, with times within noise).
+
+### One pre-existing flaky test
+
+`pty_mixed::editing_a_metadata_watched_mixed_row_opens_the_whole_object` times out with
+"the editor ran". Run alone it failed 5 of 60 times on the unchanged tree (62622f4) and 3 of
+40 times after consolidation; it also failed two full-suite runs after consolidation. The
+likely cause, from reading the test: it waits for "Secret" and then presses `e` without
+waiting for the filtered ConfigMap row, as `wait_for_row` in the same module does. It is
+left as it was, for the audit to fix.
