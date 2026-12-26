@@ -6,6 +6,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use k9rs_config::paths::sanitize_name;
+use k9rs_core::fs::create_private_dir_all;
 use serde_json::{Map, Value};
 
 use crate::actions::Io;
@@ -56,11 +57,7 @@ fn base_path(path: &Path) -> PathBuf {
 /// Write `text` so that only the user can read it (it may hold secrets).
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)?;
+    create_private_dir_all(dir)?;
     // A temporary file is private from the start (0600 on unix).
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     file.write_all(text.as_bytes())?;

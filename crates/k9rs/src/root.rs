@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use k9rs_config::{Env, paths};
+use k9rs_core::fs::write_new_private;
 use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
 use k9rs_tui::DetailFeed;
 use k9rs_tui::chrome::ChromeOptions;
@@ -1256,7 +1257,6 @@ fn write_dump(
     namespace: Option<&str>,
     csv: &str,
 ) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -1268,11 +1268,7 @@ fn write_dump(
         "{}.csv",
         paths::sanitize_name(&stem).to_lowercase()
     ));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(&mut options.open(&path)?, csv.as_bytes())?;
+    write_new_private(&path, csv.as_bytes())?;
     Ok(path)
 }
 

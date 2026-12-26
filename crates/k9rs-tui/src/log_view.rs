@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
+use k9rs_core::fs::write_new_private;
 use k9rs_core::{Action, Key, KeyCode};
 use k9rs_filter::FilterSpec;
 use ratatui::Frame;
@@ -591,14 +592,12 @@ impl LogView {
     /// Lines carry their timestamp (RFC 3339, UTC) and, for multi-source views,
     /// their source.
     pub fn save_to(&self, dir: &Path) -> std::io::Result<PathBuf> {
-        std::fs::create_dir_all(dir)?;
         let stamp = (self.now)().strftime("%Y%m%dT%H%M%SZ").to_string();
-        let name = format!(
-            "{}_{}_{stamp}.log",
+        let stem = format!(
+            "{}_{}_{stamp}",
             sanitize(&self.cfg.namespace),
             sanitize(&self.cfg.pod)
         );
-        let path = dir.join(name);
         let mut out = String::new();
         for e in &self.ring {
             if let Some(ts) = e.ts {
@@ -613,8 +612,20 @@ impl LogView {
             out.push_str(&e.text);
             out.push('\n');
         }
-        std::fs::write(&path, out)?;
-        Ok(path)
+        // Logs often carry credentials: private, and never over what is there
+        // (a second save within a second gets a number).
+        let mut n = 1;
+        loop {
+            let name = match n {
+                1 => format!("{stem}.log"),
+                _ => format!("{stem}_{n}.log"),
+            };
+            let path = dir.join(name);
+            match write_new_private(&path, out.as_bytes()) {
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+                done => return done.map(|()| path),
+            }
+        }
     }
 
     fn intern(&mut self, s: &str) -> Arc<str> {
@@ -1663,6 +1674,33 @@ mod tests {
         assert!(msg.contains(path.to_str().unwrap()), "{msg}");
         let body = std::fs::read_to_string(&path).unwrap();
         assert_eq!(body, "2023-11-14T22:13:20Z saved me\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// SEC-3: saved logs are private, and neither a file nor a symlink already
+    /// at the (predictable) name is written to.
+    #[cfg(unix)]
+    #[test]
+    fn saved_logs_are_private_and_never_written_over_or_through() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let dir = std::env::temp_dir().join(format!("k9rs-log-private-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "mine").unwrap();
+        symlink(&victim, dir.join("default_web_20231114T221320Z.log")).unwrap();
+        let mut v = LogView::new(cfg(10));
+        v.now = || ts_from_secs(1_700_000_000);
+        v.push(line("s", "token=abc"));
+        let first = v.save_to(&dir).unwrap();
+        let second = v.save_to(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "mine");
+        assert!(
+            first.ends_with("default_web_20231114T221320Z_2.log"),
+            "{first:?}"
+        );
+        assert_ne!(first, second);
+        let mode = std::fs::metadata(&first).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
