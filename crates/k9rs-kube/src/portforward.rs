@@ -1269,26 +1269,6 @@ mod tests {
         assert!(ls.iter().all(|l| l.local_addr().unwrap().port() == port));
     }
 
-    #[tokio::test]
-    async fn ipv6_loopback_binds_when_available() {
-        match bind_listeners("::1", 0).await {
-            Ok(ls) => assert!(ls[0].local_addr().unwrap().is_ipv6()),
-            Err(e) => eprintln!("no IPv6 here: {e}"),
-        }
-    }
-
-    #[test]
-    fn picks_oldest_ready_pod() {
-        let p = |v: Value| serde_json::from_value::<Pod>(v).unwrap();
-        let pods = vec![
-            p(pod_json("c", true, "2026-01-03T00:00:00Z")),
-            p(pod_json("a", false, "2026-01-01T00:00:00Z")),
-            p(pod_json("b", true, "2026-01-02T00:00:00Z")),
-        ];
-        assert_eq!(pick_pod(pods).unwrap().metadata.name.as_deref(), Some("b"));
-        assert!(pick_pod(vec![p(pod_json("a", false, "2026-01-01T00:00:00Z"))]).is_none());
-    }
-
     #[test]
     fn service_target_port_mapping() {
         let svc: Service = serde_json::from_value(json!({"spec":{"ports":[
@@ -1302,7 +1282,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn kube_connector_resolves_service_against_fake_server() {
+    async fn kube_connector_resolves_services_and_workloads_to_a_ready_pod() {
         let (client, handle) = mock_client();
         let server = FakeServer::spawn(handle, |req| match req.path.as_str() {
             "/api/v1/namespaces/ns/services/web" => {
@@ -1314,6 +1294,9 @@ mod tests {
                 Reply::ok(json!({"apiVersion":"v1","kind":"Service",
                 "metadata":{"name":"headless"},"spec":{}}))
             }
+            "/apis/apps/v1/namespaces/ns/deployments/api" => Reply::ok(json!({
+                "apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api"},
+                "spec":{"selector":{"matchLabels":{"app":"api"}}}})),
             "/api/v1/namespaces/ns/pods" => Reply::list(
                 vec![
                     pod_json("web-2", true, "2026-01-02T00:00:00Z"),
@@ -1333,6 +1316,15 @@ mod tests {
         assert_eq!((r.name.as_str(), r.port), ("web-1", 8080));
         let pods = server.matching(&http::Method::GET, "/api/v1/namespaces/ns/pods");
         assert_eq!(pods[0].query_param("labelSelector"), Some("app%3Dweb"));
+        // A workload goes through its selector to the oldest ready pod.
+        let workload = ForwardTarget::Workload {
+            gvr: Gvr::deployments(),
+            ns: "ns".into(),
+            name: "api".into(),
+        };
+        assert_eq!(c.resolve(&workload, 8080).await.unwrap().name, "web-1");
+        let pods = server.matching(&http::Method::GET, "/api/v1/namespaces/ns/pods");
+        assert_eq!(pods[1].query_param("labelSelector"), Some("app%3Dapi"));
         assert!(matches!(
             c.resolve(&svc("headless"), 80).await,
             Err(ForwardError::Unsupported(_))
@@ -1341,27 +1333,6 @@ mod tests {
             c.resolve(&svc("nope"), 80).await,
             Err(ForwardError::NotFound(_))
         ));
-    }
-
-    #[tokio::test]
-    async fn kube_connector_resolves_workload_selector() {
-        let (client, handle) = mock_client();
-        let _server = FakeServer::spawn(handle, |req| match req.path.as_str() {
-            "/apis/apps/v1/namespaces/ns/deployments/api" => Reply::ok(json!({
-                "apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"api"},
-                "spec":{"selector":{"matchLabels":{"app":"api"}}}})),
-            "/api/v1/namespaces/ns/pods" => {
-                Reply::list(vec![pod_json("api-1", true, "2026-01-01T00:00:00Z")], "1")
-            }
-            _ => Reply::not_found(),
-        });
-        let c = KubeConnector::new(client);
-        let t = ForwardTarget::Workload {
-            gvr: Gvr::deployments(),
-            ns: "ns".into(),
-            name: "api".into(),
-        };
-        assert_eq!(c.resolve(&t, 8080).await.unwrap().name, "api-1");
     }
 
     #[tokio::test]

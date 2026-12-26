@@ -36,7 +36,6 @@ tempfile.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
-insta.workspace = true
 k9rs-fakeapi = { path = "../k9rs-fakeapi" }
 tokio-tungstenite.workspace = true
 k9rs-testkit = { path = "../k9rs-testkit" }

@@ -1953,7 +1953,6 @@ dependencies = [
  "http",
  "http-body",
  "http-body-util",
- "insta",
  "jiff 1.1.1",
  "k8s-openapi",
  "k9rs-core",

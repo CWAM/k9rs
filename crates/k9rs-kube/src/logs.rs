@@ -768,7 +768,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn initial_request_honours_since_time_and_windows() {
+    fn requests_honour_since_time_windows_and_resume_points() {
         let at: Timestamp = "2026-01-01T00:00:05Z".parse().unwrap();
         let base = LogOptions {
             tail_lines: Some(7),
@@ -791,21 +791,14 @@ mod tests {
         let p = request_params(&both, None, true, false, None);
         assert_eq!(p.since_seconds, Some(60));
         assert_eq!(p.since_time, None);
-    }
-
-    #[test]
-    fn reconnect_resumes_from_last_timestamp_without_tail() {
+        // A reconnect resumes from the last line seen, without a tail.
         let last: Timestamp = "2026-01-01T00:00:09Z".parse().unwrap();
-        let opts = LogOptions {
-            since_time: Some(Timestamp::UNIX_EPOCH),
-            ..LogOptions::default()
-        };
-        let p = request_params(&opts, Some("app".into()), false, false, Some(last));
+        let p = request_params(&with_time, Some("app".into()), false, false, Some(last));
         assert_eq!(p.since_time, to_api_ts(last));
         assert_eq!(p.tail_lines, None);
         assert_eq!(p.container.as_deref(), Some("app"));
         // The final non-follow pass reads to the end.
-        let p = request_params(&opts, None, false, true, Some(last));
+        let p = request_params(&with_time, None, false, true, Some(last));
         assert!(!p.follow);
     }
 

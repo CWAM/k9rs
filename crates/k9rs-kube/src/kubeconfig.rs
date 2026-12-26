@@ -360,14 +360,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_found_is_empty_not_an_error() {
+    fn a_missing_file_is_empty_and_a_broken_one_an_error() {
         let kc = Kubeconfigs::load(&["/definitely/not/here"]).unwrap();
         assert!(kc.is_empty());
         assert!(kc.current_context().is_none());
-    }
-
-    #[test]
-    fn broken_file_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("bad.yaml");
         std::fs::write(&p, "clusters: [unterminated").unwrap();

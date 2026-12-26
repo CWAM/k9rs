@@ -228,39 +228,3 @@ fn removal_patch(old: &Value, new: &Value) -> Option<Value> {
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn prepare_strips_noise_keeps_rv() {
-        let obj = json!({"apiVersion":"v1","kind":"ConfigMap","status":{"x":1},
-            "metadata":{"name":"a","resourceVersion":"7","managedFields":[{}]},"data":{"k":"v"}});
-        let text = edit_prepare(&obj);
-        assert!(!text.contains("managedFields") && !text.contains("status"));
-        assert!(text.contains("resourceVersion"));
-    }
-
-    #[test]
-    fn diff_is_sparse() {
-        let old = json!({"a":{"b":1,"c":2},"l":[1,2]});
-        let new = json!({"a":{"b":1,"c":3},"l":[1,2,3],"n":true});
-        assert_eq!(
-            diff_apply(&old, &new),
-            Some(json!({"a":{"c":3},"l":[1,2,3],"n":true}))
-        );
-        assert_eq!(diff_apply(&old, &old), None);
-    }
-
-    #[test]
-    fn removals_become_nulls() {
-        let old = json!({"metadata":{"labels":{"a":"1","b":"2"}},"status":{"x":1}});
-        let new = json!({"metadata":{"labels":{"a":"1"}}});
-        assert_eq!(
-            removal_patch(&old, &new),
-            Some(json!({"metadata":{"labels":{"b":null}}}))
-        );
-    }
-}

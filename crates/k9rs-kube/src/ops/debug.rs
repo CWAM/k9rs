@@ -236,14 +236,12 @@ mod tests {
             assert_eq!(p.name().parse::<P>().ok(), Some(p));
         }
         assert!("root".parse::<P>().is_err());
-    }
 
-    #[test]
-    fn container_carries_target_and_tty() {
+        // The ephemeral container targets the process namespace and has a TTY.
         let spec = DebugSpec {
             image: DEFAULT_IMAGE.into(),
             target: Some("app".into()),
-            profile: DebugProfile::Baseline,
+            profile: P::Baseline,
         };
         let c = ephemeral_container("dbg", &spec);
         assert_eq!(c["targetContainerName"], "app");
