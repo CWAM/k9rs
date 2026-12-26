@@ -74,7 +74,7 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
 ## Test and infrastructure
 
-- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
+- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's.
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).
