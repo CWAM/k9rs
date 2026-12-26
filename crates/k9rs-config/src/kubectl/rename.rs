@@ -10,10 +10,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use k9rs_core::fs::{write_atomic, write_atomic_private};
-use kube::config::Kubeconfig;
 use serde_json::Value;
 
-use crate::kubeconfig::Kubeconfigs;
+use super::{Lock, take_lock};
 
 /// Places of the old name that are tried before giving up.
 const MAX_CANDIDATES: usize = 2000;
@@ -70,8 +69,8 @@ fn read(path: &Path) -> Result<String, RenameError> {
 }
 
 fn parse(path: &Path, text: &str) -> Result<Value, RenameError> {
-    serde_saphyr::from_str(text).map_err(|_| {
-        // The parser's message can quote the file, which holds credentials.
+    // No parser message: it can quote the file, which holds credentials.
+    super::parse(text).ok_or_else(|| {
         RenameError(format!(
             "{} is not a single YAML document; rename it by hand",
             path.display()
@@ -94,8 +93,7 @@ fn locate(text: &str, old: &str, new: &str, wanted: &Value) -> Option<(usize, St
         .find_map(|(at, _)| {
             forms.iter().find_map(|form| {
                 let changed = replace(text, at, old.len(), form);
-                let doc: Value = serde_saphyr::from_str(&changed).ok()?;
-                (doc == *wanted).then(|| (at, form.clone()))
+                (super::parse(&changed)? == *wanted).then(|| (at, form.clone()))
             })
         })
 }
@@ -146,7 +144,7 @@ fn rewrite(
     let after = spots.iter().fold(text.to_owned(), |t, (at, form)| {
         replace(&t, *at, old.len(), form)
     });
-    if parse(path, &after)? != wanted || Kubeconfig::from_yaml(&after).is_err() {
+    if parse(path, &after)? != wanted {
         return fail(format!(
             "{} cannot be edited safely; rename it by hand",
             path.display()
@@ -155,89 +153,66 @@ fn rewrite(
     Ok(after)
 }
 
-impl Kubeconfigs {
-    /// Work out how to rename the context `old` to `new`, reading the loaded
-    /// files afresh. Nothing is written.
-    ///
-    /// # Errors
-    /// A name that is unusable or taken, a context that none of the loaded
-    /// files defines, or a file that cannot be edited safely.
-    pub fn plan_context_rename(&self, old: &str, new: &str) -> Result<ContextRename, RenameError> {
-        if new.is_empty()
-            || new
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || "\"'\\".contains(c))
-        {
-            return fail("a context name has no spaces, quotes or backslashes");
+/// Work out how to rename the context `old` to `new` in `sources`, the loaded
+/// kubeconfig files in their order. Nothing is written.
+///
+/// # Errors
+/// A name that is unusable or taken, a context that none of the loaded
+/// files defines, or a file that cannot be edited safely.
+pub fn plan(sources: &[PathBuf], old: &str, new: &str) -> Result<ContextRename, RenameError> {
+    if new.is_empty()
+        || new
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || "\"'\\".contains(c))
+    {
+        return fail("a context name has no spaces, quotes or backslashes");
+    }
+    if new == old {
+        return fail("that is its name already");
+    }
+    let mut files = Vec::new();
+    for source in sources {
+        // Through a link: replacing the link would orphan its target.
+        let path = std::fs::canonicalize(source)
+            .map_err(|e| RenameError(format!("cannot open {}: {e}", source.display())))?;
+        let text = read(&path)?;
+        let doc = parse(&path, &text)?;
+        if context_at(&doc, new).is_some() {
+            return fail(format!("{new} already exists in {}", path.display()));
         }
-        if new == old {
-            return fail("that is its name already");
+        files.push((path, text, doc));
+    }
+    let mut defining = files
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, _, doc))| context_at(doc, old).is_some())
+        .map(|(i, _)| i);
+    let Some(home) = defining.next() else {
+        return fail(format!("{old} is not defined in a file k9rs read"));
+    };
+    let shadowed = defining.map(|i| files[i].0.clone()).collect();
+    // The first file that sets it decides, as for kubectl.
+    let effective = files.iter().position(|(_, _, doc)| {
+        doc["current-context"]
+            .as_str()
+            .is_some_and(|c| !c.is_empty())
+    });
+    let mut edits = Vec::new();
+    for (i, (path, before, doc)) in files.into_iter().enumerate() {
+        let context = i == home;
+        let current =
+            (context || Some(i) == effective) && doc["current-context"].as_str() == Some(old);
+        if !context && !current {
+            continue;
         }
-        let mut files = Vec::new();
-        for source in self.sources() {
-            // Through a link: replacing the link would orphan its target.
-            let path = std::fs::canonicalize(source)
-                .map_err(|e| RenameError(format!("cannot open {}: {e}", source.display())))?;
-            let text = read(&path)?;
-            let doc = parse(&path, &text)?;
-            if context_at(&doc, new).is_some() {
-                return fail(format!("{new} already exists in {}", path.display()));
-            }
-            files.push((path, text, doc));
-        }
-        let mut defining = files
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, _, doc))| context_at(doc, old).is_some())
-            .map(|(i, _)| i);
-        let Some(home) = defining.next() else {
-            return fail(format!("{old} is not defined in a file k9rs read"));
-        };
-        let shadowed = defining.map(|i| files[i].0.clone()).collect();
-        // The first file that sets it decides, as for kubectl.
-        let effective = files.iter().position(|(_, _, doc)| {
-            doc["current-context"]
-                .as_str()
-                .is_some_and(|c| !c.is_empty())
+        let after = rewrite(&path, &before, (old, new), context, current)?;
+        edits.push(Edit {
+            path,
+            before,
+            after,
         });
-        let mut edits = Vec::new();
-        for (i, (path, before, doc)) in files.into_iter().enumerate() {
-            let context = i == home;
-            let current =
-                (context || Some(i) == effective) && doc["current-context"].as_str() == Some(old);
-            if !context && !current {
-                continue;
-            }
-            let after = rewrite(&path, &before, (old, new), context, current)?;
-            edits.push(Edit {
-                path,
-                before,
-                after,
-            });
-        }
-        Ok(ContextRename { edits, shadowed })
     }
-}
-
-/// Holds kubectl's `<file>.lock` while the file is written.
-struct Lock(PathBuf);
-
-impl Lock {
-    fn take(path: &Path) -> Result<Self, RenameError> {
-        let lock = beside(path, ".lock");
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .map_err(|e| RenameError(format!("cannot lock {}: {e}", lock.display())))?;
-        Ok(Self(lock))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+    Ok(ContextRename { edits, shadowed })
 }
 
 fn write(path: &Path, text: &str) -> Result<(), RenameError> {
@@ -269,7 +244,10 @@ impl ContextRename {
     pub fn apply(&self) -> Result<Vec<PathBuf>, RenameError> {
         let mut locks = Vec::new();
         for e in &self.edits {
-            locks.push(Lock::take(&e.path)?);
+            let lock = beside(&e.path, ".lock");
+            take_lock(&lock)
+                .map_err(|err| RenameError(format!("cannot lock {}: {err}", lock.display())))?;
+            locks.push(Lock(lock));
             if read(&e.path)? != e.before {
                 return fail(format!("{} changed meanwhile; try again", e.path.display()));
             }
@@ -321,7 +299,7 @@ users:
   user: {token: dev}
 ";
 
-    fn load(texts: &[&str]) -> (tempfile::TempDir, Kubeconfigs, Vec<PathBuf>) {
+    fn load(texts: &[&str]) -> (tempfile::TempDir, Vec<PathBuf>) {
         let dir = tempfile::tempdir().unwrap();
         let paths: Vec<PathBuf> = texts
             .iter()
@@ -332,16 +310,15 @@ users:
                 std::fs::canonicalize(p).unwrap()
             })
             .collect();
-        let k = Kubeconfigs::load(&paths).unwrap();
-        (dir, k, paths)
+        (dir, paths)
     }
 
     #[test]
     fn only_the_names_of_the_context_change() {
-        let (_dir, k, paths) = load(&[FIRST]);
-        let plan = k.plan_context_rename("dev", "development").unwrap();
-        assert_eq!(plan.files(), [paths[0].as_path()]);
-        let backups = plan.apply().unwrap();
+        let (_dir, paths) = load(&[FIRST]);
+        let planned = plan(&paths, "dev", "development").unwrap();
+        assert_eq!(planned.files(), [paths[0].as_path()]);
+        let backups = planned.apply().unwrap();
         let expected = FIRST
             .replace("current-context: dev ", "current-context: development ")
             .replace("  name: dev\n- name", "  name: development\n- name");
@@ -349,26 +326,21 @@ users:
         assert_eq!(read(&backups[0]).unwrap(), FIRST);
         assert!(!beside(&paths[0], ".lock").exists());
         // A quoted name keeps its quotes.
-        let k = k.reload().unwrap();
-        k.plan_context_rename("prod", "live")
-            .unwrap()
-            .apply()
-            .unwrap();
+        plan(&paths, "prod", "live").unwrap().apply().unwrap();
         assert!(read(&paths[0]).unwrap().contains("- name: \"live\"\n"));
     }
 
     #[test]
     fn json_and_names_that_need_quotes() {
         let json = r#"{"current-context":"a","contexts":[{"name":"a","context":{"cluster":"a","user":"a"}}]}"#;
-        let (_dir, k, paths) = load(&[json]);
-        k.plan_context_rename("a", "b").unwrap().apply().unwrap();
+        let (_dir, paths) = load(&[json]);
+        plan(&paths, "a", "b").unwrap().apply().unwrap();
         assert_eq!(
             read(&paths[0]).unwrap(),
             json.replace(r#""current-context":"a""#, r#""current-context":"b""#)
                 .replace(r#""name":"a""#, r#""name":"b""#)
         );
-        let k = k.reload().unwrap();
-        k.plan_context_rename("b", "true").unwrap().apply().unwrap();
+        plan(&paths, "b", "true").unwrap().apply().unwrap();
         assert!(read(&paths[0]).unwrap().contains(r#""name":"true""#));
     }
 
@@ -376,36 +348,36 @@ users:
     fn current_context_follows_in_the_file_that_sets_it() {
         let first = "current-context: dev\n";
         let second = "contexts:\n- name: dev\n  context: {cluster: c, user: u}\n";
-        let (_dir, k, paths) = load(&[first, second, second]);
-        let plan = k.plan_context_rename("dev", "new").unwrap();
-        assert_eq!(plan.files(), [paths[0].as_path(), paths[1].as_path()]);
-        assert_eq!(plan.shadowed(), [paths[2].clone()]);
-        plan.apply().unwrap();
+        let (_dir, paths) = load(&[first, second, second]);
+        let planned = plan(&paths, "dev", "new").unwrap();
+        assert_eq!(planned.files(), [paths[0].as_path(), paths[1].as_path()]);
+        assert_eq!(planned.shadowed(), [paths[2].clone()]);
+        planned.apply().unwrap();
         assert_eq!(read(&paths[0]).unwrap(), "current-context: new\n");
         assert_eq!(read(&paths[2]).unwrap(), second);
     }
 
     #[test]
     fn what_is_unsafe_is_refused() {
-        let (_dir, k, paths) = load(&[FIRST]);
+        let (_dir, paths) = load(&[FIRST]);
         for (old, new, why) in [
             ("dev", "prod", "already exists"),
             ("dev", "a b", "no spaces"),
             ("dev", "dev", "already"),
             ("gone", "x", "not defined"),
         ] {
-            let e = k.plan_context_rename(old, new).unwrap_err().to_string();
+            let e = plan(&paths, old, new).unwrap_err().to_string();
             assert!(e.contains(why), "{e}");
         }
         // The file changes while the user is asked.
-        let plan = k.plan_context_rename("dev", "x").unwrap();
+        let planned = plan(&paths, "dev", "x").unwrap();
         std::fs::write(&paths[0], format!("{FIRST}# more\n")).unwrap();
-        assert!(plan.apply().unwrap_err().to_string().contains("changed"));
+        assert!(planned.apply().unwrap_err().to_string().contains("changed"));
         assert!(read(&paths[0]).unwrap().ends_with("# more\n"));
         // kubectl is writing it.
         std::fs::write(&paths[0], FIRST).unwrap();
         std::fs::write(beside(&paths[0], ".lock"), "").unwrap();
-        assert!(plan.apply().unwrap_err().to_string().contains("lock"));
+        assert!(planned.apply().unwrap_err().to_string().contains("lock"));
         assert!(beside(&paths[0], ".lock").exists());
     }
 
@@ -419,8 +391,8 @@ users:
         std::fs::write(&real, FIRST).unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let k = Kubeconfigs::load(&[&link]).unwrap();
-        let bak = k.plan_context_rename("dev", "x").unwrap().apply().unwrap();
+        let planned = plan(std::slice::from_ref(&link), "dev", "x").unwrap();
+        let bak = planned.apply().unwrap();
         assert!(link.is_symlink());
         assert!(read(&real).unwrap().contains("current-context: x"));
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;

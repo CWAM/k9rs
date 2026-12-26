@@ -1,11 +1,12 @@
 //! `r` in `:ctx`, k9s' *rename*: the one action that writes the user's
-//! kubeconfig. The editing is [`k9rs_kube::rename`]; here are the dialogs and
+//! kubeconfig. The editing is [`k9rs_config::kubectl::rename`]; here are the dialogs and
 //! what k9rs keeps under a context's name, which moves along (its directory
 //! holds `readOnly`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use k9rs_config::kubectl::rename;
 use k9rs_config::paths::context_dir;
 use k9rs_config::state::StateFile;
 use k9rs_core::Action;
@@ -57,9 +58,7 @@ impl Rename {
         if new == self.old {
             return None;
         }
-        let planned = self
-            .kubeconfigs
-            .plan_context_rename(&self.old, &new)
+        let planned = rename::plan(self.kubeconfigs.sources(), &self.old, &new)
             .map_err(|e| e.to_string())
             .and_then(|plan| Ok((plan, self.settings(&new)?)));
         let (plan, settings) = match planned {

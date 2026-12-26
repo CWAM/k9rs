@@ -1,5 +1,5 @@
-//! Writing `current-context` back to a kubeconfig
-//! (`k9rs.sync_kubectl_context`).
+//! The two changes k9rs makes to a kubeconfig: writing `current-context` back
+//! (`k9rs.sync_kubectl_context`, here) and renaming a context ([`rename`]).
 //!
 //! Only the `current-context` line is rewritten, so comments, order and
 //! formatting survive. The result is parsed and compared with the original
@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
+
+pub mod rename;
 
 /// Why the kubeconfig was left unchanged.
 #[derive(Debug, thiserror::Error)]

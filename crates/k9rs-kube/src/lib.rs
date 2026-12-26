@@ -36,7 +36,6 @@ pub mod ops;
 pub mod portforward;
 pub mod rbac;
 pub mod reflector;
-pub mod rename;
 pub mod session;
 mod swap;
 mod util;
@@ -66,6 +65,5 @@ pub use portforward::{
 };
 pub use rbac::{AccessCache, PermissionWatcher, watch_permissions};
 pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedEvent, SharedSubscription};
-pub use rename::{ContextRename, RenameError};
 pub use session::{ClusterSession, ConnectOptions, ServerVersion, Subscription, TerminalGate};
 pub use swap::ClientSwapper;
