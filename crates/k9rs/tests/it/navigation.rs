@@ -151,3 +151,43 @@ async fn keys_are_handled_while_the_server_is_slow() {
     app.type_command("ctx");
     app.until("contexts").await;
 }
+
+/// The UI drops data for a table it has not been told to push.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn columns_and_rows_never_arrive_before_their_table() {
+    let (client, handle) = mock_client();
+    let _server = server(handle, Reply::not_found());
+    let (ui_tx, mut ui_rx) = unbounded_channel();
+    let (act_tx, mut actions) = unbounded_channel();
+    let (ctl, ctl_rx) = unbounded_channel();
+    let mut cfg = ControllerConfig::new(Kubeconfigs::load::<&str>(&[]).unwrap());
+    cfg.namespace = Some(k9rs::command::NsArg::Named("default".into()));
+    let mut controller = AppController::new(cfg, ui_tx, act_tx);
+    controller
+        .attach(ClusterSession::from_client(client), false)
+        .await
+        .unwrap();
+    tokio::spawn(controller.run(ctl_rx));
+    let mut pushed = std::collections::HashSet::new();
+    // From the second time on the watch is warm: rows follow at once.
+    for _ in 0..300 {
+        ctl.send(CtlMsg::Command("pods".into())).unwrap();
+        loop {
+            let action = tokio::time::timeout(Duration::from_secs(10), actions.recv());
+            let (table, reset) = match action.await.expect("rows in time").unwrap() {
+                Action::SetColumns(g, _) => (g, false),
+                Action::TableDelta(g, k9rs_core::Delta::Reset(_)) => (g, true),
+                _ => continue,
+            };
+            while let Ok(cmd) = ui_rx.try_recv() {
+                if let k9rs::msg::UiCmd::PushTable { gvr, .. } = cmd {
+                    pushed.insert(gvr);
+                }
+            }
+            assert!(pushed.contains(&table), "data before the table {table}");
+            if reset {
+                break;
+            }
+        }
+    }
+}
