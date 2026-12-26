@@ -183,7 +183,7 @@ async fn watch_stays_warm_for_grace_period_then_stops() {
 }
 
 #[tokio::test]
-async fn metadata_mode_requests_partial_objects() {
+async fn metadata_and_selected_watches_are_not_shared_with_full_ones() {
     let (mgr, handle) = manager(30_000);
     let server = FakeServer::spawn(handle, |req| {
         if req.is_watch() {
@@ -210,26 +210,18 @@ async fn metadata_mode_requests_partial_objects() {
     // Full and metadata watches are separate.
     let _full = mgr.subscribe(&Gvr::secrets(), &Scope::AllNamespaces);
     assert_eq!(mgr.watch_count(), 2);
-}
 
-#[tokio::test]
-async fn selected_metadata_watch_filters_on_the_server_and_is_not_shared() {
-    let (mgr, handle) = manager(30_000);
-    let server = FakeServer::spawn(handle, |req| {
-        if req.is_watch() {
-            Reply::Hang
-        } else {
-            Reply::list(vec![], "2")
-        }
-    });
-    let mut sub =
+    // A selected watch filters on the server, and never serves those who want everything.
+    let mut selected =
         mgr.subscribe_metadata_selected(&Gvr::secrets(), &Scope::AllNamespaces, "owner=helm");
-    recv_until(&mut sub.rx, is_init_done).await;
-    let list = &server.requests()[0];
-    assert_eq!(list.query_param("labelSelector"), Some("owner%3Dhelm"));
-    // A narrower watch must never serve subscribers that want everything.
-    let _all = mgr.subscribe_metadata(&Gvr::secrets(), &Scope::AllNamespaces);
-    assert_eq!(mgr.watch_count(), 2);
+    recv_until(&mut selected.rx, is_init_done).await;
+    assert_eq!(mgr.watch_count(), 3);
+    assert!(
+        server
+            .requests()
+            .iter()
+            .any(|r| r.query_param("labelSelector") == Some("owner%3Dhelm"))
+    );
 }
 
 #[tokio::test]

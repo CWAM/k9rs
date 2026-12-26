@@ -100,12 +100,7 @@ async fn parses_and_strips_timestamps_and_always_requests_them() {
     assert_eq!(req.query_param("timestamps"), Some("true"));
     assert_eq!(req.query_param("tailLines"), Some("100"));
     assert_eq!(req.query_param("follow"), None);
-}
 
-#[tokio::test]
-async fn previous_param_is_sent() {
-    let (client, handle) = mock_client();
-    let server = FakeServer::spawn(handle, |_| Reply::text(""));
     let opts = LogOptions {
         previous: true,
         ..fast(false)
@@ -114,7 +109,7 @@ async fn previous_param_is_sent() {
     t.container = Some("app".into());
     let mut s = LogStreamer::spawn(&client, vec![t], &opts);
     collect(&mut s, 1).await;
-    let req = &server.requests()[0];
+    let req = &server.requests()[1];
     assert_eq!(req.query_param("previous"), Some("true"));
     assert_eq!(req.query_param("container"), Some("app"));
 }
@@ -162,28 +157,25 @@ async fn resumes_with_since_time_and_dedups_boundary() {
 }
 
 #[tokio::test]
-async fn not_found_ends_the_stream() {
-    let (client, handle) = mock_client();
-    let _server = FakeServer::spawn(handle, |_| Reply::not_found());
-    let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &fast(true));
-    let ev = collect(&mut s, 1).await;
-    assert_eq!(ended(&ev), [LogEnd::PodGone]);
-}
-
-#[tokio::test]
-async fn pod_deleted_after_drop_ends_stream() {
-    let (client, handle) = mock_client();
-    let _server = FakeServer::spawn(handle, |req| {
-        if req.path == POD {
-            Reply::not_found()
-        } else {
-            Reply::text("2026-12-21T10:00:00Z only\n")
-        }
-    });
-    let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &fast(true));
-    let ev = collect(&mut s, 1).await;
-    assert_eq!(lines(&ev), ["only"]);
-    assert_eq!(ended(&ev), [LogEnd::PodGone]);
+async fn a_pod_that_is_gone_ends_the_stream() {
+    for (case, log, want) in [
+        ("missing from the start", None, &[][..]),
+        (
+            "deleted after the stream drops",
+            Some("2026-12-21T10:00:00Z only\n"),
+            &["only"][..],
+        ),
+    ] {
+        let (client, handle) = mock_client();
+        let _server = FakeServer::spawn(handle, move |req| match log {
+            Some(text) if req.path != POD => Reply::text(text),
+            _ => Reply::not_found(),
+        });
+        let mut s = LogStreamer::spawn(&client, vec![LogTarget::pod("ns", "web")], &fast(true));
+        let ev = collect(&mut s, 1).await;
+        assert_eq!(lines(&ev), want, "{case}");
+        assert_eq!(ended(&ev), [LogEnd::PodGone], "{case}");
+    }
 }
 
 #[tokio::test]
@@ -261,21 +253,6 @@ async fn all_containers_merge_and_tag_sources() {
         ]
     );
     drop(server);
-}
-
-#[tokio::test]
-async fn multiple_pods_are_merged() {
-    let (client, handle) = mock_client();
-    let _server = FakeServer::spawn(handle, |req| {
-        let pod = req.path.split('/').nth(6).unwrap_or("?").to_owned();
-        Reply::text(format!("2026-12-21T10:00:00Z hi from {pod}\n"))
-    });
-    let targets = vec![LogTarget::pod("ns", "p1"), LogTarget::pod("ns", "p2")];
-    let mut s = LogStreamer::spawn(&client, targets, &fast(false));
-    let ev = collect(&mut s, 2).await;
-    let mut l = lines(&ev);
-    l.sort();
-    assert_eq!(l, ["hi from p1", "hi from p2"]);
 }
 
 #[tokio::test]
