@@ -20,13 +20,15 @@ const EXTRA: &str = "\
 
 The binaries embed the default syntax definitions that the `syntect` crate
 builds from the Sublime Text packages (<https://github.com/sublimehq/Packages>).
-If not otherwise specified there, they are under this notice:
+The authoritative licence is that repository's `LICENSE` file
+(<https://github.com/sublimehq/Packages/blob/master/LICENSE>). If not otherwise
+specified there (a file's own licence header, or a `<name>-license` file beside it),
+its files are under this notice:
 
 ```text
-Permission to copy, use, modify, sell and distribute this software is granted
-provided this copyright notice appears in all copies. This software is provided
-\"as is\" without express or implied warranty, and with no claim as to its
-suitability for any purpose.
+Permission to copy, use, modify, sell and distribute this software is granted.
+This software is provided \"as is\" without express or implied warranty, and
+with no claim as to its suitability for any purpose.
 ```
 ";
 
