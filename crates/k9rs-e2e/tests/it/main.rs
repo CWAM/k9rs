@@ -19,7 +19,6 @@ mod pty_pf;
 mod pty_rbac_views;
 mod pty_tabs;
 mod pty_views;
-mod pty_wire;
 mod pty_workflows;
 mod rbac;
 mod scale;
