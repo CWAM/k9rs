@@ -167,3 +167,103 @@ fn a_custom_resource_table_edits_creates_and_deletes_and_keeps_drafts() {
     s.term.send("\x04");
     s.term.expect("Delete widget");
 }
+
+fn images(s: &Session, plural: &str) -> Vec<String> {
+    let (_, items) = s.api.store().list("apps", plural, Some("default"));
+    items
+        .iter()
+        .filter_map(|d| {
+            d.pointer("/spec/template/spec/containers/0/image")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+const HISTORY: &str = r#"
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: roll, namespace: default, annotations: {deployment.kubernetes.io/revision: "2"}}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: roll}}
+  template:
+    metadata: {labels: {app: roll}}
+    spec: {containers: [{name: c, image: "img:2"}]}
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: roll-old
+  namespace: default
+  labels: {app: roll}
+  annotations: {deployment.kubernetes.io/revision: "1"}
+  ownerReferences: [{apiVersion: apps/v1, kind: Deployment, name: roll, controller: true}]
+spec:
+  replicas: 0
+  selector: {matchLabels: {app: roll}}
+  template:
+    metadata: {labels: {app: roll}}
+    spec: {containers: [{name: c, image: "img:1"}]}
+status: {replicas: 0}
+"#;
+
+/// The fake server has no priority classes of its own, so a CRD serves them
+/// under the real group; k9rs picks its built-in descriptor by GVR.
+const PRIORITY_CLASSES: &str = r"
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata: {name: priorityclasses.scheduling.k8s.io}
+spec:
+  group: scheduling.k8s.io
+  scope: Cluster
+  names: {plural: priorityclasses, singular: priorityclass, kind: PriorityClass, listKind: PriorityClassList, shortNames: [pc]}
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema: {openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}}
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: urgent}
+value: 1000000
+globalDefault: true
+";
+
+/// Set image, `ReplicaSet` rollback, and a kind (served by a CRD under the real
+/// group) that opens with its built-in descriptor's columns.
+#[test]
+fn set_image_and_rollback_change_the_deployment() {
+    let opts = Options {
+        extra_fixtures: vec![HISTORY.to_owned(), PRIORITY_CLASSES.to_owned()],
+        ..Options::default()
+    };
+    let Some(mut s) = Session::start(opts, &[]) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    s.term.send(":deploy /web\r");
+    s.term.expect("deployments(default)[1] /web");
+    s.term.send("i");
+    s.term.expect("Set image of");
+    // To the image field, then replace the tag.
+    s.term.send("\t\x7f\x7f\x7f\x7f9.9\r");
+    wait_until("the new image", || {
+        images(&s, "deployments").iter().any(|i| i == "nginx:9.9")
+    });
+
+    s.term.send(":rs /roll-old\r");
+    s.term.expect("replicasets(default)[1] /roll-old");
+    s.term.send("\x0c"); // ctrl-l
+    s.term.expect("Roll the owning deployment back");
+    s.term.send("y");
+    wait_until("the rollback", || {
+        images(&s, "deployments").iter().any(|i| i == "img:1")
+    });
+
+    s.term.send(":priorityclasses\r");
+    s.term.expect("GLOBAL-DEFAULT");
+    s.term.expect("urgent");
+    s.term.expect("1000000");
+}

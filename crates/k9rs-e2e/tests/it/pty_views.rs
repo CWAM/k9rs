@@ -23,7 +23,7 @@ fn ui_settings_the_last_view_and_a_view_sort_shape_the_screen() {
         write_config(
             home,
             "config.yaml",
-            "k9s:\n  noExitOnCtrlC: true\n  ui:\n    crumbsless: true\n    logo: MYLOGO\n    \
+            "k9s:\n  noExitOnCtrlC: true\n  liveViewAutoRefresh: true\n  ui:\n    crumbsless: true\n    logo: MYLOGO\n    \
              useFullGVRTitle: true\n    defaultsToFullScreen: true\n    eventMarkers: true\n",
         );
         write_config(
@@ -66,6 +66,22 @@ fn ui_settings_the_last_view_and_a_view_sort_shape_the_screen() {
         line_of(&screen, "│kube-system") < line_of(&screen, "│demo"),
         "{screen}"
     );
+    // A live view follows the object.
+    s.term.send("/demo\r");
+    s.term.expect("v1/namespaces[1] /demo");
+    s.term.send("y");
+    s.term.expect("apiVersion");
+    let store = s.api.store();
+    let namespaces = store.find("", "v1", "namespaces").expect("namespaces");
+    store
+        .update(&namespaces, None, "demo", |demo| {
+            demo["metadata"]["labels"]["refreshed"] = "yes-indeed".into();
+            Ok(())
+        })
+        .expect("update");
+    s.term.expect("yes-indeed");
+    s.term.send(ESC);
+    s.term.expect_gone("yes-indeed");
     // ctrl-c is switched off.
     s.term.send("\x03");
     s.term.send(":deploy\r");

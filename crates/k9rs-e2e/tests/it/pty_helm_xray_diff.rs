@@ -207,6 +207,20 @@ fn xray_nodes_take_the_keys_of_table_rows() {
     s.term.expect("pod/web-7d9f8b6c5-abcde");
     back(&mut s, "CONNS");
     s.term.expect("Pod/web-7d9f8b6c5-abcde");
+    s.term.send("D"); // shift-d: a debug container in the pod
+    s.term.expect("Target container");
+    s.term.send("\r\r\r"); // image, target, profile: the defaults
+    s.term.expect(SHELL_PROMPT.trim_end());
+    s.term.send("exit\r");
+    s.term.expect("exited");
+    let (_, pods) = s.api.store().list("", "pods", Some("default"));
+    assert!(
+        pods.iter()
+            .any(|p| p["metadata"]["name"] == "web-7d9f8b6c5-abcde"
+                && p["spec"]["ephemeralContainers"].is_array()),
+        "{}",
+        s.term.screen()
+    );
 
     // Mark the pod, then the next one (past the first's service account).
     s.term.send(" jj ");
