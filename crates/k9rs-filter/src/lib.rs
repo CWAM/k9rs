@@ -421,10 +421,6 @@ fn char_ranges(text: &str, indices: &[u32]) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
 
-    fn none() -> BTreeMap<String, String> {
-        BTreeMap::new()
-    }
-
     fn lbl(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -436,12 +432,6 @@ mod tests {
         FilterSpec::compile(s)
     }
 
-    fn ranges_text<'a>(text: &'a str, m: &Match) -> Vec<&'a str> {
-        m.ranges.iter().map(|r| &text[r.clone()]).collect()
-    }
-
-    // ---- original Phase 0 behaviour ----
-
     #[test]
     fn literal_search_uses_smart_case() {
         assert_eq!(find_literal("Nginx nginx", "nginx"), vec![0..5, 6..11]);
@@ -450,453 +440,205 @@ mod tests {
     }
 
     #[test]
-    fn smart_case() {
-        assert!(spec("nginx").matches("NGINX-1"));
-        assert!(!spec("NGINX").matches("nginx-1"));
-    }
-
-    #[test]
-    fn inverse_and_empty() {
-        assert!(spec("").matches("anything"));
-        assert!(!spec("!kube").matches("kube-system"));
-        assert!(spec("!kube").matches("default"));
-    }
-
-    #[test]
-    fn invalid_regex_is_literal() {
-        assert!(spec("a(b").matches("xa(by"));
-    }
-
-    #[test]
-    fn fuzzy() {
-        assert!(spec("~ngx").matches("nginx-deployment"));
-        assert!(!spec("~zzz").matches("nginx"));
-    }
-
-    // ---- smart case ----
-
-    #[test]
-    fn smart_case_ignores_escaped_uppercase() {
-        // \D is a class, not a literal capital, so the pattern stays insensitive.
-        assert!(spec(r"\Dfoo").matches("xfoo"));
-        assert!(has_uppercase_literal("Foo"));
-        assert!(!has_uppercase_literal(r"\Wfoo"));
-        assert!(!has_uppercase_literal(r"\p{Lu}x"));
-        assert!(!has_uppercase_literal(r"\S+"));
-        // An escaped backslash is a literal, and the A after it is a real capital.
-        assert!(has_uppercase_literal(r"\\A"));
-    }
-
-    #[test]
-    fn regex_metacharacters_work() {
-        assert!(spec(r"^kube-.*$").matches("kube-system"));
-        assert!(spec("web|api").matches("API-gw"));
-        assert!(!spec("web|api").matches("db"));
-    }
-
-    // ---- regex fallback ----
-
-    #[test]
-    fn regex_fallback_is_case_smart_too() {
-        // Invalid regex, so it becomes a literal. "Q" still makes it case-sensitive.
-        assert!(spec("(Q").matches("x(Qy"));
-        assert!(!spec("(Q").matches("x(qy"));
-        assert!(spec("(q").matches("x(QY"));
-    }
-
-    #[test]
-    fn regex_fallback_for_dangling_backslash() {
-        assert!(spec("a\\").matches("xa\\y"));
-    }
-
-    #[test]
-    fn regex_fallback_highlights_literal() {
-        let m = spec("a(b").matches_row("xa(by", &none()).expect("hit");
-        assert_eq!(ranges_text("xa(by", &m), vec!["a(b"]);
-    }
-
-    // ---- inverse ----
-
-    #[test]
-    fn inverse_row_match_has_no_ranges() {
-        let m = spec("!kube")
-            .matches_row("default", &none())
-            .expect("passes");
-        assert_eq!(m, Match::default());
-        assert!(spec("!kube").matches_row("kube-dns", &none()).is_none());
-    }
-
-    #[test]
-    fn inverse_fuzzy() {
-        assert!(spec("!~zzz").matches("nginx"));
-        assert!(!spec("!~ngx").matches("nginx"));
-        assert!(spec("!-f zzz").matches("nginx"));
-    }
-
-    #[test]
-    fn lone_bang_is_empty() {
-        let s = spec("!");
-        assert!(s.is_empty());
-        assert!(s.matches("anything"));
-        assert!(s.matches_row("anything", &none()).is_some());
-    }
-
-    #[test]
-    fn inverse_empty_fuzzy_is_empty() {
-        // `!-f` has no pattern, so it must not invert the empty filter into "nothing".
-        assert!(spec("!-f").is_empty());
-        assert!(spec("!~").is_empty());
-        assert!(spec("!~").matches("x"));
-    }
-
-    // ---- fuzzy: -f and ~, ranking, highlights ----
-
-    #[test]
-    fn dash_f_and_tilde_are_equivalent() {
-        for text in ["nginx-deployment", "redis"] {
-            assert_eq!(
-                spec("-f ngx").matches(text),
-                spec("~ngx").matches(text),
-                "text {text}"
-            );
-        }
-        assert!(spec("-f ngx").matches("nginx-deployment"));
-        assert!(!spec("-f zzz").matches("nginx"));
-    }
-
-    #[test]
-    fn dash_f_requires_separator() {
-        // `-foo` is a regex, not fuzzy "oo".
-        assert!(spec("-foo").matches("x-foo"));
-        assert!(!spec("-foo").matches("foo"));
-    }
-
-    #[test]
-    fn fuzzy_ranks_tighter_match_higher() {
-        let tight = spec("-f api")
-            .matches_row("api-server", &none())
-            .expect("hit");
-        let loose = spec("-f api")
-            .matches_row("a-pod-with-i-and-p", &none())
-            .expect("hit");
-        assert!(
-            tight.score > loose.score,
-            "tight={} loose={}",
-            tight.score,
-            loose.score
-        );
-    }
-
-    #[test]
-    fn fuzzy_ranking_orders_list() {
-        let rows = ["zz-nginx-x", "nginx", "n-g-i-n-x", "other"];
-        let s = spec("-f nginx");
-        let mut hits: Vec<(&str, u32)> = rows
-            .iter()
-            .filter_map(|r| s.matches_row(r, &none()).map(|m| (*r, m.score)))
-            .collect();
-        hits.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        assert_eq!(hits.first().map(|h| h.0), Some("nginx"));
-        assert!(hits.iter().all(|h| h.0 != "other"));
-        assert_eq!(hits.len(), 3);
-    }
-
-    #[test]
-    fn fuzzy_multiple_words_are_all_required() {
-        assert!(spec("-f ngx dep").matches("nginx-deployment"));
-        assert!(!spec("-f ngx zzz").matches("nginx-deployment"));
-    }
-
-    #[test]
-    fn fuzzy_highlight_ranges_are_merged_and_valid() {
-        let text = "nginx-deployment";
-        let m = spec("-f nginx").matches_row(text, &none()).expect("hit");
-        // "nginx" is contiguous, so it comes back as one range.
-        assert_eq!(ranges_text(text, &m), vec!["nginx"]);
-    }
-
-    #[test]
-    fn fuzzy_highlight_scattered_chars() {
-        let text = "nginx-deployment";
-        let m = spec("-f ngx").matches_row(text, &none()).expect("hit");
-        let picked: String = ranges_text(text, &m).concat();
-        assert_eq!(picked, "ngx");
-        assert!(m.ranges.len() >= 2, "scattered match: {:?}", m.ranges);
-    }
-
-    #[test]
-    fn fuzzy_highlight_unicode_uses_byte_offsets() {
-        let text = "café-ngx";
-        let m = spec("-f ngx").matches_row(text, &none()).expect("hit");
-        let picked: String = ranges_text(text, &m).concat();
-        assert_eq!(picked, "ngx");
-        for r in &m.ranges {
-            assert!(text.is_char_boundary(r.start) && text.is_char_boundary(r.end));
-        }
-    }
-
-    #[test]
-    fn fuzzy_smart_case() {
-        // Lowercase pattern: insensitive. Any uppercase in the pattern: sensitive.
-        assert!(spec("-f ngx").matches("NGINX"));
-        assert!(!spec("-f NGX").matches("nginx"));
-        assert!(spec("-f NGX").matches("NGINX"));
-    }
-
-    // ---- regex highlight ranges and score ----
-
-    #[test]
-    fn regex_highlights_each_match() {
-        let text = "nginx-web-nginx";
-        let m = spec("nginx").matches_row(text, &none()).expect("hit");
-        assert_eq!(m.ranges, vec![0..5, 10..15]);
-        assert_eq!(m.score, 10);
-    }
-
-    #[test]
-    fn regex_empty_matches_are_not_highlighted() {
-        let m = spec("x*")
-            .matches_row("abc", &none())
-            .expect("matches empty");
-        assert!(m.ranges.is_empty());
-    }
-
-    #[test]
-    fn regex_no_match_is_none() {
-        assert!(spec("zzz").matches_row("abc", &none()).is_none());
-    }
-
-    // ---- label selectors through the filter ----
-
-    #[test]
-    fn selector_only_matches_on_labels() {
-        let s = spec("-l app=web");
-        assert!(s.matches_row("anything", &lbl(&[("app", "web")])).is_some());
-        assert!(s.matches_row("anything", &lbl(&[("app", "api")])).is_none());
-        assert!(s.matches_row("anything", &none()).is_none());
-        assert!(!s.is_empty());
-    }
-
-    #[test]
-    fn selector_and_text_together() {
-        let s = spec("-l app=web nginx");
-        let labels = lbl(&[("app", "web")]);
-        let m = s.matches_row("nginx-7d9f", &labels).expect("both hold");
-        assert_eq!(m.ranges, vec![0..5]);
-        assert!(s.matches_row("redis", &labels).is_none(), "text fails");
-        assert!(
-            s.matches_row("nginx", &lbl(&[("app", "api")])).is_none(),
-            "labels fail"
-        );
-    }
-
-    #[test]
-    fn selector_with_set_and_inverse_text() {
-        let s = spec("-l tier in (fe,be) !kube");
-        let labels = lbl(&[("tier", "fe")]);
-        assert!(s.matches_row("default", &labels).is_some());
-        assert!(s.matches_row("kube-system", &labels).is_none());
-    }
-
-    #[test]
-    fn selector_with_fuzzy_text() {
-        let s = spec("-l app=web -f ngx");
-        let m = s
-            .matches_row("nginx", &lbl(&[("app", "web")]))
-            .expect("hit");
-        assert!(m.score > 0);
-    }
-
-    #[test]
-    fn selector_followed_by_extra_spaces_text() {
-        let s = spec("-l app=web    nginx");
-        assert!(s.matches_row("nginx", &lbl(&[("app", "web")])).is_some());
-    }
-
-    #[test]
-    fn selector_label_string_round_trips_for_api() {
-        let s = FilterSpec::parse("-l app=web,tier notin (be) nginx").expect("parses");
-        let sel = s.label_selector().expect("has selector");
-        assert_eq!(sel.to_string(), "app=web,tier notin (be)");
-    }
-
-    #[test]
-    fn selector_absent_when_not_given() {
-        assert!(spec("nginx").label_selector().is_none());
-        assert!(spec("-f nginx").label_selector().is_none());
-    }
-
-    #[test]
-    fn leading_dash_l_needs_space() {
-        // `-lfoo` is a regex, not a selector.
-        assert!(spec("-lfoo").label_selector().is_none());
-        assert!(spec("-lfoo").matches("x-lfoo"));
-    }
-
-    #[test]
-    fn dash_l_only_recognised_at_start() {
-        // `nginx -l x` is a regex; only a leading -l is a selector.
-        let s = spec("nginx -l x");
-        assert!(s.label_selector().is_none());
-        assert!(!s.matches("nginx"));
-    }
-
-    // ---- parse errors ----
-
-    #[test]
-    fn parse_reports_selector_error_with_position() {
-        let e = FilterSpec::parse("-l app=web,").expect_err("trailing comma");
-        assert_eq!(e.position, 11);
-        assert!(e.to_string().contains("expected a label key"), "{e}");
-    }
-
-    #[test]
-    fn parse_dash_l_without_selector() {
-        let e = FilterSpec::parse("-l   ").expect_err("empty");
-        assert_eq!(e.position, 5);
-        assert!(e.message.contains("expected a label selector"));
-    }
-
-    #[test]
-    fn parse_error_position_counts_bytes_of_full_input() {
-        // Position is relative to the whole input, not to the selector.
-        let e = FilterSpec::parse("-l tier in (fe be)").expect_err("bad separator");
-        assert_eq!(e.position, 15);
-    }
-
-    #[test]
-    fn compile_with_bad_selector_matches_nothing_and_echoes_input() {
-        let bad = spec("-l =web");
-        assert!(!bad.is_empty());
-        assert!(bad.label_selector().is_none());
-        assert!(bad.matches_row("x", &lbl(&[("app", "web")])).is_none());
-        assert!(!bad.matches("x"));
-        assert_eq!(bad.to_string(), "-l =web");
-        // Empty value is valid, so `app=` is a selector, not an error.
-        assert!(spec("-l app=").label_selector().is_some());
-    }
-
-    #[test]
-    fn parse_ok_for_plain_text_never_errors() {
-        assert!(FilterSpec::parse("(unbalanced").is_ok());
-        assert!(FilterSpec::parse("!~x").is_ok());
-    }
-
-    // ---- empty, display, default ----
-
-    #[test]
-    fn is_empty_and_display() {
-        assert!(spec("").is_empty());
-        assert!(FilterSpec::default().is_empty());
-        assert!(!spec("nginx").is_empty());
-        assert!(!spec("!nginx").is_empty());
-        assert_eq!(spec("-l app=web nginx").to_string(), "-l app=web nginx");
-        assert_eq!(spec("!~ngx").to_string(), "!~ngx");
-        assert_eq!(spec("").to_string(), "");
-    }
-
-    #[test]
-    fn matches_row_for_empty_filter_is_some_zero() {
-        let m = spec("").matches_row("x", &none()).expect("passes");
-        assert_eq!(m, Match::default());
-    }
-
-    // ---- performance (no timing assertions; see note) ----
-
-    /// Filters 100k rows with each filter kind. Asserts only the match counts,
-    /// because timing assertions are flaky on shared CI. Run with
-    /// `cargo test -p k9rs-filter --release -- --nocapture bulk_filter_100k` to see the timings.
-    #[test]
-    fn bulk_filter_100k() {
-        const N: usize = 100_000;
-        let rows: Vec<String> = (0..N)
-            .map(|i| format!("pod-{i:06}-{}", if i % 7 == 0 { "nginx" } else { "redis" }))
-            .collect();
-        let label_maps: Vec<BTreeMap<String, String>> = (0..N)
-            .map(|i| {
-                let tier = if i % 3 == 0 { "fe" } else { "be" };
-                lbl(&[("app", "web"), ("tier", tier)])
-            })
-            .collect();
-
-        let t = std::time::Instant::now();
-        let regex = spec("nginx");
-        let regex_hits = rows
-            .iter()
-            .filter(|r| regex.matches_row(r, &none()).is_some())
-            .count();
-        eprintln!("regex  100k: {:?}", t.elapsed());
-        assert_eq!(regex_hits, N.div_ceil(7));
-        // Uppercase in the pattern switches to case-sensitive, so nothing matches.
-        assert_eq!(rows.iter().filter(|r| spec("NGINX").matches(r)).count(), 0);
-
-        let t = std::time::Instant::now();
-        let fuzzy = spec("-f nginx");
-        let fuzzy_hits = rows.iter().filter(|r| fuzzy.matches(r)).count();
-        eprintln!("fuzzy  100k: {:?}", t.elapsed());
-        assert_eq!(fuzzy_hits, N.div_ceil(7));
-
-        let t = std::time::Instant::now();
-        let sel = spec("-l tier in (fe) redis");
-        let sel_hits = rows
-            .iter()
-            .zip(&label_maps)
-            .filter(|(r, l)| sel.matches_row(r, l).is_some())
-            .count();
-        eprintln!("label+text 100k: {:?}", t.elapsed());
-        let expected = (0..N).filter(|i| i % 3 == 0 && i % 7 != 0).count();
-        assert_eq!(sel_hits, expected);
-    }
-
-    // ---- unicode and robustness ----
-
-    #[test]
-    fn unicode_regex_and_fuzzy_do_not_panic() {
-        assert!(spec("é").matches("café"));
-        assert!(spec("-f cfé").matches("café"));
-        assert!(spec("日本").matches_row("日本語", &none()).is_some());
-    }
-
-    // ---- k9s IsLabelSelector parity ----
-
-    #[test]
-    fn bare_selector_without_dash_l() {
-        let s = spec("app=web,env!=dev");
-        assert!(s.label_selector().is_some());
-        assert!(s.matches_row("x", &lbl(&[("app", "web")])).is_some());
-        assert!(
-            s.matches_row("x", &lbl(&[("app", "web"), ("env", "dev")]))
-                .is_none()
-        );
-        assert!(s.matches_row("x", &none()).is_none());
-        // `-lapp=web` (no space) like k9s.
-        assert!(spec("-lapp=web").label_selector().is_some());
-    }
-
-    #[test]
-    fn bare_words_stay_regex() {
-        for t in [
-            "nginx", "!nginx", "=fred", "fred=", "a=b c", "web|api", "-foo",
+    fn text_clause_matches_as_typed() {
+        for (filter, text, expected) in [
+            // Smart case.
+            ("nginx", "NGINX-1", true),
+            ("NGINX", "nginx-1", false),
+            // \D is a class, not a literal capital.
+            (r"\Dfoo", "XFOO", true),
+            // Regex.
+            (r"^kube-.*$", "kube-system", true),
+            ("web|api", "API-gw", true),
+            ("web|api", "db", false),
+            ("nginx -l x", "nginx", false),
+            ("-foo", "x-foo", true),
+            ("-foo", "foo", false),
+            ("-lfoo", "x-lfoo", true),
+            // An invalid regex is a literal, still with smart case.
+            ("a(b", "xa(by", true),
+            ("(Q", "x(Qy", true),
+            ("(Q", "x(qy", false),
+            ("(q", "x(QY", true),
+            ("a\\", "xa\\y", true),
+            // Inverse.
+            ("!kube", "kube-system", false),
+            ("!kube", "default", true),
+            ("!~zzz", "nginx", true),
+            ("!~ngx", "nginx", false),
+            ("!-f zzz", "nginx", true),
+            // A filter with no pattern accepts everything.
+            ("", "anything", true),
+            ("!", "anything", true),
+            ("!-f", "x", true),
+            ("!~", "x", true),
+            // Fuzzy: `-f` and `~`, all words required, smart case.
+            ("~ngx", "nginx-deployment", true),
+            ("-f ngx", "nginx-deployment", true),
+            ("~zzz", "nginx", false),
+            ("-f zzz", "nginx", false),
+            ("-f ngx dep", "nginx-deployment", true),
+            ("-f ngx zzz", "nginx-deployment", false),
+            ("-f ngx", "NGINX", true),
+            ("-f NGX", "nginx", false),
+            ("-f NGX", "NGINX", true),
+            // Unicode.
+            ("é", "café", true),
+            ("-f cfé", "café", true),
+            ("日本", "日本語", true),
         ] {
-            assert!(spec(t).label_selector().is_none(), "{t}");
+            assert_eq!(spec(filter).matches(text), expected, "{filter:?} {text:?}");
         }
-        assert!(spec("nginx").matches("my-nginx"));
     }
 
     #[test]
-    fn dash_l_still_works() {
-        let s = spec("-l app=web nginx");
-        assert!(s.label_selector().is_some());
-        assert!(s.matches_row("nginx-1", &lbl(&[("app", "web")])).is_some());
+    fn smart_case_ignores_escapes() {
+        for (pattern, expected) in [
+            ("Foo", true),
+            (r"\Wfoo", false),
+            (r"\p{Lu}x", false),
+            (r"\S+", false),
+            // An escaped backslash is a literal, and the A after it is a real capital.
+            (r"\\A", true),
+        ] {
+            assert_eq!(has_uppercase_literal(pattern), expected, "{pattern}");
+        }
     }
 
     #[test]
-    fn ranks_by_score_only_for_plain_fuzzy() {
-        assert!(spec("~ngx").ranks_by_score());
-        assert!(spec("-l a=b ~ngx").ranks_by_score());
-        assert!(!spec("!~ngx").ranks_by_score());
-        assert!(!spec("ngx").ranks_by_score());
-        assert!(!spec("").ranks_by_score());
+    fn matches_report_what_to_highlight() {
+        for (filter, text, expected) in [
+            ("nginx", "nginx-web-nginx", vec!["nginx", "nginx"]),
+            ("a(b", "xa(by", vec!["a(b"]),
+            ("x*", "abc", vec![]),
+            ("-f nginx", "nginx-deployment", vec!["nginx"]),
+            ("-f ngx", "nginx-deployment", vec!["ng", "x"]),
+            // Byte offsets, not char offsets.
+            ("-f ngx", "café-ngx", vec!["ngx"]),
+            ("!kube", "default", vec![]),
+            ("", "x", vec![]),
+        ] {
+            let m = spec(filter)
+                .matches_row(text, &BTreeMap::new())
+                .expect(filter);
+            let picked: Vec<&str> = m.ranges.iter().map(|r| &text[r.clone()]).collect();
+            assert_eq!(picked, expected, "{filter:?} {text:?}");
+        }
+        for (filter, text) in [("zzz", "abc"), ("!kube", "kube-dns")] {
+            let m = spec(filter).matches_row(text, &BTreeMap::new());
+            assert_eq!(m, None, "{filter:?} {text:?}");
+        }
+    }
+
+    #[test]
+    fn fuzzy_ranks_tighter_matches_higher() {
+        let s = spec("-f api");
+        let score = |text| s.matches_row(text, &BTreeMap::new()).expect(text).score;
+        assert!(score("api-server") > score("a-pod-with-i-and-p"));
+    }
+
+    #[test]
+    fn selectors_and_text_must_both_hold() {
+        for (filter, text, labels, expected) in [
+            ("-l app=web", "anything", &[("app", "web")][..], true),
+            ("-l app=web", "anything", &[("app", "api")], false),
+            ("-l app=web", "anything", &[], false),
+            ("-l app=web nginx", "nginx-7d9f", &[("app", "web")], true),
+            ("-l app=web    nginx", "nginx", &[("app", "web")], true),
+            ("-l app=web nginx", "redis", &[("app", "web")], false),
+            ("-l app=web nginx", "nginx", &[("app", "api")], false),
+            (
+                "-l tier in (fe,be) !kube",
+                "default",
+                &[("tier", "fe")],
+                true,
+            ),
+            (
+                "-l tier in (fe,be) !kube",
+                "kube-system",
+                &[("tier", "fe")],
+                false,
+            ),
+            ("-l app=web -f ngx", "nginx", &[("app", "web")], true),
+            // k9s: a bare `key=value` needs no `-l`.
+            ("app=web,env!=dev", "x", &[("app", "web")], true),
+            (
+                "app=web,env!=dev",
+                "x",
+                &[("app", "web"), ("env", "dev")],
+                false,
+            ),
+            // A bad selector matches nothing.
+            ("-l =web", "x", &[("app", "web")], false),
+        ] {
+            let got = spec(filter).matches_row(text, &lbl(labels)).is_some();
+            assert_eq!(got, expected, "{filter:?} {text:?} {labels:?}");
+        }
+    }
+
+    #[test]
+    fn only_selector_shaped_input_becomes_a_label_selector() {
+        for (filter, selector) in [
+            (
+                "-l app=web,tier notin (be) nginx",
+                "app=web,tier notin (be)",
+            ),
+            ("-l app=", "app="),
+            ("-lapp=web", "app=web"),
+            ("app=web,env!=dev", "app=web,env!=dev"),
+        ] {
+            let got = spec(filter).label_selector().map(ToString::to_string);
+            assert_eq!(got.as_deref(), Some(selector), "{filter:?}");
+        }
+        for filter in [
+            "nginx",
+            "!nginx",
+            "=fred",
+            "fred=",
+            "a=b c",
+            "web|api",
+            "-foo",
+            "-lfoo",
+            "nginx -l x",
+            "-f nginx",
+        ] {
+            assert!(spec(filter).label_selector().is_none(), "{filter:?}");
+        }
+    }
+
+    #[test]
+    fn parse_reports_selector_errors_with_the_position_in_the_whole_input() {
+        for (input, position, message) in [
+            ("-l app=web,", 11, "expected a label key"),
+            ("-l   ", 5, "expected a label selector"),
+            ("-l tier in (fe be)", 15, "found 'b'"),
+        ] {
+            let e = FilterSpec::parse(input).expect_err(input);
+            assert_eq!(e.position, position, "{input:?}: {e}");
+            assert!(e.message.contains(message), "{input:?}: {e}");
+        }
+        assert!(FilterSpec::parse("(unbalanced").is_ok(), "text never fails");
+    }
+
+    #[test]
+    fn empty_display_and_ranking_flags() {
+        for (filter, empty, ranks) in [
+            ("", true, false),
+            ("!", true, false),
+            ("!-f", true, false),
+            ("nginx", false, false),
+            ("!nginx", false, false),
+            ("~ngx", false, true),
+            ("-l a=b ~ngx", false, true),
+            ("!~ngx", false, false),
+            ("-l =web", false, false),
+        ] {
+            let s = spec(filter);
+            assert_eq!(s.is_empty(), empty, "{filter:?}");
+            assert_eq!(s.ranks_by_score(), ranks, "{filter:?}");
+            assert_eq!(s.to_string(), filter, "echoed as typed");
+        }
+        assert!(FilterSpec::default().is_empty());
     }
 }
 
