@@ -6,13 +6,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use k9rs_core::{Action, ColumnSpec, Gvr, Scope};
-use k9rs_kube::{ConnectOptions, Kubeconfigs, TerminalGate};
+use k9rs_kube::{AccessCache, ConnectOptions, Kubeconfigs, TerminalGate};
 use k9rs_tui::ConfirmDialog;
 use k9rs_tui::chrome::Rbac;
 use serde_json::Value;
 
 use super::nav::Restriction;
 use super::{AppController, PICKER_TOKENS, Special, ViewKind, ViewState, view_gvr};
+use crate::actions::ViewCtx;
 use crate::command::ReadOnlyArg;
 use crate::live::{Store, TaskGuard};
 use crate::msg::{CtlMsg, UiCmd};
@@ -77,6 +78,61 @@ impl Limits {
         } else {
             title
         }
+    }
+}
+
+/// Asks what may be listed, apart from the controller.
+struct AccessProbe {
+    access: Arc<AccessCache>,
+    default: String,
+    favorites: Vec<String>,
+}
+
+impl AccessProbe {
+    async fn restriction(&self, gvr: &Gvr, namespaced: bool, asked: Namespaces) -> Restriction {
+        let access = &self.access;
+        let resource = gvr.resource.clone();
+        let mut r = Restriction {
+            listed: asked.clone(),
+            asked,
+            permitted: true,
+            limited: false,
+            message: None,
+        };
+        if !namespaced {
+            r.permitted = degraded::may_list(access, gvr, None).await;
+            if !r.permitted {
+                let hint = if resource == "namespaces" {
+                    "; switch with :ns <name>"
+                } else {
+                    ""
+                };
+                r.message = Some(format!("RBAC: you may not list {resource}{hint}"));
+            }
+            return r;
+        }
+        match r.asked.covering() {
+            Scope::Namespace(n) => {
+                r.permitted = degraded::may_list(access, gvr, Some(&n)).await;
+                if !r.permitted {
+                    r.message = Some(format!("RBAC: you may not list {resource} in {n}"));
+                }
+            }
+            _ if degraded::may_list(access, gvr, None).await => {}
+            _ => {
+                r.permitted = false;
+                let tried = degraded::candidates(&r.asked, &self.default, &self.favorites);
+                let allowed = degraded::listable(access, gvr, &tried).await;
+                if let Some(fallback) = degraded::selection(allowed.clone()) {
+                    r.limited = true;
+                    r.message = Some(degraded::fallback_message(&resource, &allowed));
+                    r.listed = fallback;
+                } else {
+                    r.message = Some(degraded::forbidden_message(&resource, &tried));
+                }
+            }
+        }
+        r
     }
 }
 
@@ -291,51 +347,18 @@ impl AppController {
     }
 
     async fn restriction_of(&self, gvr: &Gvr, asked: Namespaces) -> Option<Restriction> {
+        let probe = self.access_probe()?;
+        Some(probe.restriction(gvr, self.namespaced(gvr), asked).await)
+    }
+
+    /// What asking about permissions needs, so that a task can do it.
+    fn access_probe(&self) -> Option<AccessProbe> {
         let live = self.live.as_ref()?;
-        let access = live.access.clone();
-        let default = live.session.default_namespace().to_owned();
-        let resource = gvr.resource.clone();
-        let mut r = Restriction {
-            listed: asked.clone(),
-            asked,
-            permitted: true,
-            limited: false,
-            message: None,
-        };
-        if !self.namespaced(gvr) {
-            r.permitted = degraded::may_list(&access, gvr, None).await;
-            if !r.permitted {
-                let hint = if resource == "namespaces" {
-                    "; switch with :ns <name>"
-                } else {
-                    ""
-                };
-                r.message = Some(format!("RBAC: you may not list {resource}{hint}"));
-            }
-            return Some(r);
-        }
-        match r.asked.covering() {
-            Scope::Namespace(n) => {
-                r.permitted = degraded::may_list(&access, gvr, Some(&n)).await;
-                if !r.permitted {
-                    r.message = Some(format!("RBAC: you may not list {resource} in {n}"));
-                }
-            }
-            _ if degraded::may_list(&access, gvr, None).await => {}
-            _ => {
-                r.permitted = false;
-                let tried = degraded::candidates(&r.asked, &default, &self.favorites.keys());
-                let allowed = degraded::listable(&access, gvr, &tried).await;
-                if let Some(fallback) = degraded::selection(allowed.clone()) {
-                    r.limited = true;
-                    r.message = Some(degraded::fallback_message(&resource, &allowed));
-                    r.listed = fallback;
-                } else {
-                    r.message = Some(degraded::forbidden_message(&resource, &tried));
-                }
-            }
-        }
-        Some(r)
+        Some(AccessProbe {
+            access: live.access.clone(),
+            default: live.session.default_namespace().to_owned(),
+            favorites: self.favorites.keys(),
+        })
     }
 
     /// What may be shown of `kinds` when `asked` was asked for, telling the
@@ -344,6 +367,17 @@ impl AppController {
         let found =
             futures::future::join_all(kinds.iter().map(|g| self.restriction_of(g, asked.clone())))
                 .await;
+        self.limits_from(kinds, found, asked, reopen)
+    }
+
+    /// [`Self::limits`] from what was found out about each kind.
+    fn limits_from(
+        &self,
+        kinds: &[Gvr],
+        found: Vec<Option<Restriction>>,
+        asked: Namespaces,
+        reopen: Reopen,
+    ) -> Limits {
         let (mut hidden, mut narrowed) = (Vec::new(), Vec::new());
         let kinds: Vec<(Gvr, Option<Namespaces>)> = kinds
             .iter()
@@ -377,19 +411,41 @@ impl AppController {
         }
     }
 
-    /// Open the top view again if it shows less than asked for and RBAC now
-    /// says otherwise.
-    pub(super) async fn recheck_limits(&mut self) {
+    /// Ask whether the top view, if it shows less than asked for, still has to;
+    /// it is opened again if RBAC now says otherwise.
+    pub(super) fn recheck_limits(&mut self) {
         let Some(before) = self.views.last().and_then(|v| v.limits.clone()) else {
             return;
         };
         if !before.limited() {
             return;
         }
+        let Some(probe) = self.access_probe() else {
+            return;
+        };
+        let kinds: Vec<(Gvr, bool)> = before
+            .kinds
+            .iter()
+            .map(|(g, _)| (g.clone(), self.namespaced(g)))
+            .collect();
+        let asked = before.asked.clone();
+        let get = async move {
+            futures::future::join_all(
+                kinds
+                    .iter()
+                    .map(|(g, namespaced)| probe.restriction(g, *namespaced, asked.clone())),
+            )
+            .await
+        };
+        self.recheck(get, move |c, found| {
+            Box::pin(async move { c.apply_limits(before, found).await })
+        });
+    }
+
+    async fn apply_limits(&mut self, before: Limits, found: Vec<Restriction>) {
         let kinds: Vec<Gvr> = before.kinds.iter().map(|(g, _)| g.clone()).collect();
-        let now = self
-            .limits(&kinds, before.asked.clone(), before.reopen.clone())
-            .await;
+        let found = found.into_iter().map(Some).collect();
+        let now = self.limits_from(&kinds, found, before.asked.clone(), before.reopen.clone());
         if now.kinds == before.kinds {
             return;
         }
@@ -409,41 +465,65 @@ impl AppController {
     }
 
     /// RBAC objects changed (or may have): bring the key hints, the badge and a
-    /// degraded table up to date.
-    pub(super) async fn on_permissions_changed(&mut self) {
+    /// degraded table up to date. The server is asked in the background.
+    pub(super) fn on_permissions_changed(&mut self) {
         let home = self.current_pane();
         for id in self.other_panes() {
             self.switch_pane(id);
-            self.refresh_permissions().await;
+            self.refresh_permissions();
         }
         self.switch_pane(home);
-        self.refresh_permissions().await;
+        self.refresh_permissions();
         // The others may have set the header's badge.
         if !self.other_panes().is_empty() {
             self.focus_header();
         }
     }
 
-    async fn refresh_permissions(&mut self) {
-        self.recheck_limits().await;
+    fn refresh_permissions(&mut self) {
+        self.recheck_limits();
         let Some(ctx) = self.view_ctx() else { return };
         let Some(top) = self.views.last() else { return };
         let (view, gvr) = (top.view_gvr.clone(), top.gvr.clone());
         if let Some(before) = self.restrictions.get(&view).cloned()
-            && let Some(now) = self.restriction_of(&gvr, before.asked.clone()).await
-            && (now.listed != before.listed || now.permitted != before.permitted)
+            && let Some(probe) = self.access_probe()
         {
-            let filter = self.row_filter(&view);
-            self.restrictions.remove(&view);
-            self.replace_top();
-            let listed = self.restrict(&gvr, before.asked).await;
-            self.open_table(gvr, listed, filter, None, None);
-            self.act(Action::Status("your permissions changed".into()));
+            let namespaced = self.namespaced(&gvr);
+            let (asked, kind) = (before.asked.clone(), gvr.clone());
+            let get = async move { probe.restriction(&kind, namespaced, asked).await };
+            self.recheck(get, move |c, now| {
+                Box::pin(async move { c.apply_restriction(view, gvr, before, now, ctx).await })
+            });
             return;
         }
-        let listed = self.top_listed();
-        if let Some(listed) = listed {
-            self.check_rbac(&gvr, &listed);
+        self.refresh_badge(&gvr, ctx);
+    }
+
+    async fn apply_restriction(
+        &mut self,
+        view: Gvr,
+        gvr: Gvr,
+        before: Restriction,
+        now: Restriction,
+        ctx: ViewCtx,
+    ) {
+        if now.listed == before.listed && now.permitted == before.permitted {
+            self.refresh_badge(&gvr, ctx);
+            return;
+        }
+        let filter = self.row_filter(&view);
+        self.restrictions.remove(&view);
+        self.replace_top();
+        // The answers are cached by now.
+        let listed = self.restrict(&gvr, before.asked).await;
+        self.open_table(gvr, listed, filter, None, None);
+        self.act(Action::Status("your permissions changed".into()));
+    }
+
+    /// Bring the badge and the key hints of the top view up to date.
+    fn refresh_badge(&self, gvr: &Gvr, ctx: ViewCtx) {
+        if let Some(listed) = self.top_listed() {
+            self.check_rbac(gvr, &listed);
         }
         self.svc.refresh_hints(ctx);
     }
@@ -567,10 +647,14 @@ impl AppController {
                 "kubeconfig changed: contexts updated".into(),
             ));
         }
+        if self.connecting.is_some() {
+            self.reconnect_if_changed(&old);
+            return;
+        }
         let Some(context) = current else {
             // Not connected: the new file may be what was missing.
             if !same_contexts || self.views.is_empty() {
-                self.start().await;
+                self.start();
             }
             return;
         };
@@ -580,10 +664,10 @@ impl AppController {
             )),
             (Some(b), Some(a)) if b.cluster != a.cluster => {
                 // Another cluster behind the same name: nothing on screen holds.
-                self.switch_context(&context, None).await;
-                self.act(Action::Status(format!(
-                    "{context} now points elsewhere: reconnected"
-                )));
+                self.switch_context(&context, None);
+                if let Some(arrival) = &mut self.connecting {
+                    arrival.note = Some(format!("{context} now points elsewhere: reconnected"));
+                }
             }
             (b, a) if b != a => self.reload_credentials().await,
             _ => {}

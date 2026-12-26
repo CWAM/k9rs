@@ -155,7 +155,10 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   pressed in a view arrives as `CtlMsg::On`. A push onto, or new text for, a
   view that is gone is dropped. What a key asks the API server for is fetched
   in a task (`controller::fetches`) and shown only if its view is still on
-  top, so the loop keeps taking messages.
+  top, so the loop keeps taking messages. Connecting to a context, discovering a
+  changed API group again and re-asking about permissions run the same way
+  (`controller::connect`); a connection is not tied to a view, and switching
+  again gives up the one in progress.
 * **Commands** (`:pods kube-system -l app=x /re @ctx`, `:ctx`, `:ns`, `:aliases`,
   `:crd`, `:q`) are parsed once, in `k9rs::command`.
 * **Drill-down** (`k9rs::drill`): pod → containers, workloads/services → pods by

@@ -66,7 +66,7 @@ impl AppController {
         if self.live.as_ref().is_some_and(|l| l.context == name) {
             return self.act(Action::Status(format!("already in {name}")));
         }
-        self.switch_context(&name, None).await;
+        self.switch_context(&name, None);
     }
 
     fn pin_target(&mut self, name: Option<String>) -> Option<(String, PathBuf)> {

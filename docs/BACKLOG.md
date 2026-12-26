@@ -37,7 +37,7 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
 ## App correctness (left from the final audit)
 
-- **Awaits still inline in the controller loop:** `:ctx` (connect and discovery) and the refresh of discovery and permissions. A slow API server delays other messages for as long as those take.
+- **Awaits still inline in the controller loop:** the access reviews made when a table is opened (cached afterwards), and rebuilding the client after a kubeconfig change or an authentication failure (which may run a credential plugin). A slow API server delays other messages for as long as those take.
 - **A quiet watch after an error** counts as live again after 20 s of silence (`ReflectorConfig::recovery_quiet`). A server that takes longer than that to fail a request would show "live" between attempts.
 - **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
 - **`:cp` and `~` on Windows** *(unverified)*: `cp.rs` reads only `HOME`, the other two home lookups differ (ARC-8).

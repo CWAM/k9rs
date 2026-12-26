@@ -27,6 +27,24 @@ enum Route {
     },
     /// A refresh of `view`.
     Refresh { pane: PaneId, view: ViewId },
+    /// Whether `view` may still show what it shows.
+    Recheck {
+        pane: PaneId,
+        view: ViewId,
+        seq: u64,
+    },
+    /// About the connection, whatever view is on top.
+    Session { slot: Slot, seq: u64 },
+}
+
+/// What is asked about the connection itself; the latest request of a slot
+/// counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Slot {
+    /// A context being connected to.
+    Connect,
+    /// Discovery being read again.
+    Discovery,
 }
 
 /// An answer on its way back.
@@ -44,6 +62,10 @@ pub(super) struct Fetches {
     asked: HashMap<PaneId, (u64, TaskGuard)>,
     /// The views being refreshed.
     refreshing: HashMap<ViewId, TaskGuard>,
+    /// The views whose permissions are being asked about.
+    rechecking: HashMap<ViewId, (u64, TaskGuard)>,
+    /// What is in flight about the connection.
+    session: HashMap<Slot, (u64, TaskGuard)>,
 }
 
 impl Default for Fetches {
@@ -55,6 +77,8 @@ impl Default for Fetches {
             seq: 0,
             asked: HashMap::new(),
             refreshing: HashMap::new(),
+            rechecking: HashMap::new(),
+            session: HashMap::new(),
         }
     }
 }
@@ -108,6 +132,46 @@ impl AppController {
         self.fetches.refreshing.insert(view, task);
     }
 
+    /// Ask whether the top view may still show what it shows. A later question
+    /// about the same view replaces this one: its answers would be stale.
+    pub(super) fn recheck<T: Send + 'static>(
+        &mut self,
+        get: impl Future<Output = T> + Send + 'static,
+        then: impl for<'a> FnOnce(&'a mut Self, T) -> BoxFuture<'a, ()> + Send + 'static,
+    ) {
+        let pane = self.current_pane();
+        let Some(view) = self.top_id() else { return };
+        self.fetches.seq += 1;
+        let seq = self.fetches.seq;
+        let route = Route::Recheck { pane, view, seq };
+        let task = self.fetches.spawn(route, get, then);
+        self.fetches.rechecking.insert(view, (seq, task));
+    }
+
+    /// Run `get` about the connection in the background, then `then`, whatever
+    /// the user looks at by then. An earlier request of `slot` is stopped.
+    pub(super) fn fetch_session<T: Send + 'static>(
+        &mut self,
+        slot: Slot,
+        get: impl Future<Output = T> + Send + 'static,
+        then: impl for<'a> FnOnce(&'a mut Self, T) -> BoxFuture<'a, ()> + Send + 'static,
+    ) {
+        self.fetches.seq += 1;
+        let seq = self.fetches.seq;
+        let task = self.fetches.spawn(Route::Session { slot, seq }, get, then);
+        self.fetches.session.insert(slot, (seq, task));
+    }
+
+    /// Stop what is in flight for `slot`.
+    pub(super) fn cancel_session(&mut self, slot: Slot) {
+        self.fetches.session.remove(&slot);
+    }
+
+    /// Is something of `slot` in flight?
+    pub(super) fn session_busy(&self, slot: Slot) -> bool {
+        self.fetches.session.contains_key(&slot)
+    }
+
     /// Act on an answer that has arrived.
     pub(super) async fn deliver(&mut self, fetched: Fetched) {
         let (pane, origin) = match fetched.route {
@@ -121,6 +185,27 @@ impl AppController {
             Route::Refresh { pane, view } => {
                 self.fetches.refreshing.remove(&view);
                 (pane, Some(view))
+            }
+            Route::Recheck { pane, view, seq } => {
+                if self
+                    .fetches
+                    .rechecking
+                    .get(&view)
+                    .is_none_or(|a| a.0 != seq)
+                {
+                    return;
+                }
+                self.fetches.rechecking.remove(&view);
+                (pane, Some(view))
+            }
+            Route::Session { slot, seq } => {
+                if self.fetches.session.get(&slot).is_none_or(|a| a.0 != seq) {
+                    return;
+                }
+                self.fetches.session.remove(&slot);
+                (fetched.then)(self).await;
+                self.flush_replacing();
+                return;
             }
         };
         let home = self.current_pane();
@@ -140,7 +225,10 @@ impl AppController {
 
     /// Wait for what the user asked for and has not arrived yet.
     pub(super) async fn settle(&mut self) {
-        while !self.fetches.asked.is_empty() {
+        while !(self.fetches.asked.is_empty()
+            && self.fetches.rechecking.is_empty()
+            && self.fetches.session.is_empty())
+        {
             let Some(fetched) = self.fetches.rx.recv().await else {
                 break;
             };

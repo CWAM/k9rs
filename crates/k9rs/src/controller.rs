@@ -49,6 +49,7 @@ use crate::user_config;
 use k9rs_tui::Selection;
 
 mod configured;
+mod connect;
 mod explain;
 mod extras;
 mod fetches;
@@ -349,6 +350,10 @@ pub struct AppController {
     next_id: u64,
     /// Requests to the API server in flight for views.
     fetches: fetches::Fetches,
+    /// The context being connected to.
+    connecting: Option<connect::Arrival>,
+    /// API groups that changed and have not been discovered again yet.
+    stale_groups: std::collections::BTreeSet<String>,
     /// The identity of the next view pushed.
     next_view: ViewId,
     /// The view just dropped to open another in its place.
@@ -444,6 +449,8 @@ impl AppController {
             next_id: 1,
             next_view: 1,
             fetches: fetches::Fetches::default(),
+            connecting: None,
+            stale_groups: std::collections::BTreeSet::new(),
             replacing: None,
             show_managed: false,
             event_marks: None,
@@ -530,12 +537,12 @@ impl AppController {
             tokio::select! {
                 () = refresh => self.refresh_live_detail(),
                 () = auth_failed => self.reauthenticate().await,
-                () = permitted => self.on_permissions_changed().await,
+                () = permitted => self.on_permissions_changed(),
                 m = rx.recv() => match m {
                     Some(m) => self.apply(m).await,
                     None => break,
                 },
-                Some(ch) = changed => self.on_discovery_changed(&ch.0).await,
+                Some(ch) = changed => self.on_discovery_changed(ch.0),
                 Some(f) = self.fetches.rx.recv() => {
                     self.deliver(f).await;
                     self.save_tabs();
@@ -543,15 +550,6 @@ impl AppController {
                 Some(done) = self.pipe.done.1.recv() => self.pipe_finished(done),
                 Some(done) = self.compare.done.1.recv() => self.compared(done),
             }
-        }
-    }
-
-    async fn on_discovery_changed(&mut self, group: &str) {
-        let Some(live) = &mut self.live else { return };
-        let mut d = (*live.discovery).clone();
-        if d.refresh_group(live.session.client(), group).await.is_ok() {
-            live.discovery = Arc::new(d);
-            self.send_completions();
         }
     }
 
@@ -575,7 +573,7 @@ impl AppController {
             CtlMsg::Start => {
                 // First, so that connection errors are not overwritten.
                 self.flash_problems();
-                self.start().await;
+                self.start();
             }
             CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
             CtlMsg::ConfigChanged => self.reload_config().await,
@@ -706,16 +704,6 @@ impl AppController {
 
     // ------------------------------------------------------------ connecting
 
-    async fn start(&mut self) {
-        let ctx = self.cfg.context.clone();
-        match self.connect(ctx.as_deref()).await {
-            Ok(()) => {
-                self.open_initial().await;
-            }
-            Err(e) => self.connect_failed(ctx.as_deref(), &e),
-        }
-    }
-
     /// Open what a context starts with; `true` when that was its saved tabs.
     async fn open_initial(&mut self) -> bool {
         // As k9s: `-c` wins the first time, then each context returns to the
@@ -735,17 +723,15 @@ impl AppController {
         false
     }
 
-    async fn connect(&mut self, context: Option<&str>) -> Result<(), String> {
-        self.act(Action::ConnState(ConnState::Connecting));
-        let options = self.connect_options(context)?;
-        let session = ClusterSession::connect_with(&self.cfg.kubeconfigs, context, &options)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.attach(session, true).await
-    }
-
     /// Use an existing session (tests pass a mock client). Runs discovery.
     pub async fn attach(&mut self, session: ClusterSession, watch: bool) -> Result<(), String> {
+        let discovery = connect::discover(&session, self.cfg.cache_dir.clone()).await?;
+        self.install(session, discovery, watch);
+        Ok(())
+    }
+
+    /// Make `session`, whose kinds are `discovery`, the one in use.
+    fn install(&mut self, session: ClusterSession, discovery: Discovery, watch: bool) {
         let client = session.client().clone();
         let context = session.context_name().unwrap_or("default").to_owned();
         let key = self
@@ -753,11 +739,6 @@ impl AppController {
             .kubeconfigs
             .context(&context)
             .map_or_else(|| context.clone(), |c| c.cluster);
-        let discovery = match &self.cfg.cache_dir {
-            Some(dir) => Discovery::load_or_fetch(&client, dir, &context, DISCOVERY_TTL).await,
-            None => Discovery::fetch(&client).await,
-        }
-        .map_err(|e| e.to_string())?;
         let watcher = watch.then(|| Discovery::watch_changes(session.reflectors()));
         let metrics = MetricsClient::new(
             client.clone(),
@@ -850,7 +831,6 @@ impl AppController {
         self.send_header(Rbac::Unknown);
         self.report_partial_discovery();
         self.warn_unsupported_version();
-        Ok(())
     }
 
     fn restore_forwards(&self, forwards: pf::Forwards) {
@@ -1014,7 +994,7 @@ impl AppController {
                     .await;
             }
             Command::Ctx(None) => self.push_contexts(),
-            Command::Ctx(Some(name)) => Box::pin(self.switch_context(&name, None)).await,
+            Command::Ctx(Some(name)) => self.switch_context(&name, None),
             Command::Pin(name) => self.pin_context(name),
             Command::Unpin(name) => self.unpin_context(name),
             Command::Ns(None) => {
@@ -1062,7 +1042,7 @@ impl AppController {
         if let Some(ctx) = r.context.clone() {
             let mut again = r;
             again.context = None;
-            self.switch_context(&ctx, Some(again)).await;
+            self.switch_context(&ctx, Some(again));
             return;
         }
         self.open_resource_cmd(r).await;
@@ -1610,13 +1590,19 @@ impl AppController {
 
     // ------------------------------------------------------- ctx / ns switch
 
-    async fn switch_context(&mut self, name: &str, then: Option<ResourceCmd>) {
+    fn switch_context(&mut self, name: &str, then: Option<ResourceCmd>) {
         if self.cfg.kubeconfigs.context(name).is_none() {
             self.err(format!("context {name:?} not found"));
             return;
         }
         // Drop the old session cleanly: views (and their watches) first.
-        let others = self.other_specs();
+        let mut others = self.other_specs();
+        // A switch that had not arrived yet: its panes are still wanted.
+        if let Some(superseded) = self.connecting.take()
+            && others.is_empty()
+        {
+            others = superseded.others;
+        }
         self.drop_other_views();
         self.svc.reset();
         self.views.clear();
@@ -1634,22 +1620,18 @@ impl AppController {
             context: name.to_owned(),
             ..HeaderInfo::default()
         }));
-        match self.connect(Some(name)).await {
-            Ok(()) => {
-                let restored = match then {
-                    Some(r) => {
-                        self.open_resource_cmd(r).await;
-                        false
-                    }
-                    None => Box::pin(self.open_initial()).await,
-                };
-                if !restored {
-                    Box::pin(self.reopen_others(others)).await;
-                }
-                self.sync_kubectl_context(name);
-            }
-            Err(e) => self.connect_failed(Some(name), &e),
-        }
+        self.push_text(
+            "connecting",
+            format!("Connecting to {name}…\n\n`:ctx` picks another context, `:q` quits."),
+        );
+        self.act(Action::Status(format!("connecting to {name}…")));
+        self.begin_connect(connect::Arrival {
+            context: Some(name.to_owned()),
+            switched: true,
+            then,
+            others,
+            note: None,
+        });
     }
 
     /// Pick the skin of context `name` (its own, else `ui.skin`).
@@ -1856,7 +1838,7 @@ impl AppController {
             }
         }
         self.closed_views();
-        self.recheck_limits().await;
+        self.recheck_limits();
     }
 
     // ------------------------------------------------------------- selection
@@ -1878,7 +1860,7 @@ impl AppController {
         match top.special {
             Special::Contexts => {
                 if intent == Intent::Drill {
-                    Box::pin(self.switch_context(key, None)).await;
+                    self.switch_context(key, None);
                 }
                 return;
             }

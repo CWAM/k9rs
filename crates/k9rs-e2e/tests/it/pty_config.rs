@@ -340,6 +340,41 @@ fn context_sync_and_kubeconfig_changes_keep_the_view() {
 }
 
 #[test]
+fn a_context_that_never_answers_does_not_hold_up_keys() {
+    let Some(mut s) = start(Options::default(), &[], &[]) else {
+        return;
+    };
+    // Connections are queued and nothing ever answers.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let server = format!("http://{}", silent.local_addr().expect("address"));
+    let kubeconfig = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
+    let more = kubeconfig
+        .replace(
+            "clusters:\n",
+            &format!("clusters:\n- name: silent\n  cluster:\n    server: {server}\n"),
+        )
+        .replace(
+            "contexts:\n",
+            "contexts:\n- name: silent\n  context:\n    cluster: silent\n    user: fake\n",
+        );
+    std::fs::write(s.kubeconfig(), more).expect("write");
+    s.term.expect("contexts updated");
+    s.term.send(":ctx silent\r");
+    s.term.expect("Connecting to silent");
+    // Well within the ten seconds the connection may take: keys are handled.
+    s.term.send(":ctx\r");
+    s.term.expect("SERVER");
+    // Switching again gives the silent one up.
+    s.term.send(":ctx k9rs-fake\r");
+    s.term.expect("crashloop");
+    assert!(
+        !s.term.output().contains("cannot connect"),
+        "{}",
+        s.term.screen()
+    );
+}
+
+#[test]
 fn a_credential_plugin_that_prompts_gets_the_terminal() {
     let Some(bin) = k9rs_binary() else { return };
     let api = FakeApi::start_blocking(Options::default()).expect("fake API");
