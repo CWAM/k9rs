@@ -539,22 +539,6 @@ mod tests {
     }
 
     #[test]
-    fn flattens_with_box_drawing_guides() {
-        let view = TreeView::new(sample());
-        assert_eq!(
-            texts(&view),
-            [
-                "Deployment/web",
-                "└─ ReplicaSet/web-7f",
-                "   ├─ Pod/web-7f-a",
-                "   └─ Pod/web-7f-b",
-                "Pod/db-0",
-                "└─ Pod/db-0-sidecar",
-            ]
-        );
-    }
-
-    #[test]
     fn snapshot_draws_guides() {
         let mut view = TreeView::new(sample());
         let out = render_to_string(40, 7, |f| view.draw(f, f.area()));
@@ -623,16 +607,6 @@ mod tests {
     }
 
     #[test]
-    fn enter_on_empty_tree_emits_nothing() {
-        let mut view = TreeView::new(Vec::new());
-        assert!(
-            view.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
-                .is_empty()
-        );
-        assert_eq!(view.selected(), None);
-    }
-
-    #[test]
     fn filter_keeps_ancestors_of_matches() {
         let mut view = TreeView::new(sample());
         let _ = view.handle_action(&Action::SetFilter("web-7f-b".to_owned()));
@@ -656,11 +630,16 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_filtered_view_with_no_match() {
+    fn a_filter_with_no_match_says_so_and_selects_nothing() {
         let mut view = TreeView::new(sample());
         let _ = view.handle_action(&Action::SetFilter("nothing-like-this".to_owned()));
         let out = render_to_string(40, 3, |f| view.draw(f, f.area()));
-        k9rs_testkit::insta::assert_snapshot!(out);
+        assert_eq!(out.trim_end(), "no object matches the filter");
+        assert_eq!(view.selected(), None);
+        assert!(
+            view.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
+                .is_empty()
+        );
     }
 
     #[test]
@@ -682,14 +661,15 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_selected_row_after_scroll() {
+    fn the_view_scrolls_to_keep_the_cursor_visible() {
         let mut view = TreeView::new(sample());
         for _ in 0..4 {
             press(&mut view, KeyCode::Char('j'));
         }
-        // Only 3 rows fit: the cursor on row 4 forces a scroll.
+        // Only 3 rows fit: the cursor on row 5 forces a scroll.
         let out = render_to_string(40, 3, |f| view.draw(f, f.area()));
-        k9rs_testkit::insta::assert_snapshot!(out);
+        assert!(out.contains("Pod/db-0"), "{out}");
+        assert!(!out.contains("Deployment/web"), "{out}");
     }
 
     #[test]

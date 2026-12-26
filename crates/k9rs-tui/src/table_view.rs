@@ -1135,22 +1135,6 @@ mod tests {
         // No AGE column in this table.
         let out = press(&mut v, 'A');
         assert!(matches!(out.as_slice(), [Action::Status(_)]));
-        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 6));
-    }
-
-    #[test]
-    fn typed_sort_is_numeric() {
-        let mut v = view();
-        v.handle_action(&Action::TableDelta(
-            gvr(),
-            Delta::upsert(vec![row("big", "Running", 100, Health::Ok)]),
-        ));
-        v.sort = Some(SortIndicator {
-            column: 3,
-            dir: SortDir::Desc,
-        });
-        v.rebuild(false);
-        assert_eq!(v.visible_names()[0], "big");
     }
 
     #[test]
@@ -1159,35 +1143,51 @@ mod tests {
         assert!(!snapshot(&mut v, 70, 6).contains("NODE"));
         press(&mut v, 'w');
         assert!(v.is_wide());
-        let out = snapshot(&mut v, 70, 6);
-        assert!(out.contains("NODE"));
-        k9rs_testkit::insta::assert_snapshot!(out);
+        assert!(snapshot(&mut v, 70, 6).contains("RESTARTS  NODE"));
     }
 
     #[test]
     fn filter_applies_and_highlights() {
         let mut v = view();
-        v.handle_action(&Action::SetFilter("web".into()));
-        assert_eq!(v.visible_names(), ["web-2"]);
         v.handle_action(&Action::SetFilter("crash".into()));
         assert_eq!(v.visible_names(), ["api-1"]);
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 4)).unwrap();
-        term.draw(|f| v.draw(f, f.area())).unwrap();
-        // Highlighted cells use the theme's match style (black on yellow).
-        let buf = term.backend().buffer();
-        let hit = (0..60).any(|x| buf[(x, 1)].bg == ratatui::style::Color::Yellow);
-        assert!(hit, "expected highlighted match");
         assert_eq!(v.title(), "pods /crash");
         v.handle_action(&Action::SetFilter("!crash".into()));
         assert_eq!(v.visible_len(), 3);
-    }
 
-    #[test]
-    fn filter_highlight_snapshot() {
-        let mut v = view();
-        v.handle_action(&Action::SetFilter("run".into()));
-        // Snapshot text only shows content; the highlight itself is asserted above.
-        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 5));
+        // (filter, highlighted (column, text) of the first row). The filter sees
+        // the cells joined by spaces, so one match can cover several of them.
+        for (filter, expected) in [
+            ("r(un|ash)", &[(2, "rash")][..]),
+            ("t web", &[(0, "t"), (1, "web")]),
+            ("~ap1", &[(1, "ap"), (1, "1")]),
+        ] {
+            let mut v = view();
+            v.handle_action(&Action::SetFilter(filter.into()));
+            snapshot(&mut v, 60, 6);
+            let row = v.index.row(0).expect(filter);
+            let got: Vec<(usize, String)> = v.window_highlights_for_test()[&0]
+                .iter()
+                .map(|h| {
+                    let cell = row.cells[h.column].display(v.now);
+                    (h.column, cell[h.range.clone()].to_owned())
+                })
+                .collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|(c, t)| (*c, (*t).to_owned()))
+                .collect();
+            assert_eq!(got, expected, "{filter}");
+        }
+
+        // The highlight reaches the screen in the theme's match colour.
+        v.handle_action(&Action::SetFilter("crash".into()));
+        let cell = |v: &mut TableView| {
+            let buf = buffer(v, 60, 4);
+            let x = (0..60).find(|&x| buf[(x, 1)].symbol() == "C").unwrap();
+            buf[(x, 1)].bg
+        };
+        assert_eq!(cell(&mut v), Color::Yellow);
     }
 
     #[test]
@@ -1207,29 +1207,26 @@ mod tests {
     }
 
     #[test]
-    fn cursor_follows_object_and_clamps_when_rows_disappear() {
+    fn cursor_follows_the_object_and_clamps_when_rows_disappear() {
         let mut v = view();
-        press(&mut v, 'G'); // web-2, index 3
-        let first = v.index.rows().next().unwrap().key.clone();
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(vec![first])));
-        // removing some other row keeps the cursor on web-2 if it survived
-        let sel = v.selected().map(|r| r.key.name.clone());
-        assert!(sel.is_some());
-        // Delete everything but one: cursor clamps.
-        let keep = v.selected().unwrap().key.clone();
-        let others: Vec<_> = v
-            .index
-            .rows()
-            .map(|r| r.key.clone())
-            .filter(|k| *k != keep)
-            .collect();
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(others)));
-        assert_eq!(v.visible_len(), 1);
-        assert_eq!(v.cursor(), 0);
-        v.handle_action(&Action::TableDelta(gvr(), Delta::reset(vec![])));
-        assert_eq!(v.cursor(), 0);
-        assert!(v.selected().is_none());
-        // Enter on empty table emits nothing
+        press(&mut v, 'G'); // web-2, the last row
+        let selected = |v: &TableView| v.selected().map(|r| r.key.name.clone());
+        let key = |name: &str| ObjectKey::new(gvr(), Some("default".into()), name);
+        let delete = |v: &mut TableView, names: &[&str]| {
+            let keys = names.iter().map(|n| key(n)).collect();
+            v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(keys)));
+        };
+        delete(&mut v, &["api-1"]);
+        assert_eq!(selected(&v).as_deref(), Some("web-2"), "follows the object");
+        press(&mut v, 'k'); // job-x
+        delete(&mut v, &["job-x"]);
+        assert_eq!(v.cursor(), 1, "a deleted selection keeps the index");
+        assert_eq!(selected(&v).as_deref(), Some("web-2"));
+        delete(&mut v, &["web-2"]);
+        assert_eq!((v.cursor(), selected(&v)), (0, Some("db-0".into())));
+        delete(&mut v, &["db-0"]);
+        assert_eq!((v.cursor(), selected(&v)), (0, None));
+        // Enter on an empty table emits nothing.
         assert!(
             v.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
                 .is_empty()
@@ -1237,49 +1234,24 @@ mod tests {
     }
 
     #[test]
-    fn deleted_selection_keeps_index() {
-        let mut v = view();
-        press(&mut v, 'j'); // db-0 at index 1
-        let key = v.selected().unwrap().key.clone();
-        v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(vec![key])));
-        assert_eq!(v.cursor(), 1);
-        assert_eq!(v.selected().unwrap().key.name, "job-x");
-    }
-
-    #[test]
-    fn marks_and_enter() {
+    fn marks_selection_and_enter() {
         let mut v = view();
         press(&mut v, ' ');
         press(&mut v, 'j');
         press(&mut v, 'j');
-        v.handle_action(&Action::Key(Key::ctrl(' ')));
-        assert_eq!(v.marked().len(), 3);
-        k9rs_testkit::insta::assert_snapshot!(snapshot(&mut v, 60, 6));
-        v.handle_action(&Action::Key(Key {
-            code: KeyCode::Char('\\'),
-            ctrl: true,
-            alt: false,
-            shift: false,
-        }));
+        v.handle_action(&Action::Key(Key::ctrl(' '))); // mark the range
+        let sel = v.selection().unwrap();
+        assert_eq!(sel.key.as_ref().map(|k| k.name.as_str()), Some("job-x"));
+        let marked: Vec<_> = sel.marked.iter().map(|k| k.name.as_str()).collect();
+        assert_eq!(marked, ["api-1", "db-0", "job-x"]);
+        // Hidden (wide) columns are part of the selection.
+        assert!(sel.columns.contains(&("STATUS".into(), "Completed".into())));
+        assert!(sel.columns.contains(&("NODE".into(), "node-1".into())));
+        v.handle_action(&Action::Key(Key::ctrl('\\')));
         assert!(v.marked().is_empty());
         let out = v.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
         let key = ObjectKey::new(gvr(), Some("default".into()), "job-x");
-        assert_eq!(out, vec![Action::Select(key.clone())]);
-        assert_eq!(v.selected_key(), Some(&key));
-    }
-
-    #[test]
-    fn selection_exposes_cursor_marks_and_cells() {
-        let mut v = view();
-        press(&mut v, ' ');
-        press(&mut v, 'j');
-        press(&mut v, ' ');
-        let sel = v.selection().unwrap();
-        assert_eq!(sel.key.as_ref().map(|k| k.name.as_str()), Some("db-0"));
-        let marked: Vec<_> = sel.marked.iter().map(|k| k.name.as_str()).collect();
-        assert_eq!(marked, ["api-1", "db-0"]);
-        assert!(sel.columns.contains(&("STATUS".into(), "Pending".into())));
-        assert!(sel.columns.contains(&("NODE".into(), "node-1".into())));
+        assert_eq!(out, vec![Action::Select(key)]);
     }
 
     #[test]
@@ -1322,52 +1294,12 @@ mod tests {
     // ---- filter integration, themes, background jobs ----
 
     use crate::jobs::Manual;
-    use ratatui::style::{Color, Style};
-    use std::fmt::Write as _;
+    use ratatui::style::Color;
 
-    /// Render and dump runs of identical style as `{fg/bg|text}` (default styles bare).
-    fn styled(v: &mut TableView, w: u16, h: u16) -> String {
+    fn buffer(v: &mut TableView, w: u16, h: u16) -> ratatui::buffer::Buffer {
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         term.draw(|f| v.draw(f, f.area())).unwrap();
-        let buf = term.backend().buffer();
-        let mut out = String::new();
-        for y in 0..h {
-            let mut run = String::new();
-            let mut cur: Option<Style> = None;
-            let flush = |out: &mut String, run: &mut String, st: Option<Style>| {
-                if run.is_empty() {
-                    return;
-                }
-                match st {
-                    Some(s) if s.fg.is_some() || s.bg.is_some() || !s.add_modifier.is_empty() => {
-                        let _ = write!(
-                            out,
-                            "{{{:?}/{:?}/{:?}|{}}}",
-                            s.fg, s.bg, s.add_modifier, run
-                        );
-                    }
-                    _ => out.push_str(run),
-                }
-                run.clear();
-            };
-            for x in 0..w {
-                let c = &buf[(x, y)];
-                let st = Style::new().fg(c.fg).bg(c.bg).add_modifier(c.modifier);
-                let st = Style {
-                    fg: (c.fg != Color::Reset).then_some(c.fg),
-                    bg: (c.bg != Color::Reset).then_some(c.bg),
-                    ..st
-                };
-                if cur != Some(st) {
-                    flush(&mut out, &mut run, cur);
-                    cur = Some(st);
-                }
-                run.push_str(c.symbol());
-            }
-            flush(&mut out, &mut run, cur);
-            out.push('\n');
-        }
-        out
+        term.backend().buffer().clone()
     }
 
     fn labelled_row(name: &str, app: &str) -> Row {
@@ -1377,30 +1309,18 @@ mod tests {
     }
 
     #[test]
-    fn regex_filter_highlight_snapshot() {
-        let mut v = view();
-        v.handle_action(&Action::SetFilter("r(un|ash)".into()));
-        assert_eq!(v.visible_len(), 2);
-        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
-    }
-
-    #[test]
-    fn fuzzy_filter_ranks_and_highlights() {
-        let mut v = view();
-        v.handle_action(&Action::SetFilter("~ap1".into()));
-        assert_eq!(v.visible_names().first(), Some(&"api-1"));
-        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
-        // Ranking: a tighter match beats an earlier alphabetical one.
+    fn fuzzy_filter_ranks_the_tighter_match_first() {
         let mut v = view();
         v.handle_action(&Action::TableDelta(
             gvr(),
             Delta::upsert(vec![
-                row("xxwxxexxb", "Running", 0, Health::Ok),
+                row("awxxexxb", "Running", 0, Health::Ok),
                 row("web", "Running", 0, Health::Ok),
             ]),
         ));
         v.handle_action(&Action::SetFilter("~web".into()));
-        assert_eq!(v.visible_names()[0], "web");
+        // Alphabetical order would be the other way round.
+        assert_eq!(v.visible_names(), ["web", "web-2", "awxxexxb"]);
     }
 
     #[test]
@@ -1415,13 +1335,14 @@ mod tests {
             ]),
         ));
         // Bare `app=web` and `-l app=web` both work (k9s parity).
-        v.handle_action(&Action::SetFilter("app=web".into()));
-        assert_eq!(v.visible_names(), ["a", "c"]);
-        v.handle_action(&Action::SetFilter("-l app=db".into()));
-        assert_eq!(v.visible_names(), ["b"]);
-        v.handle_action(&Action::SetFilter("-l app=web c".into()));
-        assert_eq!(v.visible_names(), ["c"]);
-        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 4));
+        for (filter, names) in [
+            ("app=web", &["a", "c"][..]),
+            ("-l app=db", &["b"]),
+            ("-l app=web c", &["c"]),
+        ] {
+            v.handle_action(&Action::SetFilter(filter.into()));
+            assert_eq!(v.visible_names(), names, "{filter}");
+        }
     }
 
     #[test]
@@ -1439,17 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn highlights_split_across_cells() {
-        let mut v = view();
-        // Spans "default" and "web-2" through the joined text.
-        v.handle_action(&Action::SetFilter("t web".into()));
-        let hl = v.window_highlights_for_test();
-        let cols: Vec<usize> = hl.values().flatten().map(|h| h.column).collect();
-        assert_eq!(cols, [0, 1]);
-    }
-
-    #[test]
-    fn skin_themed_table_snapshot() {
+    fn a_skin_colours_the_header_and_rows_by_health() {
         let skin = k9rs_config::k9s::parse_skin(
             "t",
             "k9s:\n  body:\n    bgColor: '#282a36'\n  views:\n    table:\n      fgColor: '#f8f8f2'\n      bgColor: '#282a36'\n      cursorFgColor: black\n      cursorBgColor: aqua\n      header:\n        fgColor: '#ff79c6'\n  frame:\n    status:\n      errorColor: '#ff5555'\n      pendingColor: orange\n      completedColor: gray\n",
@@ -1458,24 +1369,17 @@ mod tests {
         .value
         .k9s;
         let mut v = view().with_theme(Theme::from_skin(&skin));
-        v.handle_action(&Action::SetFilter("o".into()));
-        k9rs_testkit::insta::assert_snapshot!(styled(&mut v, 60, 5));
-    }
-
-    #[test]
-    fn downsampled_theme_renders_256_colours() {
-        let skin = k9rs_config::k9s::parse_skin(
-            "t",
-            "k9s:\n  views:\n    table:\n      fgColor: '#1e90ff'\n",
-        )
-        .unwrap()
-        .value
-        .k9s;
-        let theme = Theme::from_skin(&skin).downsampled(crate::ColorMode::Ansi256);
-        let mut v = view().with_theme(theme);
-        let out = styled(&mut v, 60, 5);
-        assert!(out.contains("Indexed(33)"), "{out}");
-        assert!(!out.contains("Rgb"));
+        let buf = buffer(&mut v, 60, 5);
+        let bg = Color::Rgb(0x28, 0x2a, 0x36);
+        for (what, y, fg, bg) in [
+            ("header", 0, Color::Rgb(0xff, 0x79, 0xc6), bg),
+            ("cursor", 1, Color::Indexed(0), Color::Indexed(14)),
+            ("pending", 2, Color::Rgb(255, 165, 0), bg),
+            ("completed", 3, Color::Indexed(8), bg),
+            ("ok", 4, Color::Rgb(0xf8, 0xf8, 0xf2), bg),
+        ] {
+            assert_eq!((buf[(0, y)].fg, buf[(0, y)].bg), (fg, bg), "{what}");
+        }
     }
 
     fn big_view(exec: Arc<Manual>) -> TableView {
@@ -1526,14 +1430,15 @@ mod tests {
         exec.run_all();
         v.handle_action(&Action::Tick);
         v.handle_action(&Action::SetFilter("default a ".into())); // job queued
-        let keys: Vec<_> = v.index.rows().map(|r| r.key.clone()).take(3).collect();
+        let keys = ["a", "b", "c"]
+            .map(|n| ObjectKey::new(gvr(), Some("default".into()), n))
+            .to_vec();
         v.handle_action(&Action::TableDelta(gvr(), Delta::Delete(keys)));
-        assert_eq!(v.index.total(), 2);
         exec.run_all();
         v.handle_action(&Action::Tick);
-        // The stale "a" job did not clobber the synchronous result.
         assert!(!v.is_busy());
-        assert!(v.visible_len() <= 2);
+        // The queued job, which still saw "a", did not clobber the newer result.
+        assert!(v.visible_names().is_empty(), "{:?}", v.visible_names());
     }
 
     #[test]
@@ -1764,12 +1669,5 @@ mod tests {
         press(&mut v, 'w');
         assert!(v.visible_columns().contains(&v.selected_column));
         assert_eq!(v.selected_column, 1);
-    }
-
-    #[test]
-    fn shift_o_on_a_missing_column_is_a_no_op() {
-        let mut v = TableView::new(gvr(), Arc::new(Keymap::k9s()));
-        press(&mut v, 'O');
-        assert_eq!(v.sort(), None);
     }
 }

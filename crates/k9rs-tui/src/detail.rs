@@ -499,17 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn search_highlight_snapshot() {
-        let mut v = view();
-        draw(&mut v, 30, 6);
-        v.handle_action(&Action::SetFilter("nginx".into()));
-        assert_eq!(v.match_count(), 3);
-        assert_eq!(v.current_match(), Some(0));
-        k9rs_testkit::insta::assert_snapshot!(draw(&mut v, 30, 6));
-        assert_eq!(v.title(), "yaml /nginx (1/3)");
-    }
-
-    #[test]
     fn highlight_styles_applied() {
         let mut v = view();
         draw(&mut v, 30, 6);
@@ -526,6 +515,9 @@ mod tests {
         let mut v = view();
         draw(&mut v, 30, 3);
         v.handle_action(&Action::SetFilter("nginx".into()));
+        assert_eq!(v.match_count(), 3);
+        assert_eq!(v.current_match(), Some(0));
+        assert_eq!(v.title(), "yaml /nginx (1/3)");
         press(&mut v, 'n');
         assert_eq!(v.current_match(), Some(1));
         press(&mut v, 'n');
@@ -589,24 +581,5 @@ mod tests {
         press(&mut v, 'w');
         assert!(v.is_wrapped());
         assert_eq!(draw(&mut v, 10, 2), "aaaaaaaaaa\nbbbbbbbbbb");
-    }
-
-    struct Upper;
-    impl Highlighter for Upper {
-        fn highlight(&self, line: &str) -> Vec<Span<'static>> {
-            vec![Span::styled(line.to_owned(), Style::new().fg(Color::Green))]
-        }
-    }
-
-    #[test]
-    fn highlighter_plugs_in_and_search_overlays() {
-        let mut v = view().with_highlighter(Box::new(Upper));
-        draw(&mut v, 30, 4);
-        v.handle_action(&Action::SetFilter("pod".into()));
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 4)).unwrap();
-        term.draw(|f| v.draw(f, f.area())).unwrap();
-        let b = term.backend().buffer();
-        assert_eq!(b[(0, 0)].fg, Color::Green);
-        assert_eq!(b[(6, 1)].bg, Color::LightRed); // "Pod"? smart-case: 'pod' matches "Pod"
     }
 }

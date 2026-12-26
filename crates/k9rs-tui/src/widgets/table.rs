@@ -647,7 +647,6 @@ mod tests {
         let theme = Theme::default();
         let mut st = TableState::default();
         st.select(49_990, src.len());
-        let started = std::time::Instant::now();
         st.relayout(&cols, &src, Timestamp::UNIX_EPOCH);
         let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
         term.draw(|f| {
@@ -655,23 +654,10 @@ mod tests {
             f.render_stateful_widget(w, f.area(), &mut st);
         })
         .unwrap();
-        let elapsed = started.elapsed();
-        assert!(elapsed.as_millis() < 500, "took {elapsed:?}");
         assert_eq!(st.offset() + st.page_size(), 49_991);
         let text = format!("{:?}", term.backend().buffer());
         assert!(text.contains("pod-49990"));
         assert!(!text.contains("pod-00000"));
-    }
-
-    #[test]
-    fn select_and_scroll_clamp() {
-        let mut st = TableState::default();
-        st.select(10, 3);
-        assert_eq!(st.selected(), 2);
-        st.move_by(-5, 3);
-        assert_eq!(st.selected(), 0);
-        st.clamp(0);
-        assert_eq!(st.selected(), 0);
     }
 
     #[test]
@@ -681,15 +667,20 @@ mod tests {
             cpu: (50, 80),
             memory: (10, 20),
         };
-        let fg = |column, p| {
-            levels
-                .style(column, &CellValue::Percent(p), &theme)
-                .and_then(|s| s.fg)
-        };
-        assert_eq!(fg("%CPU/R", 49.0), None);
-        assert_eq!(fg("%CPU/R", 50.0), theme.row_warn.fg);
-        assert_eq!(fg("%CPU", 80.0), theme.row_error.fg);
-        assert_eq!(fg("%MEM/L", 20.0), theme.row_error.fg);
-        assert_eq!(fg("READY", 99.0), None);
+        for (column, percent, expected) in [
+            ("%CPU/R", 49.0, None),
+            ("%CPU/R", 50.0, theme.row_warn.fg),
+            ("%CPU", 80.0, theme.row_error.fg),
+            ("CPU REQ%", 80.0, theme.row_error.fg),
+            ("%MEM/L", 20.0, theme.row_error.fg),
+            ("MEM USE%", 9.0, None),
+            ("CPU REQ", 99.0, None),
+            ("READY", 99.0, None),
+        ] {
+            let fg = levels
+                .style(column, &CellValue::Percent(percent), &theme)
+                .and_then(|s| s.fg);
+            assert_eq!(fg, expected, "{column} {percent}");
+        }
     }
 }

@@ -1,7 +1,0 @@
----
-source: crates/k9rs-tui/src/table_view.rs
-expression: "styled(&mut v, 60, 5)"
----
-{Some(Cyan)/None/BOLD|NAMESPACE}    {Some(Yellow)/None/BOLD|NAME↑}   {Some(Cyan)/None/BOLD|STATUS}              {Some(Cyan)/None/BOLD|RESTARTS}           
-{Some(Red)/None/REVERSED|default      api-1   C}{Some(Black)/Some(Yellow)/REVERSED|rash}{Some(Red)/None/REVERSED|LoopBackOff          12           }
-default      web-2   {Some(Black)/Some(Yellow)/NONE|Run}ning                    0

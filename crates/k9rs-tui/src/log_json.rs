@@ -417,59 +417,35 @@ mod tests {
     }
 
     #[test]
-    fn level_filter_cycles_and_admits_unlevelled_lines() {
-        let f = LevelFilter::All.next();
-        assert_eq!(f, LevelFilter::WarnUp);
-        assert_eq!(f.next(), LevelFilter::ErrorUp);
-        assert_eq!(f.next().next(), LevelFilter::All);
-        assert!(LevelFilter::WarnUp.allows(Some(Level::Warn)));
-        assert!(!LevelFilter::WarnUp.allows(Some(Level::Info)));
-        assert!(!LevelFilter::ErrorUp.allows(Some(Level::Warn)));
-        assert!(LevelFilter::ErrorUp.allows(None), "unlevelled lines stay");
-    }
-
-    #[test]
-    fn field_clauses_match_json_and_reject_plain_lines() {
-        let q = JsonQuery::parse("level=ERROR").expect("field clause");
-        let rec = obj(r#"{"level":"error","msg":"boom"}"#);
-        assert!(q.matches(Some(&rec), "raw"));
-        assert!(!q.matches(None, "level=error"));
-        let other = obj(r#"{"level":"info"}"#);
-        assert!(!q.matches(Some(&other), "raw"));
-        assert!(!q.matches(Some(&obj(r#"{"msg":"no level"}"#)), "raw"));
-    }
-
-    #[test]
-    fn dotted_paths_and_regex_clauses() {
-        let rec = obj(r#"{"req":{"method":"GET","path":"/api/items"},"msg":"timeout after 5s"}"#);
-        let get = JsonQuery::parse("req.method=get").unwrap();
-        assert!(get.matches(Some(&rec), ""));
-        let re = JsonQuery::parse("msg~time(out|d)").unwrap();
-        assert!(re.matches(Some(&rec), ""));
-        let miss = JsonQuery::parse("msg~refused").unwrap();
-        assert!(!miss.matches(Some(&rec), ""));
-    }
-
-    #[test]
-    fn mixed_query_ands_fields_with_text() {
-        let q = JsonQuery::parse("level=error db").unwrap();
-        let hit = obj(r#"{"level":"error","msg":"db down"}"#);
-        assert!(q.matches(Some(&hit), r#"{"level":"error","msg":"db down"}"#));
-        let no_text = obj(r#"{"level":"error","msg":"cache down"}"#);
-        assert!(!q.matches(Some(&no_text), r#"{"level":"error","msg":"cache down"}"#));
-    }
-
-    #[test]
-    fn plain_queries_are_not_field_queries() {
-        assert!(JsonQuery::parse("connection reset").is_none());
-        assert!(JsonQuery::parse("!debug").is_none());
-        // Field-looking text that is not a valid name stays text.
-        assert!(JsonQuery::parse("=oops").is_none());
+    fn field_clauses_match_json_records() {
+        let error = r#"{"level":"error","msg":"db down"}"#;
+        let nested = r#"{"req":{"method":"GET"},"msg":"timeout after 5s"}"#;
+        for (query, line, expected) in [
+            ("level=ERROR", error, true),
+            ("level=ERROR", r#"{"level":"info"}"#, false),
+            ("level=ERROR", r#"{"msg":"no level"}"#, false),
+            // A plain line has no fields, whatever it says.
+            ("level=error", "level=error", false),
+            ("req.method=get", nested, true),
+            ("msg~time(out|d)", nested, true),
+            ("msg~refused", nested, false),
+            // Field and text clauses must both hold.
+            ("level=error db", error, true),
+            ("level=error cache", error, false),
+        ] {
+            let q = JsonQuery::parse(query).expect(query);
+            let got = q.matches(detect(line).as_ref(), line);
+            assert_eq!(got, expected, "{query} on {line}");
+        }
         assert!(JsonQuery::parse("a b=c d").is_some());
+        // Text that only looks like a field stays a text query.
+        for text in ["connection reset", "!debug", "=oops"] {
+            assert!(JsonQuery::parse(text).is_none(), "{text}");
+        }
     }
 
     #[test]
-    fn pretty_takes_known_fields_and_sorts_the_rest() {
+    fn pretty_takes_known_fields_sorts_the_rest_and_colours_the_level() {
         let theme = Theme::default();
         let rec = obj(
             r#"{"ts":"2026-12-21T10:00:00Z","severity":"warn","message":"slow request","path":"/a b","n":3,"empty":"","log":{"level":"info","x":1}}"#,
@@ -482,24 +458,17 @@ mod tests {
             text,
             r#"2026-12-21T10:00:00Z WARN  slow request empty="" log={"level":"info","x":1} n=3 path="/a b""#
         );
-    }
-
-    #[test]
-    fn pretty_level_colours_follow_the_theme() {
-        let theme = Theme::default();
-        let style_of = |json: &str| {
-            pretty_segments(&obj(json), &theme)
-                .into_iter()
-                .find(|(s, _)| matches!(s.trim_end(), "ERROR" | "DEBUG" | "WARN" | "INFO"))
-                .map(|(_, st)| st)
-                .expect("level segment")
-        };
-        assert_eq!(style_of(r#"{"level":"error"}"#), theme.row_error);
-        assert_eq!(style_of(r#"{"level":"warn"}"#), theme.row_warn);
-        assert_eq!(style_of(r#"{"level":"info"}"#), Style::default());
-        assert_eq!(
-            style_of(r#"{"level":"debug"}"#),
-            Style::default().add_modifier(Modifier::DIM)
-        );
+        for (level, style) in [
+            ("error", theme.row_error),
+            ("warn", theme.row_warn),
+            ("info", Style::default()),
+            ("debug", Style::default().add_modifier(Modifier::DIM)),
+        ] {
+            let segments = pretty_segments(&obj(&format!(r#"{{"level":"{level}"}}"#)), &theme);
+            let found = segments
+                .iter()
+                .find(|(s, _)| s.trim_end() == level.to_uppercase());
+            assert_eq!(found.map(|(_, st)| *st), Some(style), "{level}");
+        }
     }
 }

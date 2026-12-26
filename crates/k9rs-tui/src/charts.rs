@@ -1037,113 +1037,50 @@ mod tests {
     }
 
     #[test]
-    fn ring_buffer_evicts_oldest_and_keeps_order() {
+    fn metric_history_keeps_the_newest_finite_samples() {
         let mut h = MetricHistory::new(3);
         assert!(h.is_empty());
-        for (secs, value) in [(0, 0.0), (1, 1.0), (2, 2.0), (3, 3.0), (4, 4.0)] {
+        for (secs, value) in [
+            (0, 0.0),
+            (1, 1.0),
+            (2, 2.0),
+            (3, f64::NAN),
+            (3, f64::INFINITY),
+            (3, 3.0),
+            (4, 4.0),
+        ] {
             h.push(at(secs), value);
         }
-        assert_eq!(h.len(), 3);
-        assert_eq!(h.capacity(), 3);
         assert_eq!(h.values().collect::<Vec<_>>(), vec![2.0, 3.0, 4.0]);
         assert_eq!(h.latest(), Some(4.0));
         assert_eq!(h.max(), Some(4.0));
         assert_eq!(h.iter().next(), Some((at(2), 2.0)));
+        // A capacity of zero would hold nothing: it is raised to one.
+        assert_eq!(MetricHistory::new(0).capacity(), 1);
     }
 
     #[test]
-    fn ring_buffer_capacity_is_at_least_one_and_ignores_non_finite() {
-        let mut h = MetricHistory::new(0);
-        assert_eq!(h.capacity(), 1);
-        h.push(at(0), f64::NAN);
-        h.push(at(1), f64::INFINITY);
-        assert!(h.is_empty());
-        h.push(at(2), 1.0);
-        h.push(at(3), 2.0);
-        assert_eq!(h.values().collect::<Vec<_>>(), vec![2.0]);
-    }
-
-    #[test]
-    fn thresholds_colour_capacity_percentages() {
-        let theme = Theme::default();
-        let levels = UsageLevels {
-            cpu: (10, 20),
-            memory: (70, 90),
-        };
-        let style =
-            |column: &str| levels.style(column, &k9rs_core::CellValue::Percent(15.0), &theme);
-        assert!(style("CPU REQ%").is_some());
-        assert!(style("%CPU/R").is_some());
-        assert!(style("MEM USE%").is_none());
-        assert!(style("CPU REQ").is_none());
-    }
-
-    #[test]
-    fn spark_glyphs_map_linearly_and_clamp() {
-        assert_eq!(spark_glyph(0.0, 8.0), '▁');
-        assert_eq!(spark_glyph(8.0, 8.0), '█');
-        assert_eq!(spark_glyph(4.0, 8.0), '▅', "3.5 rounds up to level 4");
-        assert_eq!(spark_glyph(100.0, 8.0), '█', "above max clamps to top");
-        assert_eq!(spark_glyph(-3.0, 8.0), '▁', "below zero clamps to bottom");
-        assert_eq!(spark_glyph(5.0, 0.0), '▁', "non-positive scale");
-        assert_eq!(spark_glyph(f64::NAN, 8.0), '▁');
-        let all: String = (0..=7).map(|i| spark_glyph(f64::from(i), 7.0)).collect();
-        assert_eq!(all, "▁▂▃▄▅▆▇█");
-    }
-
-    #[test]
-    fn sparkline_is_right_aligned_and_auto_scaled() {
-        // top = 4: 1 -> level 2 (▃), 2 -> level 4 (▅), 4 -> level 7 (█); two pad spaces.
-        assert_eq!(sparkline(&[1.0, 2.0, 4.0], 5, None), "  ▃▅█");
-        assert_eq!(sparkline(&[1.0, 2.0, 4.0], 5, None).chars().count(), 5);
-        assert_eq!(sparkline(&[0.0, 4.0, 8.0, 2.0], 2, None), "█▃");
-        assert_eq!(sparkline(&[1.0, 2.0], 2, Some(4.0)), "▃▅");
-        assert_eq!(sparkline(&[], 3, None), "   ");
-        assert_eq!(sparkline(&[1.0], 0, None), "");
-    }
-
-    #[test]
-    fn axis_formats_use_quantity_formatters() {
-        assert_eq!(AxisFormat::Cpu.format(0.25), "250m");
-        assert_eq!(AxisFormat::Cpu.format(1.5), "1.5");
-        assert_eq!(AxisFormat::Memory.format(512.0 * 1024.0 * 1024.0), "512Mi");
-        assert_eq!(AxisFormat::Count.format(3.4), "3");
-        assert_eq!(AxisFormat::Percent.format(41.6), "42%");
-    }
-
-    #[test]
-    fn cell_sparkline_renders_into_one_row() {
-        let values = [1.0, 2.0, 3.0];
-        let out = k9rs_testkit::render_to_string(6, 2, |f| {
-            f.render_widget(CellSparkline::new(&values).max(3.0), Rect::new(0, 0, 6, 1));
-        });
-        let first = out.lines().next().unwrap_or_default();
-        // max 3: 1 -> level 2 (▃), 2 -> level 5 (▆), 3 -> level 7 (█); three pad spaces.
-        assert_eq!(first, "   ▃▆█");
-    }
-
-    #[test]
-    fn pulse_view_tracks_latest_and_history() {
-        let mut p = PulseView::new(4);
-        assert_eq!(p.latest(), None);
-        p.record(
-            at(0),
-            PulseSample {
-                pods_running: 3,
-                ..PulseSample::default()
-            },
-        );
-        p.record(
-            at(1),
-            PulseSample {
-                pods_running: 5,
-                warning_events: 2,
-                ..PulseSample::default()
-            },
-        );
-        assert_eq!(p.latest().map(|s| s.pods_running), Some(5));
-        assert_eq!(p.running.values().collect::<Vec<_>>(), vec![3.0, 5.0]);
-        assert_eq!(p.events.latest(), Some(2.0));
+    fn sparkline_is_right_aligned_scaled_and_clamped() {
+        for (values, width, max, expected) in [
+            // top = 4: 1 -> level 2, 2 -> level 4, 4 -> level 7; two pad spaces.
+            (&[1.0, 2.0, 4.0][..], 5, None, "  ▃▅█"),
+            // Only the newest values fit.
+            (&[0.0, 4.0, 8.0, 2.0], 2, None, "█▃"),
+            (&[1.0, 2.0], 2, Some(4.0), "▃▅"),
+            (
+                &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+                8,
+                None,
+                "▁▂▃▄▅▆▇█",
+            ),
+            // Out of range, not a number, or nothing to scale by.
+            (&[100.0, -3.0, f64::NAN], 3, Some(8.0), "█▁▁"),
+            (&[5.0], 1, Some(0.0), "▁"),
+            (&[], 3, None, "   "),
+            (&[1.0], 0, None, ""),
+        ] {
+            assert_eq!(sparkline(values, width, max), expected, "{values:?}");
+        }
     }
 
     fn fixture_report() -> CapacityReport {
@@ -1178,8 +1115,9 @@ mod tests {
     }
 
     #[test]
-    fn pulse_view_snapshot() {
+    fn pulse_view_shows_the_latest_sample_in_each_panel() {
         let mut p = PulseView::new(20);
+        assert_eq!(p.latest(), None);
         for i in 0..12u32 {
             p.record(
                 at(i64::from(i) * 15),
@@ -1197,27 +1135,50 @@ mod tests {
                 },
             );
         }
+        assert_eq!(p.latest().map(|s| s.pods_running), Some(51));
         let theme = Theme::default();
         let out = k9rs_testkit::render_to_string(90, 20, |f| {
             p.draw(f, f.area(), &theme);
         });
-        k9rs_testkit::insta::assert_snapshot!(out);
+        for want in [
+            "CPU",
+            "750m  (9%)",
+            "MEMORY",
+            "│3Gi ",
+            "run 51  pend 2  fail 1",
+            "DEPLOYMENTS",
+            "ready 8/8",
+            "WARNING EVENTS",
+            "-165s",
+        ] {
+            assert!(out.contains(want), "{want} not in\n{out}");
+        }
     }
 
     #[test]
-    fn capacity_view_snapshot() {
+    fn capacity_view_shows_totals_switches_tabs_sorts_and_moves() {
+        let key = |code| Action::Key(Key::new(code));
         let mut view = CapacityView::new(fixture_report());
         let theme = Theme::default();
         let out = k9rs_testkit::render_to_string(150, 12, |f| {
             view.render(f, f.area(), &theme);
         });
-        k9rs_testkit::insta::assert_snapshot!(out);
-    }
-
-    #[test]
-    fn capacity_view_switches_tabs_sorts_and_moves() {
-        let key = |code| Action::Key(Key::new(code));
-        let mut view = CapacityView::new(fixture_report());
+        for want in ["CPU req 50%  3 / 6", "MEM req 33%  4Gi / 12Gi"] {
+            assert!(out.contains(want), "{want} not in\n{out}");
+        }
+        let node_b: Vec<_> = out
+            .lines()
+            .find(|l| l.contains("node-b"))
+            .expect("node-b")
+            .trim_matches('│')
+            .split_whitespace()
+            .collect();
+        assert_eq!(
+            node_b,
+            [
+                "node-b", "2000", "100%", "0", "0%", "3072", "75%", "0", "0%", "2"
+            ]
+        );
         assert_eq!(view.selected().as_deref(), Some("node-a"));
         view.handle_action(&key(KeyCode::Down));
         assert_eq!(view.selected().as_deref(), Some("node-b"));

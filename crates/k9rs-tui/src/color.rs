@@ -499,28 +499,33 @@ mod tests {
     }
 
     #[test]
-    fn detects_truecolor() {
-        assert_eq!(
-            ColorMode::from_env(env(&[("COLORTERM", "truecolor"), ("TERM", "xterm")])),
-            ColorMode::TrueColor
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("COLORTERM", "24bit")])),
-            ColorMode::TrueColor
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("TERM", "tmux-direct")])),
-            ColorMode::TrueColor
-        );
-        // tmux passes COLORTERM through.
-        assert_eq!(
-            ColorMode::from_env(env(&[
-                ("TMUX", "/tmp/tmux-0/default,1,0"),
-                ("TERM", "tmux-256color"),
-                ("COLORTERM", "truecolor")
-            ])),
-            ColorMode::TrueColor
-        );
+    fn detects_the_colour_mode_from_the_environment() {
+        use ColorMode::{Ansi16, Ansi256, TrueColor};
+        for (vars, expected) in [
+            (
+                &[("COLORTERM", "truecolor"), ("TERM", "xterm")][..],
+                TrueColor,
+            ),
+            (&[("COLORTERM", "24bit")], TrueColor),
+            (&[("TERM", "tmux-direct")], TrueColor),
+            // tmux passes COLORTERM through.
+            (
+                &[
+                    ("TMUX", "/tmp/tmux-0/default,1,0"),
+                    ("TERM", "tmux-256color"),
+                    ("COLORTERM", "truecolor"),
+                ],
+                TrueColor,
+            ),
+            (&[("TMUX", "x"), ("TERM", "screen-256color")], Ansi256),
+            (&[("TERM", "screen"), ("COLORTERM", "truecolor")], Ansi256),
+            (&[("TERM", "xterm-256color")], Ansi256),
+            (&[("TERM", "linux")], Ansi16),
+            (&[("TERM", "dumb"), ("COLORTERM", "truecolor")], Ansi16),
+            (&[], Ansi16),
+        ] {
+            assert_eq!(ColorMode::from_env(env(vars)), expected, "{vars:?}");
+        }
     }
 
     #[test]
@@ -543,31 +548,6 @@ mod tests {
             ("COLORTERM", "truecolor"),
         ];
         assert_eq!(ColorMode::from_env(env(&screen)), ColorMode::Ansi256);
-    }
-
-    #[test]
-    fn tmux_screen_and_fallbacks() {
-        assert_eq!(
-            ColorMode::from_env(env(&[("TMUX", "x"), ("TERM", "screen-256color")])),
-            ColorMode::Ansi256
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("TERM", "screen"), ("COLORTERM", "truecolor")])),
-            ColorMode::Ansi256
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("TERM", "xterm-256color")])),
-            ColorMode::Ansi256
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("TERM", "linux")])),
-            ColorMode::Ansi16
-        );
-        assert_eq!(
-            ColorMode::from_env(env(&[("TERM", "dumb"), ("COLORTERM", "truecolor")])),
-            ColorMode::Ansi16
-        );
-        assert_eq!(ColorMode::from_env(env(&[])), ColorMode::Ansi16);
     }
 
     #[test]

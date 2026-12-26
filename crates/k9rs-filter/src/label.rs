@@ -395,77 +395,49 @@ mod tests {
         LabelSelector::parse(s).unwrap_or_else(|e| panic!("{s:?} should parse: {e}"))
     }
 
-    fn err_of(s: &str) -> FilterError {
-        LabelSelector::parse(s).expect_err("should fail")
-    }
-
     #[test]
-    fn equality_operators() {
-        let l = labels(&[("app", "web")]);
-        assert!(sel("app=web").matches(&l));
-        assert!(sel("app==web").matches(&l));
-        assert!(!sel("app=api").matches(&l));
-        assert!(sel("app!=api").matches(&l));
-        assert!(!sel("app!=web").matches(&l));
-        // != is true when the key is absent (Kubernetes semantics)
-        assert!(sel("tier!=web").matches(&l));
-        assert!(!sel("tier=web").matches(&l));
-    }
-
-    #[test]
-    fn empty_value_is_allowed_for_equality() {
-        let l = labels(&[("app", "")]);
-        assert!(sel("app=").matches(&l));
-        assert!(!sel("app=x").matches(&l));
-    }
-
-    #[test]
-    fn set_operators() {
-        let l = labels(&[("tier", "fe")]);
-        assert!(sel("tier in (fe,be)").matches(&l));
-        assert!(sel("tier in (fe)").matches(&l));
-        assert!(!sel("tier in (be,db)").matches(&l));
-        assert!(sel("tier notin (be,db)").matches(&l));
-        assert!(!sel("tier notin (fe,be)").matches(&l));
-        // notin and absent key: matches
-        assert!(sel("zone notin (eu)").matches(&l));
-        // in and absent key: does not match
-        assert!(!sel("zone in (eu)").matches(&l));
-    }
-
-    #[test]
-    fn exists_operators() {
-        let l = labels(&[("app", "web")]);
-        assert!(sel("app").matches(&l));
-        assert!(!sel("tier").matches(&l));
-        assert!(sel("!tier").matches(&l));
-        assert!(!sel("!app").matches(&l));
-    }
-
-    #[test]
-    fn requirements_are_anded() {
-        let l = labels(&[("app", "web"), ("tier", "fe")]);
-        assert!(sel("app=web,tier=fe").matches(&l));
-        assert!(!sel("app=web,tier=be").matches(&l));
-        assert!(sel("app=web, tier in (fe,be)").matches(&l));
-        assert!(sel("app,!zone,tier notin (be)").matches(&l));
-        assert_eq!(sel("app=web,tier=fe").len(), 2);
-    }
-
-    #[test]
-    fn whitespace_around_operators() {
-        let l = labels(&[("app", "web")]);
-        assert!(sel("app = web").matches(&l));
-        assert!(sel("app != api").matches(&l));
-        assert!(sel("app  in  ( web , api )").matches(&l));
-        assert!(sel("app notin(api)").matches(&l));
-    }
-
-    #[test]
-    fn prefixed_keys() {
-        let l = labels(&[("app.kubernetes.io/name", "web")]);
-        assert!(sel("app.kubernetes.io/name=web").matches(&l));
-        assert!(sel("app.kubernetes.io/name").matches(&l));
+    fn selectors_match_labels_with_kubernetes_semantics() {
+        let l = labels(&[
+            ("app", "web"),
+            ("tier", "fe"),
+            ("empty", ""),
+            ("app.kubernetes.io/name", "web"),
+        ]);
+        for (selector, expected) in [
+            ("app=web", true),
+            ("app==web", true),
+            ("app=api", false),
+            ("app!=api", true),
+            ("app!=web", false),
+            // An absent key satisfies `!=` and `notin`, but not `=` or `in`.
+            ("zone!=eu", true),
+            ("zone=eu", false),
+            ("zone notin (eu)", true),
+            ("zone in (eu)", false),
+            ("empty=", true),
+            ("empty=x", false),
+            ("tier in (fe,be)", true),
+            ("tier in (be,db)", false),
+            ("tier notin (be,db)", true),
+            ("tier notin (fe,be)", false),
+            ("app", true),
+            ("zone", false),
+            ("!zone", true),
+            ("!app", false),
+            // Requirements are ANDed.
+            ("app=web,tier=fe", true),
+            ("app=web,tier=be", false),
+            ("app,!zone,tier notin (be)", true),
+            // Whitespace around operators.
+            ("app = web", true),
+            ("app != api", true),
+            ("app  in  ( web , api )", true),
+            ("app notin(api)", true),
+            ("app.kubernetes.io/name=web", true),
+            ("app.kubernetes.io/name", true),
+        ] {
+            assert_eq!(sel(selector).matches(&l), expected, "{selector:?}");
+        }
     }
 
     #[test]
@@ -488,84 +460,31 @@ mod tests {
     }
 
     #[test]
-    fn stops_before_trailing_text() {
+    fn errors_say_what_is_wrong_and_where() {
+        let long_value = format!("app={}", "x".repeat(64));
+        for (input, position, message) in [
+            ("", 0, "expected a label key"),
+            ("app=web,", 8, "expected a label key"),
+            ("!", 1, "expected a label key"),
+            ("tier in (fe,be", 14, "unterminated"),
+            ("tier in fe", 8, "expected '('"),
+            ("tier in (fe be)", 12, "found 'b'"),
+            ("tier in (fe,)", 12, "expected a label value"),
+            // Must not silently become `app=web` plus a text filter.
+            ("app=web!x", 7, "unexpected '!'"),
+            ("a=b=c", 3, "unexpected '='"),
+            ("app=web nginx", 8, ""),
+            ("-app=x", 0, "invalid label key"),
+            ("app=-x", 4, "invalid label value"),
+            ("a//b=c", 0, "at most one '/'"),
+            (long_value.as_str(), 4, "invalid label value"),
+        ] {
+            let e = LabelSelector::parse(input).expect_err(input);
+            assert_eq!(e.position, position, "{input:?}: {e}");
+            assert!(e.message.contains(message), "{input:?}: {e}");
+        }
+        // `parse_at` stops where the selector does, leaving the text clause.
         let (s, end) = parse_at("app=web nginx", 0).expect("parses");
-        assert_eq!(s.to_string(), "app=web");
-        assert_eq!(end, 7);
-    }
-
-    #[test]
-    fn error_empty_selector() {
-        let e = err_of("");
-        assert_eq!(e.position, 0);
-        assert!(e.message.contains("expected a label key"), "{e}");
-    }
-
-    #[test]
-    fn error_missing_key_after_comma() {
-        let e = err_of("app=web,");
-        assert_eq!(e.position, 8);
-        assert!(e.message.contains("expected a label key"), "{e}");
-    }
-
-    #[test]
-    fn error_missing_key_after_bang() {
-        let e = err_of("!");
-        assert_eq!(e.position, 1);
-    }
-
-    #[test]
-    fn error_unterminated_set() {
-        let e = err_of("tier in (fe,be");
-        assert!(e.message.contains("unterminated"), "{e}");
-        assert_eq!(e.position, 14);
-    }
-
-    #[test]
-    fn error_set_needs_parens() {
-        let e = err_of("tier in fe");
-        assert_eq!(e.position, 8);
-        assert!(e.message.contains("expected '('"), "{e}");
-    }
-
-    #[test]
-    fn error_set_bad_separator() {
-        let e = err_of("tier in (fe be)");
-        assert!(e.message.contains("found 'b'"), "{e}");
-        assert_eq!(e.position, 12);
-    }
-
-    #[test]
-    fn error_empty_set_value() {
-        let e = err_of("tier in (fe,)");
-        assert!(e.message.contains("expected a label value"), "{e}");
-    }
-
-    #[test]
-    fn error_glued_requirements() {
-        // `app=web!x` must not silently become `app=web` plus a text filter.
-        let e = err_of("app=web!x");
-        assert_eq!(e.position, 7);
-        assert!(e.message.contains("unexpected '!'"), "{e}");
-        assert!(err_of("a=b=c").message.contains("unexpected '='"));
-    }
-
-    #[test]
-    fn error_invalid_key_and_value() {
-        assert!(err_of("-app=x").message.contains("invalid label key"));
-        assert!(err_of("app=-x").message.contains("invalid label value"));
-        assert!(err_of("a//b=c").message.contains("at most one '/'"));
-        let long = "x".repeat(64);
-        assert!(
-            err_of(&format!("app={long}"))
-                .message
-                .contains("invalid label value")
-        );
-    }
-
-    #[test]
-    fn error_trailing_garbage_in_parse() {
-        let e = LabelSelector::parse("app=web nginx").expect_err("text is not a selector");
-        assert_eq!(e.position, 8);
+        assert_eq!((s.to_string().as_str(), end), ("app=web", 7));
     }
 }
