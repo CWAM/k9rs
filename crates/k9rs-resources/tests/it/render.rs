@@ -98,53 +98,28 @@ fn pods_snapshot() {
 }
 
 #[test]
-fn pod_statuses() {
-    let pods = items(&fixture("pods"));
-    let got: Vec<(String, String)> = pods
-        .iter()
-        .map(|p| {
-            (
-                p["metadata"]["name"].as_str().unwrap().to_owned(),
-                status_of(p),
-            )
-        })
-        .collect();
+fn pod_statuses_and_health() {
+    use Health::{Completed, Error, Ok, Warn};
     let want = [
-        ("web-running", "Running"),
-        ("web-pending", "Pending"),
-        ("web-creating", "ContainerCreating"),
-        ("api-crashloop", "CrashLoopBackOff"),
-        ("web-terminating", "Terminating"),
-        ("migrate-completed", "Completed"),
-        ("db-init", "Init:1/2"),
-        ("db-initfail", "Init:Error"),
-        ("lost", "Unknown"),
-        ("with-sidecar", "Running"),
+        ("web-running", "Running", Ok),
+        ("web-pending", "Pending", Warn),
+        ("web-creating", "ContainerCreating", Warn),
+        ("api-crashloop", "CrashLoopBackOff", Error),
+        ("web-terminating", "Terminating", Warn),
+        ("migrate-completed", "Completed", Completed),
+        // k9s flags unready init pods.
+        ("db-init", "Init:1/2", Error),
+        ("db-initfail", "Init:Error", Error),
+        ("lost", "Unknown", Error),
+        ("with-sidecar", "Running", Ok),
     ];
-    for ((n, s), (wn, ws)) in got.iter().zip(want) {
-        assert_eq!((n.as_str(), s.as_str()), (wn, ws));
-    }
-}
-
-#[test]
-fn pod_health() {
     let pods = items(&fixture("pods"));
-    let h: Vec<Health> = pods.iter().map(|p| health_of(&Gvr::pods(), p)).collect();
-    assert_eq!(
-        h,
-        [
-            Health::Ok,        // running
-            Health::Warn,      // pending
-            Health::Warn,      // creating
-            Health::Error,     // crashloop
-            Health::Warn,      // terminating
-            Health::Completed, // completed
-            Health::Error,     // Init:1/2 (k9s flags unready init pods)
-            Health::Error,     // Init:Error
-            Health::Error,     // Unknown / lost
-            Health::Ok,        // sidecar
-        ]
-    );
+    assert_eq!(pods.len(), want.len());
+    for (p, (name, status, health)) in pods.iter().zip(want) {
+        assert_eq!(p["metadata"]["name"], name);
+        assert_eq!(status_of(p), status, "{name}");
+        assert_eq!(health_of(&Gvr::pods(), p), health, "{name}");
+    }
 }
 
 #[test]
@@ -163,15 +138,26 @@ fn pods_with_metrics() {
     m.insert_pod_containers(key("api-crashloop"), [("api".into(), s(300, 600))]);
     let reg = reg();
     let d = reg.get(&Gvr::pods()).unwrap();
-    let out = table(
-        d,
-        &pods[..4],
-        &RenderCtx {
-            all_namespaces: false,
-            metrics: Some(&m),
-        },
+    let rc = RenderCtx {
+        all_namespaces: false,
+        metrics: Some(&m),
+    };
+    let specs = d.column_specs(false);
+    let cell = |pod: usize, column: &str| {
+        let row = d.render(&pods[pod], &rc).unwrap();
+        let i = specs.iter().position(|s| s.name == column).unwrap();
+        row.cells[i].display(now())
+    };
+    // Containers are summed; a pod without a sample shows nothing.
+    assert_eq!((cell(0, "CPU"), cell(0, "MEM")), ("75".into(), "96".into()));
+    assert_eq!(
+        (cell(3, "CPU"), cell(3, "MEM")),
+        ("300".into(), "600".into())
     );
-    insta::assert_snapshot!(out);
+    assert_eq!(
+        (cell(1, "CPU"), cell(1, "MEM")),
+        (String::new(), String::new())
+    );
 }
 
 #[test]
@@ -229,35 +215,19 @@ fn nodes_snapshot() {
             metrics: Some(&m)
         }
     ));
-    let h: Vec<_> = nodes.iter().map(|n| health_of(&Gvr::nodes(), n)).collect();
-    assert_eq!(h, [Health::Ok, Health::Error, Health::Warn]);
 }
 
+/// The snapshots show each row's health beside its cells.
 #[test]
-fn deployments_snapshot() {
-    let deps = items(&fixture("deployments"));
-    insta::assert_snapshot!(render_kind(&Gvr::deployments(), &deps, true));
-    let h: Vec<_> = deps
-        .iter()
-        .map(|d| health_of(&Gvr::deployments(), d))
-        .collect();
-    assert_eq!(h, [Health::Ok, Health::Error, Health::Ok]);
-}
-
-#[test]
-fn jobs_snapshot() {
-    let jobs = items(&fixture("jobs"));
-    insta::assert_snapshot!(render_kind(&Gvr::jobs(), &jobs, false));
-    let h: Vec<_> = jobs.iter().map(|d| health_of(&Gvr::jobs(), d)).collect();
-    assert_eq!(h, [Health::Completed, Health::Error, Health::Ok]);
-}
-
-#[test]
-fn events_snapshot() {
-    let ev = items(&fixture("events"));
-    insta::assert_snapshot!(render_kind(&Gvr::events(), &ev, true));
-    assert_eq!(health_of(&Gvr::events(), &ev[0]), Health::Ok);
-    assert_eq!(health_of(&Gvr::events(), &ev[1]), Health::Error);
+fn deployment_job_and_event_snapshots() {
+    for (name, gvr, all_ns) in [
+        ("deployments", Gvr::deployments(), true),
+        ("jobs", Gvr::jobs(), false),
+        ("events", Gvr::events(), true),
+    ] {
+        let text = render_kind(&gvr, &items(&fixture(name)), all_ns);
+        insta::assert_snapshot!(format!("{name}_snapshot"), text);
+    }
 }
 
 #[test]
@@ -288,37 +258,6 @@ fn cluster_kinds_snapshot() {
         out.push_str(&table(d, &items(objs), &RenderCtx::default()));
     }
     insta::assert_snapshot!(out);
-}
-
-/// Health colouring of the kinds that have a health function.
-#[test]
-fn cluster_kinds_health() {
-    let map: BTreeMap<String, Value> = serde_json::from_value(fixture("cluster_kinds")).unwrap();
-    let h = |gvr: &str| -> Vec<Health> {
-        let g: Gvr = gvr.parse().unwrap();
-        map[gvr]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|o| health_of(&g, o))
-            .collect()
-    };
-    assert_eq!(
-        h("certificates.k8s.io/v1/certificatesigningrequests"),
-        [Health::Warn, Health::Ok, Health::Error]
-    );
-    assert_eq!(
-        h("storage.k8s.io/v1/volumeattachments"),
-        [Health::Ok, Health::Error]
-    );
-    assert_eq!(
-        h("apiregistration.k8s.io/v1/apiservices"),
-        [Health::Ok, Health::Error, Health::Ok]
-    );
-    assert_eq!(
-        h("flowcontrol.apiserver.k8s.io/v1/flowschemas"),
-        [Health::Ok, Health::Warn]
-    );
 }
 
 #[test]
