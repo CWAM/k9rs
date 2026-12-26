@@ -286,6 +286,11 @@ impl K9rsConfig {
             v.clone_into(&mut self.k9rs.keymap);
             true
         });
+        // Only ever lifts the lock: unset leaves what the file says.
+        let lift = env.var("K9RS_ALLOW_READONLY_OVERRIDE");
+        if lift.is_some_and(|v| matches!(v, "1" | "true")) {
+            self.k9rs.allow_read_only_override = true;
+        }
         warns
     }
 
@@ -491,5 +496,16 @@ mod tests {
             ..CliOverrides::default()
         });
         assert!((config.k9s.refresh_rate - 2.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_environment_can_allow_lifting_read_only() {
+        let env = Env::new(crate::paths::Os::Linux, "/home/u");
+        for (value, allowed) in [("1", true), ("true", true), ("0", false)] {
+            let env = env.clone().with_var("K9RS_ALLOW_READONLY_OVERRIDE", value);
+            let mut config = K9rsConfig::default();
+            config.apply_env(&env);
+            assert_eq!(config.k9rs.allow_read_only_override, allowed, "{value}");
+        }
     }
 }

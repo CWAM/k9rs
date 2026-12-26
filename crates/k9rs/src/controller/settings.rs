@@ -56,7 +56,7 @@ impl ControllerConfig {
             no_exit_on_ctrl_c: config.no_exit_on_ctrl_c,
         };
         self.sync_kubectl_context = config.k9rs.sync_kubectl_context;
-        self.allow_read_only_override |= config.k9rs.allow_read_only_override;
+        self.allow_read_only_override = config.k9rs.allow_read_only_override;
         if let Some(timeout) = prefs::api_timeout(config) {
             self.connect.timeout = timeout;
             self.connect.request_timeout = Some(timeout);
@@ -68,6 +68,7 @@ impl ControllerConfig {
         exec.debug_image.clone_from(&config.k9rs.debug.image);
         let secs = config.k9rs.node_shell.deadline_secs;
         exec.node_shell_deadline = (secs > 0).then(|| Duration::from_secs(secs.into()));
+        exec.restore_port_forwards = config.k9rs.restore_port_forwards;
         self.exec = std::sync::Arc::new(exec);
         prefs::unsupported(config, file)
     }

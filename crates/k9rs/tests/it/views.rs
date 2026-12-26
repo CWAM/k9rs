@@ -321,3 +321,16 @@ async fn failed_connect_keeps_the_attempted_context_in_the_header() {
     assert!(screen.contains("Cluster: eks-prod"), "{screen}");
     assert!(screen.contains("✖"), "failure badge: {screen}");
 }
+
+#[test]
+fn settings_read_again_replace_the_old_ones() {
+    let mut cfg =
+        k9rs::controller::ControllerConfig::new(k9rs_kube::Kubeconfigs::load::<&str>(&[]).unwrap());
+    let mut file = k9rs_config::K9rsConfig::default();
+    file.k9rs.restore_port_forwards = true;
+    file.k9rs.allow_read_only_override = true;
+    cfg.apply_config(&file, None);
+    assert!(cfg.exec.restore_port_forwards && cfg.allow_read_only_override);
+    cfg.apply_config(&k9rs_config::K9rsConfig::default(), None);
+    assert!(!cfg.exec.restore_port_forwards && !cfg.allow_read_only_override);
+}
