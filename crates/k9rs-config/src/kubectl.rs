@@ -146,7 +146,7 @@ impl Drop for Lock {
 
 /// A lock is held for one read and write; one this old was left by a process
 /// that was killed. `kubectl`'s lock holds nothing that says whose it is.
-const STALE_LOCK: Duration = Duration::from_secs(60);
+const STALE_LOCK: Duration = Duration::from_mins(1);
 
 fn take_lock(lock: &Path) -> std::io::Result<()> {
     let create = || {

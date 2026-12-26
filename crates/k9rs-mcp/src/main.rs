@@ -14,6 +14,8 @@ use rmcp::ServiceExt;
 /// Model Context Protocol server for Kubernetes (stdio or HTTP), read-only by default.
 #[derive(Parser)]
 #[command(name = "k9rs-mcp", version)]
+// Each bool is an independent command-line switch.
+#[allow(clippy::struct_excessive_bools)]
 struct Cli {
     /// Kubeconfig file or glob (repeatable). Default: $KUBECONFIG or ~/.kube/config.
     #[arg(long)]
@@ -27,7 +29,7 @@ struct Cli {
     /// Allow revealing Secret values on request.
     #[arg(long)]
     allow_secrets: bool,
-    /// Let list_contexts show every kubeconfig context, not only the one used.
+    /// Let `list_contexts` show every kubeconfig context, not only the one used.
     #[arg(long)]
     list_all_contexts: bool,
     /// Seconds to wait when connecting.
