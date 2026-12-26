@@ -387,3 +387,37 @@ async fn a_late_snapshot_queues_the_stored_objects_not_copies() {
     let _late = mgr.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
     assert_eq!(Arc::strong_count(&stored()), before + 1);
 }
+
+#[tokio::test]
+async fn rbac_churn_is_reported_at_most_once_per_gap() {
+    let (client, handle) = mock_client();
+    let role = |name: &str, rv: &str| {
+        json!({"apiVersion":"rbac.authorization.k8s.io/v1","kind":"Role",
+            "metadata":{"name":name,"namespace":"a","resourceVersion":rv}})
+    };
+    let watches = Mutex::new(0);
+    let _server = FakeServer::spawn(handle, move |req| {
+        if !req.is_watch() {
+            return Reply::list(vec![], "1");
+        }
+        if !req.path.ends_with("/roles") {
+            return Reply::Hang;
+        }
+        // One change per watch, each watch ending at once: constant churn.
+        let mut n = watches.lock().unwrap();
+        *n += 1;
+        Reply::Watch(vec![watch_event("ADDED", role(&format!("r{n}"), "2"))])
+    });
+    let mgr = ReflectorManager::new(client.clone(), ReflectorConfig::default());
+    let access = Arc::new(k9rs_kube::AccessCache::new(client));
+    // The gap is 10 s, or the (here shorter) interval of unwatched kinds.
+    let gap = Duration::from_secs(2);
+    let mut watcher = k9rs_kube::watch_permissions(&mgr, access, gap);
+    let limit = Duration::from_secs(20);
+    let report = tokio::time::timeout(limit, watcher.changed()).await;
+    assert_eq!(report, Ok(true));
+    let first = std::time::Instant::now();
+    let report = tokio::time::timeout(limit, watcher.changed()).await;
+    assert_eq!(report, Ok(true));
+    assert!(first.elapsed() >= gap * 9 / 10, "{:?}", first.elapsed());
+}
