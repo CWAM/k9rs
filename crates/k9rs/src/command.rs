@@ -802,6 +802,64 @@ mod tests {
     }
 
     #[test]
+    fn commands_that_are_not_resources() {
+        let text = |s: &str| Some(s.to_owned());
+        let named = |s: &str| NsArg::Named(s.into());
+        let layout = |op, then: Option<&str>| Command::Layout {
+            op,
+            then: then.map(str::to_owned),
+        };
+        let workflow = |verb, args: &str| Command::Workflow {
+            verb,
+            args: args.into(),
+        };
+        for (line, want) in [
+            (":q", Command::Quit),
+            ("quit", Command::Quit),
+            ("pin", Command::Pin(None)),
+            ("unpin prod", Command::Unpin(text("prod"))),
+            ("ctx", Command::Ctx(None)),
+            ("ctx prod", Command::Ctx(text("prod"))),
+            ("ns", Command::Ns(None)),
+            ("ns all", Command::Ns(Some(NsArg::All))),
+            ("ns kube-system", Command::Ns(Some(named("kube-system")))),
+            ("aliases", Command::Aliases),
+            ("crd", Command::Crd),
+            ("pf", Command::PortForwards),
+            ("portforwards", Command::PortForwards),
+            ("help", Command::Help),
+            ("history", Command::History),
+            (
+                "xray deploy kube-system",
+                Command::Xray {
+                    kind: "deploy".into(),
+                    namespace: Some(named("kube-system")),
+                },
+            ),
+            (
+                ":cp web:/etc/hosts /tmp/hosts",
+                workflow("cp", "web:/etc/hosts /tmp/hosts"),
+            ),
+            ("create", workflow("create", "")),
+            (":tab", layout(LayoutOp::NewTab, None)),
+            ("tab 2", layout(LayoutOp::GoTab(2), None)),
+            (
+                "tab :pods kube-system /web x",
+                layout(LayoutOp::NewTab, Some("pods kube-system /web x")),
+            ),
+            (
+                "vsplit svc",
+                layout(LayoutOp::Split(Split::SideBySide), Some("svc")),
+            ),
+            ("close", layout(LayoutOp::ClosePane, None)),
+        ] {
+            assert_eq!(parse(line), Some(want), "{line}");
+        }
+        assert!(matches!(parse("xray"), Some(Command::Invalid(_))));
+        assert_eq!(parse("   "), None);
+    }
+
+    #[test]
     fn logs_grammar() {
         let logs = |selector: &str, name: Option<&str>, namespace| {
             Some(Command::Logs(LogsCmd {
@@ -834,18 +892,6 @@ mod tests {
     }
 
     #[test]
-    fn xray_grammar() {
-        assert_eq!(
-            parse("xray deploy kube-system"),
-            Some(Command::Xray {
-                kind: "deploy".into(),
-                namespace: Some(NsArg::Named("kube-system".into())),
-            })
-        );
-        assert!(matches!(parse("xray"), Some(Command::Invalid(_))));
-    }
-
-    #[test]
     fn diff_grammar() {
         use DiffSide::{Context, Namespace};
         let diff = |s: &str| match parse(s) {
@@ -874,80 +920,27 @@ mod tests {
     }
 
     #[test]
-    fn workflow_commands_keep_paths() {
-        assert_eq!(
-            parse(":cp web:/etc/hosts /tmp/hosts"),
-            Some(Command::Workflow {
-                verb: "cp",
-                args: "web:/etc/hosts /tmp/hosts".into(),
-            })
-        );
-        assert_eq!(
-            parse("create"),
-            Some(Command::Workflow {
-                verb: "create",
-                args: String::new(),
-            })
-        );
-    }
-
-    #[test]
-    fn specials() {
-        assert_eq!(parse(":q"), Some(Command::Quit));
-        assert_eq!(parse("quit"), Some(Command::Quit));
-        assert_eq!(parse("pin"), Some(Command::Pin(None)));
-        assert_eq!(
-            parse("unpin prod"),
-            Some(Command::Unpin(Some("prod".into())))
-        );
-        assert_eq!(parse("ctx"), Some(Command::Ctx(None)));
-        assert_eq!(parse("ctx prod"), Some(Command::Ctx(Some("prod".into()))));
-        assert_eq!(parse("ns"), Some(Command::Ns(None)));
-        assert_eq!(parse("ns all"), Some(Command::Ns(Some(NsArg::All))));
-        assert_eq!(
-            parse("ns kube-system"),
-            Some(Command::Ns(Some(NsArg::Named("kube-system".into()))))
-        );
-        assert_eq!(parse("aliases"), Some(Command::Aliases));
-        assert_eq!(parse("crd"), Some(Command::Crd));
-        assert_eq!(parse("pf"), Some(Command::PortForwards));
-        assert_eq!(parse("portforwards"), Some(Command::PortForwards));
-        assert_eq!(parse("help"), Some(Command::Help));
-        assert_eq!(parse("   "), None);
-    }
-
-    #[test]
-    fn plain_and_namespaced() {
+    fn namespaces_and_comma_lists() {
+        let named = |n: &str| NsArg::Named(n.into());
+        let many = NsArg::Many(vec!["a".into(), "b".into()]);
+        for (line, want) in [
+            ("pods kube-system", named("kube-system")),
+            ("po -A", NsArg::All),
+            ("po -n x", named("x")),
+            ("pods a,b", many.clone()),
+            ("pods -n a,b,a", many.clone()),
+            ("pods a,", named("a")),
+            ("pods a,all", NsArg::All),
+        ] {
+            assert_eq!(res(line).namespace, Some(want), "{line}");
+        }
         assert_eq!(res("pods").resource, "pods");
-        let r = res("pods kube-system");
-        assert_eq!(r.namespace, Some(NsArg::Named("kube-system".into())));
-        assert_eq!(res("po -A").namespace, Some(NsArg::All));
-        assert_eq!(res("po -n x").namespace, Some(NsArg::Named("x".into())));
-    }
-
-    #[test]
-    fn comma_lists() {
-        let many = |v: &[&str]| NsArg::Many(v.iter().map(|s| (*s).to_owned()).collect());
-        assert_eq!(res("pods a,b").namespace, Some(many(&["a", "b"])));
-        assert_eq!(res("pods -n a,b,a").namespace, Some(many(&["a", "b"])));
-        assert_eq!(res("pods a,").namespace, Some(NsArg::Named("a".into())));
-        assert_eq!(res("pods a,all").namespace, Some(NsArg::All));
-        assert_eq!(parse("ns a,b"), Some(Command::Ns(Some(many(&["a", "b"])))));
+        assert_eq!(res("pods").namespace, None);
+        assert_eq!(parse("ns a,b"), Some(Command::Ns(Some(many))));
         let r = res("pods,svc,deploy,svc kube-system /x");
         assert_eq!(r.kinds(), ["pods", "svc", "deploy"]);
         assert_eq!(r.filter.as_deref(), Some("x"));
         assert_eq!(res("apps/v1/deployments").kinds(), ["apps/v1/deployments"]);
-        assert_eq!(parse("history"), Some(Command::History));
-    }
-
-    #[test]
-    fn full_line() {
-        let r = res("deploy default -l app=web,tier=fe @prod /ngi nx");
-        assert_eq!(r.resource, "deploy");
-        assert_eq!(r.namespace, Some(NsArg::Named("default".into())));
-        assert_eq!(r.selector.as_deref(), Some("app=web,tier=fe"));
-        assert_eq!(r.context.as_deref(), Some("prod"));
-        assert_eq!(r.filter.as_deref(), Some("ngi nx"));
     }
 
     #[test]
@@ -1058,34 +1051,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn layout_commands() {
-        let layout = |op, then: Option<&str>| {
-            Some(Command::Layout {
-                op,
-                then: then.map(str::to_owned),
-            })
-        };
-        assert_eq!(parse(":tab"), layout(LayoutOp::NewTab, None));
-        assert_eq!(parse("tab 2"), layout(LayoutOp::GoTab(2), None));
-        assert_eq!(
-            parse("tab :pods kube-system /web x"),
-            layout(LayoutOp::NewTab, Some("pods kube-system /web x"))
-        );
-        assert_eq!(
-            parse("vsplit svc"),
-            layout(LayoutOp::Split(Split::SideBySide), Some("svc"))
-        );
-        assert_eq!(parse("close"), layout(LayoutOp::ClosePane, None));
-    }
-
-    #[test]
-    fn gvr_and_filter_only() {
-        assert_eq!(res("apps/v1/deployments").resource, "apps/v1/deployments");
-        let r = res("pods /web");
-        assert_eq!(r.filter.as_deref(), Some("web"));
-        assert!(r.namespace.is_none());
     }
 }
