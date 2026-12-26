@@ -71,30 +71,23 @@ impl AppController {
 
     /// Will `line` push a view? (A context switch clears the stack itself.)
     fn opens_view(&self, line: &str) -> bool {
-        match command::parse(line) {
-            Some(
-                Command::Help
-                | Command::Aliases
-                | Command::PortForwards
-                | Command::Pulses(_)
-                | Command::Capacity(_)
-                | Command::Logs(_)
-                | Command::Crd
-                | Command::History
-                | Command::Explain(_)
-                | Command::Ctx(None)
-                | Command::Ns(None),
-            ) => true,
-            Some(Command::Warnings) => !self.problems.is_empty(),
-            Some(Command::Xray { kind, .. }) => self.resolve(&kind).is_some(),
-            Some(Command::Resource(r)) => {
+        let Some(cmd) = command::parse(line) else {
+            return false;
+        };
+        if cmd.opens() == command::Opens::Nothing {
+            return false;
+        }
+        match cmd {
+            Command::Warnings => !self.problems.is_empty(),
+            Command::Xray { kind, .. } => self.resolve(&kind).is_some(),
+            Command::Resource(r) => {
                 r.context.is_none()
                     && (crate::helm_view::is_helm_alias(&r.resource)
                         || self.resolve(&r.resource).is_some()
                         || r.resource.contains(',')
                         || self.view_names().contains(&r.resource))
             }
-            _ => false,
+            _ => true,
         }
     }
 

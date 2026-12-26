@@ -986,15 +986,7 @@ impl AppController {
             return;
         };
         // Views without their own history target are reopened by their command.
-        let again = matches!(
-            &cmd,
-            Command::Xray { .. }
-                | Command::PortForwards
-                | Command::Pulses(_)
-                | Command::Capacity(_)
-                | Command::Logs(_)
-        ) || matches!(cmd, Command::Ctx(None) | Command::Aliases)
-            || matches!(&cmd, Command::Resource(r) if crate::helm_view::is_helm_alias(&r.resource));
+        let again = cmd.opens() == command::Opens::Rerun;
         let depth = self.views.len();
         match cmd {
             Command::Quit => self.act(Action::Quit),

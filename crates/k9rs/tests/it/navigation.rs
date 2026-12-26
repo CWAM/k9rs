@@ -191,3 +191,20 @@ async fn columns_and_rows_never_arrive_before_their_table() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_hot_key_to_a_comparison_without_history_closes_the_views_first() {
+    let mut app = App::start(Reply::list(Vec::new(), "1")).await;
+    app.press(KeyCode::Enter);
+    app.until("containers(web-1)").await;
+    app.ctl
+        .send(CtlMsg::Hotkey {
+            command: "diff pod/web-1 default other".into(),
+            keep_history: false,
+        })
+        .unwrap();
+    app.run_for(Duration::from_millis(400)).await;
+    let screen = app.screen();
+    assert_eq!(app.root.depth(), 1, "{screen}");
+    assert!(!screen.contains("containers"), "{screen}");
+}
