@@ -192,3 +192,90 @@ The slowest tests are unchanged (the same PTY tests, with times within noise).
 likely cause, from reading the test: it waits for "Secret" and then presses `e` without
 waiting for the filtered ConfigMap row, as `wait_for_row` in the same module does. It is
 left as it was, for the audit to fix.
+
+## PTY cuts
+
+The 165 PTY tests are now 62 user-flow scenarios (`k9rs-e2e` in all: 177 tests to 74).
+The integration binary (`it`, two threads, `K9RS_PTY_NO_BUILD=1`) went from 94 s to about
+42 s (39 to 50 s over repeated runs). Line coverage from the `k9rs-e2e` tests alone (the
+`cov.sh` above with `cargo test -p k9rs-e2e`) is unchanged: 74.46 % before, 74.51 % after.
+
+The flaky mixed-row edit and a `describe` timeout seen once in CI had the same kind of
+cause: a wait satisfied by text that an earlier view already showed, or by a header drawn
+before its rows. When a key needs a row, wait for the row or for the counted frame title
+(`deployments(default)[1] /web`).
+
+The harness now runs `cargo build -p k9rs` only when the binary is older than its sources,
+so a warm `cargo test --workspace` no longer rebuilds it.
+
+Known, not fixed here: log views opened by `:logs` save to the default directory and
+ignore `screenDumpDir` (`controller/panels.rs` never calls `set_save_dir`).
+
+### PTY coverage map
+
+Feature to scenario; names are `module::test` under `crates/k9rs-e2e/tests/it/`.
+
+| Feature | Scenario |
+|---|---|
+| Startup, YAML, containers, Esc and quit | `pty_basic::pods_open_as_yaml_and_containers_and_q_restores_the_terminal` |
+| Command palette, tab completion, hiding completed pods | `pty_basic::the_palette_and_tab_completion_run_commands_and_keys` |
+| History, `:history`, drill-down | `pty_basic::history_steps_back_and_forward_through_every_kind_of_view` |
+| Namespaces: number keys, lists, marks, `-n` | `pty_basic::namespaces_are_picked_by_number_command_mark_and_flag` |
+| Filters: saved, default, errors | `pty_basic::filters_are_saved_recalled_defaulted_and_checked` |
+| UI settings, `views.yaml`, last view, live view, `noExitOnCtrlC` | `pty_views::ui_settings_the_last_view_and_a_view_sort_shape_the_screen` |
+| Skins, context pins, `:ctx` | `pty_views::each_context_has_its_skin_and_pins_switch_on_alt_digits` |
+| Column picker | `pty_views::the_column_picker_hides_a_column_for_the_kind` |
+| Warning markers, events tab | `pty_views::warned_rows_are_marked_and_shift_e_follows_one_objects_events` |
+| `--keymap`, `--crumbsless` | `pty_keys::the_emacs_preset_and_display_flags` |
+| `keymap.yaml`, help | `pty_keys::a_remapped_key_triggers_its_action` |
+| k9s keys, faults, help, table dumps | `pty_keys::the_k9s_keys` |
+| Aliases, hot keys | `pty_keys::aliases_and_hot_keys_run_commands` |
+| Plugins | `pty_keys::plugins_bind_their_keys_per_view` |
+| Tabs | `pty_tabs::tabs_keep_their_own_view_stay_current_and_follow_the_context` |
+| Split panes, mouse | `pty_tabs::split_panes_take_keys_where_the_focus_or_the_click_is` |
+| Saved tabs | `pty_tabs::saved_tabs_open_again_and_changes_are_saved` |
+| Describe | `pty_describe::describe_shows_the_object_and_what_relates_to_it` |
+| Explain | `pty_describe::explain_browses_searches_and_reads_crd_schemas` |
+| Custom jumps, config warnings for them | `pty_describe::enter_follows_custom_jumps_and_a_broken_one_is_warned_about` |
+| Logs by label, regex, `-p` | `pty_logs::logs_of_pods_picked_by_label_name_or_previous_instance` |
+| Container picker, workload logs | `pty_logs::logs_of_a_container_and_of_workloads` |
+| JSON logs, levels, jaq, pipe | `pty_logs::json_logs_pretty_print_filter_by_level_and_jaq_and_pipe` |
+| Muted sources, interactive pipe, saving logs, log settings | `pty_logs::muted_sources_interactive_pipes_saved_lines_and_log_settings` |
+| Shell, attach, debug container, node shell off by default | `pty_exec::shell_attach_and_debug_a_pod_and_return_to_the_table` |
+| `--legacy-exec` | `pty_exec::legacy_exec_runs_kubectl_with_the_same_target` |
+| Node shell and node debug cleanup, SIGTERM | `pty_exec::node_shell_and_debug_pods_are_removed_even_on_sigterm` |
+| ctrl-c with plugins and credential plugins | `pty_exec::ctrl_c_ends_plugins_not_k9rs` |
+| File copy, `:cp` | `pty_workflows::files_are_copied_down_by_dialog_and_up_by_command` |
+| Create, apply, edit, secret decode, terminal title | `pty_workflows::create_apply_edit_and_open_configmaps_and_secrets` |
+| Custom resources: edit drafts, create, delete | `pty_workflows::a_custom_resource_table_edits_creates_and_deletes_and_keeps_drafts` |
+| Set image, rollback, built-in descriptor columns | `pty_workflows::set_image_and_rollback_change_the_deployment` |
+| Mixed kinds: bulk delete, typed confirmation | `pty_mixed::marked_rows_of_a_mixed_view_delete_by_their_own_kind` |
+| Mixed kinds: `:workloads`, drill, edit, scale, plugins, shell | `pty_mixed::a_mixed_row_drills_edits_scales_and_runs_plugins_by_its_kind` |
+| Keys with no row selected | `pty_mixed::a_key_that_needs_a_row_says_so_when_none_is_selected` |
+| CPU and memory columns, delete | `pty_mixed::pod_and_node_rows_show_usage_and_deleted_rows_go` |
+| Port forward from a pod, `:pf` | `pty_pf::a_pod_forward_is_marked_listed_survives_a_resize_and_stops` |
+| Service and deployment forwards | `pty_pf::service_and_deployment_forwards_reach_a_ready_pod_behind_them` |
+| Forward annotations, several ports | `pty_pf::port_annotations_and_the_dialog_choose_the_ports` |
+| Restored forwards | `pty_pf::saved_forwards_are_restored_on_start_with_their_container` |
+| Context proxy | `pty_config::the_context_proxy_carries_the_cluster_traffic` |
+| Per-context config files | `pty_config::the_files_of_a_context_apply_to_it_alone` |
+| Disabled pod counting | `pty_config::pod_counting_can_be_disabled` |
+| Read-only: toggle, override, debug image | `pty_config::read_only_toggles_with_a_confirmation_and_an_allowed_override` |
+| Read-only that cannot be lifted | `pty_config::read_only_from_the_flag_or_the_config_cannot_be_lifted` |
+| Reactive config | `pty_config::a_reactive_config_is_read_again` |
+| `:warnings` | `pty_config::broken_and_unsupported_settings_are_listed_in_warnings` |
+| kubeconfig reload, context sync | `pty_config::context_sync_and_kubeconfig_changes_keep_the_view` |
+| Prompting credential plugin | `pty_config::a_credential_plugin_that_prompts_gets_the_terminal` |
+| `config import --update` | `pty_config::import_update_shows_changes_and_asks` |
+| RBAC fallbacks, capacity, usage | `pty_rbac_views::cluster_wide_refusals_fall_back_to_namespaces_until_granted` |
+| Refused actions, mixed views | `pty_rbac_views::refused_actions_are_greyed_out_and_mixed_views_skip_refused_kinds` |
+| RBAC in helm, pulses, xray | `pty_rbac_views::helm_pulses_and_xray_say_what_they_may_not_list` |
+| Live updates | `pty_live::created_changed_and_deleted_pods_show_without_refresh` |
+| Large lists | `pty_live::a_large_list_shows_its_first_screen_and_then_every_row` |
+| Pulses, capacity, sparklines | `pty_live::pulses_capacity_and_sparklines_show_live_numbers` |
+| Helm releases, values, history, diff, manifest | `pty_helm_xray_diff::helm_releases_history_values_and_diff` |
+| Helm in config maps, live diff | `pty_helm_xray_diff::helm_releases_in_configmaps_are_listed_and_followed_across_upgrades` |
+| Xray tree | `pty_helm_xray_diff::xray_shows_owner_chains_custom_resources_included` |
+| Xray actions | `pty_helm_xray_diff::xray_nodes_take_the_keys_of_table_rows` |
+| Last-applied diff | `pty_helm_xray_diff::the_last_applied_diff_is_live_and_names_field_owners` |
+| `:diff` across namespaces and contexts | `pty_helm_xray_diff::diffs_compare_objects_across_namespaces_and_contexts` |

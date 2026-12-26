@@ -1,33 +1,46 @@
-//! Shell, attach, node shell and port-forward, through the real binary in a
+//! Shell, attach, debug, node shell and ctrl-c, through the real binary in a
 //! pseudo-terminal against the fake API's WebSocket endpoints.
 #![cfg(unix)]
 
-use crate::util::{local_port, wait_until};
-use std::io::{Read, Write};
-use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use crate::util::{editor, start, wait_until};
+use std::time::Duration;
 
-use k9rs_e2e::pty::{Session, WAIT, fail};
+use k9rs_e2e::pty::{Session, WAIT};
 use k9rs_fakeapi::{Options, SHELL_PROMPT};
 
-/// Narrow the pods table to the one pod whose name contains `what`.
-fn only(s: &mut Session, what: &str, gone: &str) {
-    s.term.send(&format!("/{what}\r"));
-    s.term.expect_gone(gone);
-}
+const ESC: &str = "\x1b";
+const POD: &str = "web-7d9f8b6c5-abcde";
 
 fn last_stream(s: &Session) -> String {
     s.api.stream_requests().last().cloned().unwrap_or_default()
 }
 
+/// Wait for the `n`th stream of the session and its prompt. The prompt of an
+/// earlier shell is still on the main screen, so the text alone says nothing.
+fn in_shell(s: &Session, n: usize) {
+    wait_until("the stream", || s.api.stream_requests().len() == n);
+    s.term
+        .wait_until(WAIT, |sc| sc.contains(SHELL_PROMPT.trim_end()))
+        .expect("the prompt");
+}
+
 #[test]
-fn s_opens_a_shell_and_exit_returns_to_an_intact_table() {
+fn shell_attach_and_debug_a_pod_and_return_to_the_table() {
     let Some(mut s) = Session::start_ready() else {
         return;
     };
-    only(&mut s, "abcde", "crashloop");
+    // The node shell is off by default.
+    s.term.send(":nodes\r");
+    s.term.expect("│k9rs-worker "); // the row, not only the header
     s.term.send("s");
-    let screen = s.term.expect(SHELL_PROMPT.trim_end());
+    s.term.expect("node shell is disabled");
+    assert!(s.api.stream_requests().is_empty());
+
+    s.term.send(":pods /abcde\r");
+    s.term.expect("pods(default)[1] /abcde");
+    s.term.send("s");
+    in_shell(&s, 1);
+    let screen = s.term.screen();
     assert!(screen.contains("<<k9rs-shell>>"), "{screen}");
     assert!(!s.term.in_alt_screen(), "the TUI should be suspended");
     s.term.send("echo hi\r");
@@ -43,98 +56,62 @@ fn s_opens_a_shell_and_exit_returns_to_an_intact_table() {
     for want in ["/exec?", "container=nginx", "command=sh", "tty=true"] {
         assert!(uri.contains(want), "{want} not in {uri}");
     }
-    // Nothing was left reading stdin: the next keys all arrive.
-    s.term.send(":deploy\r");
-    s.term.expect("UP-TO-DATE");
-}
 
-#[test]
-fn a_container_is_picked_and_a_failing_exit_status_is_shown() {
-    let Some(mut s) = Session::start_ready() else {
-        return;
-    };
-    only(&mut s, "fghij", "crashloop");
+    // Attach from the container view, and detach with the chord. Nothing was
+    // left reading stdin, so the keys all arrive.
+    s.term.send("\r");
+    s.term.expect("nginx:1.27");
+    s.term.send("a");
+    s.term.expect("detach: ctrl-p ctrl-q");
+    in_shell(&s, 2);
+    s.term.send("\x10\x11");
+    s.term.expect("detached");
+    assert!(s.term.in_alt_screen());
+    assert!(last_stream(&s).contains("/attach?"), "{}", last_stream(&s));
+    s.term.send(ESC);
+    s.term.expect_gone("nginx:1.27");
+
+    // shift-d: a debug container, with the default image, target and profile.
+    s.term.send("D");
+    s.term.expect("Target container");
+    s.term.send("\r\r\r");
+    in_shell(&s, 3);
+    s.term.expect("Container: debugger-");
+    s.term.send("exit\r");
+    s.term.expect_gone("Container: debugger-");
+    s.term.expect("exited");
+    let (_, pods) = s.api.store().list("", "pods", Some("default"));
+    let pod = pods
+        .iter()
+        .find(|p| p["metadata"]["name"] == POD)
+        .expect("pod");
+    let c = &pod["spec"]["ephemeralContainers"][0];
+    assert_eq!(c["image"], "busybox:1.37");
+    assert_eq!(c["targetContainerName"], "nginx");
+    let last = last_stream(&s);
+    assert!(
+        last.contains("/attach?") && last.contains("tty=true"),
+        "{last}"
+    );
+
+    // A container is picked, and a failing exit status is shown.
+    s.term.send(":pods /fghij\r");
+    s.term.expect("pods(default)[1] /fghij");
     s.term.send("s");
     s.term.expect("> nginx");
     s.term.send("j\r");
-    s.term.expect(SHELL_PROMPT.trim_end());
+    in_shell(&s, 4);
     s.term.send("exit 3\r");
     s.term.expect(":sidecar exited with status 3");
 }
 
 #[test]
-fn a_attaches_from_the_container_view_and_the_chord_detaches() {
-    let Some(mut s) = Session::start_ready() else {
-        return;
-    };
-    only(&mut s, "abcde", "crashloop");
-    s.term.send("\r");
-    s.term.expect("nginx:1.27");
-    s.term.send("a");
-    s.term.expect("detach: ctrl-p ctrl-q");
-    s.term.expect(SHELL_PROMPT.trim_end());
-    s.term.send("\x10\x11");
-    s.term.expect("detached");
-    assert!(s.term.in_alt_screen());
-    assert!(last_stream(&s).contains("/attach?"), "{}", last_stream(&s));
-}
-
-fn echo(port: u16, what: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut c = TcpStream::connect(("127.0.0.1", port))?;
-    c.set_read_timeout(Some(WAIT))?;
-    c.write_all(what)?;
-    let mut got = vec![0; what.len()];
-    c.read_exact(&mut got)?;
-    Ok(got)
-}
-
-#[test]
-fn shift_f_forwards_pf_lists_it_and_ctrl_d_stops_it() {
-    let Some(mut s) = Session::start_ready() else {
-        return;
-    };
-    only(&mut s, "abcde", "crashloop");
-    // shift-f
-    s.term.send("F");
-    s.term.expect("Local port");
-    // Port, address, then the local port: replace "80" by 0 (pick a free one).
-    s.term.send("\r\r\x7f\x7f0\r\r");
-    s.term.expect("forwarding localhost:");
-    s.term.expect("●");
-
-    s.term.send(":pf\r");
-    let screen = s.term.expect("pod/web-7d9f8b6c5-abcde");
-    for want in ["CONTAINER", "nginx", "Active", "CONNS"] {
-        assert!(screen.contains(want), "missing {want:?} in:\n{screen}");
-    }
-    let Some(port) = local_port(&screen) else {
-        fail("no local port", &screen)
-    };
-    assert_eq!(echo(port, b"ping").expect("echo"), b"ping");
-    assert!(last_stream(&s).contains("/portforward?"));
-
-    s.term.send("\x04");
-    s.term.expect("Stop port-forward");
-    s.term.send("y");
-    s.term.expect("stopped 1 port-forward(s)");
-    s.term.expect_gone("pod/web-7d9f8b6c5-abcde 80");
-    let end = Instant::now() + WAIT;
-    while TcpStream::connect(("127.0.0.1", port)).is_ok() {
-        assert!(Instant::now() < end, "port {port} still listening");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn legacy_exec_runs_kubectl_with_the_same_target() {
-    use std::os::unix::fs::PermissionsExt as _;
     let Some(mut s) = Session::start_with(Options::default(), &["--legacy-exec"], |home| {
         let bin = home.join("bin");
         std::fs::create_dir_all(&bin).expect("bin dir");
-        let kubectl = bin.join("kubectl");
-        std::fs::write(&kubectl, "#!/bin/sh\necho \"KUBECTL $*\"\nread _\n").expect("script");
-        std::fs::set_permissions(&kubectl, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let script = editor(home, "echo \"KUBECTL $*\"\nread _\n");
+        std::fs::rename(script, bin.join("kubectl")).expect("kubectl");
         let path = format!(
             "{}:{}",
             bin.display(),
@@ -145,7 +122,8 @@ fn legacy_exec_runs_kubectl_with_the_same_target() {
         return;
     };
     s.term.expect("crashloop");
-    only(&mut s, "abcde", "crashloop");
+    s.term.send("/abcde\r");
+    s.term.expect_gone("crashloop");
     s.term.send("s");
     let screen = s.term.expect("KUBECTL --context k9rs-fake");
     assert!(
@@ -155,79 +133,6 @@ fn legacy_exec_runs_kubectl_with_the_same_target() {
     s.term.send("\r");
     s.term.expect(":nginx exited");
     assert!(s.api.stream_requests().is_empty());
-}
-
-#[test]
-fn node_shell_is_off_by_default() {
-    let Some(mut s) = Session::start_ready() else {
-        return;
-    };
-    s.term.send(":nodes\r");
-    s.term.expect("k9rs-worker");
-    s.term.send("s");
-    s.term.expect("node shell is disabled");
-    assert!(s.api.stream_requests().is_empty());
-}
-
-#[test]
-fn an_enabled_node_shell_creates_a_pod_and_removes_it() {
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        let dir = home.join("config/k9rs/contexts/k9rs-fake/k9rs-fake");
-        std::fs::create_dir_all(&dir).expect("context dir");
-        std::fs::write(
-            dir.join("config.yaml"),
-            "k9s:\n  featureGates:\n    nodeShell: true\n",
-        )
-        .expect("context config");
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("crashloop");
-    s.term.send(":nodes\r");
-    s.term.expect("k9rs-worker");
-    only(&mut s, "k9rs-worker", "control-plane");
-    s.term.send("s");
-    s.term.expect("privileged pod");
-    s.term.send("k9rs-worker\r");
-    s.term.expect(SHELL_PROMPT.trim_end());
-    assert!(last_stream(&s).contains("/pods/k9rs-shell-"));
-    s.term.send("exit\r");
-    s.term.expect("exited");
-    let end = Instant::now() + WAIT;
-    let shell_pods = || {
-        let (_, pods) = s.api.store().list("", "pods", Some("default"));
-        pods.iter()
-            .filter(|p| {
-                p["metadata"]["name"]
-                    .as_str()
-                    .is_some_and(|n| n.starts_with("k9rs-shell-"))
-            })
-            .count()
-    };
-    while shell_pods() > 0 {
-        assert!(Instant::now() < end, "the node shell pod was not deleted");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-/// k9rs with the node shell enabled, on the nodes table, narrowed to the worker.
-fn on_worker() -> Option<Session> {
-    let mut s = Session::start_with(Options::default(), &[], |home| {
-        let dir = home.join("config/k9rs/contexts/k9rs-fake/k9rs-fake");
-        std::fs::create_dir_all(&dir).expect("context dir");
-        std::fs::write(
-            dir.join("config.yaml"),
-            "k9s:\n  featureGates:\n    nodeShell: true\n",
-        )
-        .expect("context config");
-        Vec::new()
-    })?;
-    s.term.expect("crashloop");
-    s.term.send(":nodes\r");
-    s.term.expect("k9rs-worker");
-    only(&mut s, "k9rs-worker", "control-plane");
-    Some(s)
 }
 
 fn node_pods(s: &Session, prefix: &str) -> Vec<serde_json::Value> {
@@ -242,20 +147,37 @@ fn node_pods(s: &Session, prefix: &str) -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn shift_d_on_a_node_debugs_it_and_removes_the_pod() {
-    let Some(mut s) = on_worker() else {
+fn node_shell_and_debug_pods_are_removed_even_on_sigterm() {
+    let config = "k9s:\n  featureGates:\n    nodeShell: true\n";
+    let files = &[("contexts/k9rs-fake/k9rs-fake/config.yaml", config)];
+    let Some(mut s) = start(Options::default(), files, &[]) else {
         return;
     };
+    s.term.send(":nodes\r");
+    s.term.expect("k9rs-worker");
+    s.term.expect("│k9rs-worker ");
+    s.term.send("/k9rs-worker\r");
+    s.term.expect_gone("control-plane");
+
+    s.term.send("s");
+    s.term.expect("privileged pod");
+    s.term.send("k9rs-worker\r");
+    in_shell(&s, 1);
+    assert!(last_stream(&s).contains("/pods/k9rs-shell-"));
+    s.term.send("exit\r");
+    s.term.expect("exited");
+    wait_until("the node shell pod to go", || {
+        node_pods(&s, "k9rs-shell-").is_empty()
+    });
+
+    // shift-d debugs the node.
     s.term.send("D");
     s.term.expect("at /host");
     s.term.send("k9rs-worker\r");
-    s.term.expect(SHELL_PROMPT.trim_end());
-    assert!(
-        last_stream(&s).contains("/pods/k9rs-debug-"),
-        "{}",
-        last_stream(&s)
-    );
-    assert!(last_stream(&s).contains("/attach?"), "{}", last_stream(&s));
+    in_shell(&s, 2);
+    let last = last_stream(&s);
+    assert!(last.contains("/pods/k9rs-debug-"), "{last}");
+    assert!(last.contains("/attach?"), "{last}");
     let pods = node_pods(&s, "k9rs-debug-");
     assert_eq!(pods[0]["spec"]["hostPID"], true, "{pods:?}");
     assert_eq!(pods[0]["spec"]["hostIPC"], true);
@@ -265,17 +187,13 @@ fn shift_d_on_a_node_debugs_it_and_removes_the_pod() {
     wait_until("the debug pod to go", || {
         node_pods(&s, "k9rs-debug-").is_empty()
     });
-}
+    wait_until("the TUI to be back", || s.term.in_alt_screen());
 
-#[test]
-fn sigterm_during_a_node_shell_deletes_its_pod() {
-    let Some(mut s) = on_worker() else {
-        return;
-    };
+    // A SIGTERM during a node shell still deletes its pod.
     s.term.send("s");
     s.term.expect("privileged pod");
     s.term.send("k9rs-worker\r");
-    s.term.expect(SHELL_PROMPT.trim_end());
+    in_shell(&s, 3);
     assert_eq!(node_pods(&s, "k9rs-shell-").len(), 1);
     let pid = s.term.pid().expect("pid").to_string();
     let killed = std::process::Command::new("kill")
@@ -289,67 +207,58 @@ fn sigterm_during_a_node_shell_deletes_its_pod() {
     });
 }
 
-/// Connect to a context whose credential plugin runs `script`, press ctrl-c at
-/// its prompt and check that k9rs is back and usable.
-fn ctrl_c_at_the_prompt_of(script: &str) {
-    let Some(mut s) = Session::start_ready() else {
+/// A foreground plugin, a credential plugin at its prompt, and one that ignores
+/// ctrl-c together with what it started (k9rs ends those).
+#[test]
+fn ctrl_c_ends_plugins_not_k9rs() {
+    let plugins = "plugins:\n  wait:\n    shortCut: Ctrl-T\n    description: waits\n    \
+        scopes: [pods]\n    command: sh\n    args: [-c, \"echo WAITING; sleep 60\"]\n";
+    let Some(mut s) = start(Options::default(), &[("plugins.yaml", plugins)], &[]) else {
         return;
     };
-    let text = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
-    let user = format!(
-        "users:\n- name: asks\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
-         command: sh\n      args: [\"-c\", \"{script}\"]\n      interactiveMode: Always\n"
-    );
-    let text = text.replace("users:\n", &user).replace(
-        "contexts:\n",
-        "contexts:\n- name: locked\n  context:\n    cluster: k9rs-fake\n    user: asks\n",
-    );
-    std::fs::write(s.kubeconfig(), text).expect("write kubeconfig");
-    // The file is noticed after a short quiet period.
-    std::thread::sleep(Duration::from_secs(2));
-    s.term.send(":ctx locked\r");
-    s.term.expect("ENTER-TOKEN");
-    s.term.send("\x03");
-    s.term.expect("plugin failed");
-    // Still running and usable.
-    s.term.send(":ctx k9rs-fake\r");
-    s.term.expect("crashloop");
-}
-
-#[test]
-fn ctrl_c_at_a_credential_prompt_ends_the_plugin_not_k9rs() {
-    ctrl_c_at_the_prompt_of("echo ENTER-TOKEN >&2; read x");
-}
-
-/// The plugin, and what it started, ignore ctrl-c: k9rs ends them.
-#[test]
-fn ctrl_c_ends_a_credential_plugin_that_ignores_it() {
-    ctrl_c_at_the_prompt_of("trap '' INT; echo ENTER-TOKEN >&2; sleep 60; true");
-}
-
-#[test]
-fn ctrl_c_in_a_foreground_plugin_returns_to_k9rs() {
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        let dir = home.join("config/k9rs");
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        std::fs::write(
-            dir.join("plugins.yaml"),
-            "plugins:\n  wait:\n    shortCut: Ctrl-T\n    description: waits\n    \
-             scopes: [pods]\n    command: sh\n    args: [-c, \"echo WAITING; sleep 60\"]\n",
-        )
-        .expect("plugins");
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("crashloop");
     s.term.send("\x14"); // ctrl-t
     s.term.expect("WAITING");
     s.term.send("\x03");
     s.term.expect("Press Enter to return");
     s.term.send("\r");
-    // Back on the table, and still taking keys.
     s.term.expect("crashloop");
-    s.term.send(":svc\r");
-    s.term.expect("services(default)");
+
+    let prompts = [
+        ("locked", "echo FIRST-TOKEN >&2; read x", "FIRST-TOKEN"),
+        (
+            "stubborn",
+            "trap '' INT; echo SECOND-TOKEN >&2; sleep 60; true",
+            "SECOND-TOKEN",
+        ),
+    ];
+    let mut text = std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
+    for (name, script, _) in prompts {
+        let user = format!(
+            "users:\n- name: {name}\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
+             command: sh\n      args: [\"-c\", \"{script}\"]\n      interactiveMode: Always\n"
+        );
+        let context = format!(
+            "contexts:\n- name: {name}\n  context:\n    cluster: k9rs-fake\n    user: {name}\n"
+        );
+        text = text
+            .replace("users:\n", &user)
+            .replace("contexts:\n", &context);
+    }
+    std::fs::write(s.kubeconfig(), text).expect("write kubeconfig");
+    // The file is noticed after a short quiet period.
+    std::thread::sleep(Duration::from_secs(2));
+    for (name, _, prompt) in prompts {
+        s.term.send(&format!(":ctx {name}\r"));
+        s.term.expect(prompt);
+        s.term.send("\x03");
+        wait_until("the TUI to be back", || s.term.in_alt_screen());
+        s.term.expect("plugin failed");
+        // Still running and usable.
+        s.term.send(":ctx k9rs-fake\r");
+        s.term.expect("crashloop");
+        s.term.send(":svc\r");
+        s.term.expect("services(default)");
+        s.term.send(":pods\r");
+        s.term.expect("crashloop");
+    }
 }

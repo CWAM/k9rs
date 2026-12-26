@@ -4,8 +4,9 @@
 //! Locating the binary: integration tests of this crate do not get
 //! `CARGO_BIN_EXE_k9rs` (that only exists for the package that owns the binary), so
 //! [`k9rs_binary`] looks for `<target>/<profile>/k9rs` next to the test executable and runs
-//! `cargo build -p k9rs` once per test process to make sure it is fresh. Set `K9RS_BIN` to
-//! use a specific binary (no build), or `K9RS_PTY_NO_BUILD=1` to skip the build step. When
+//! `cargo build -p k9rs` once per test process if it is missing or older than one of the
+//! sources Cargo recorded for it. Set `K9RS_BIN` to use a specific binary (no build), or
+//! `K9RS_PTY_NO_BUILD=1` to skip the build step. When
 //! no binary can be found the tests print `SKIP: …` and pass.
 
 use std::io::{Read, Write};
@@ -37,7 +38,9 @@ pub fn k9rs_binary() -> Option<PathBuf> {
     let profile_dir = exe.parent()?.parent()?.to_path_buf();
     let bin = profile_dir.join(format!("k9rs{}", std::env::consts::EXE_SUFFIX));
     BUILD.call_once(|| {
-        if std::env::var_os("K9RS_PTY_NO_BUILD").is_some() {
+        // `cargo build -p k9rs` resolves other features than `cargo test --workspace`
+        // and would rebuild a binary the test run has only just built.
+        if std::env::var_os("K9RS_PTY_NO_BUILD").is_some() || is_fresh(&bin) {
             return;
         }
         let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
@@ -60,6 +63,29 @@ pub fn k9rs_binary() -> Option<PathBuf> {
         );
         None
     }
+}
+
+/// Is `bin` newer than every file in Cargo's dep-info (`k9rs.d`) and the lock file?
+/// `false` whenever that cannot be told.
+fn is_fresh(bin: &Path) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(built) = modified(bin) else {
+        return false;
+    };
+    let Ok(dep_info) = std::fs::read_to_string(bin.with_extension("d")) else {
+        return false;
+    };
+    let Some((_, sources)) = dep_info.split_once(": ") else {
+        return false;
+    };
+    // Spaces within a path are escaped with a backslash.
+    let sources = sources.trim_end().replace("\\ ", "\0");
+    let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    sources
+        .split(' ')
+        .map(|s| PathBuf::from(s.replace('\0', " ")))
+        .chain([lock])
+        .all(|source| modified(&source).is_some_and(|at| at <= built))
 }
 
 /// A running `k9rs` in a pseudo-terminal.

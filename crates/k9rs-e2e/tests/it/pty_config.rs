@@ -1,12 +1,14 @@
-//! PTY tests of the k9s settings read from the config files.
+//! PTY tests of settings, read-only mode, the kubeconfig and config import.
 #![cfg(unix)]
 
-use crate::util::write_config;
+use crate::util::{start, write_config};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::time::Duration;
 
 use k9rs_e2e::pty::{Session, Term, k9rs_binary};
 use k9rs_fakeapi::{FakeApi, Options, kubeconfig_for};
+use serde_json::json;
 
 /// An HTTP `CONNECT` proxy that sends every tunnel to `target`.
 fn connect_proxy(target: SocketAddr) -> SocketAddr {
@@ -59,236 +61,44 @@ fn the_context_proxy_carries_the_cluster_traffic() {
     term.expect("crashloop");
 }
 
-/// Position of the first line containing `needle`.
-fn line_of(screen: &str, needle: &str) -> usize {
-    screen
-        .lines()
-        .position(|l| l.contains(needle))
-        .unwrap_or_else(|| panic!("no {needle:?} in\n{screen}"))
-}
-
-#[test]
-fn views_yaml_sort_column_orders_the_view() {
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        write_config(
-            home,
-            "views.yaml",
-            "views:\n  v1/namespaces:\n    sortColumn: NAME:desc\n",
-        );
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("crashloop");
-    s.term.send(":ns\r");
-    s.term.expect_gone("crashloop");
-    let screen = s.term.expect("kube-system");
-    assert!(
-        line_of(&screen, "│kube-system") < line_of(&screen, "│demo"),
-        "{screen}"
-    );
-}
-
 #[test]
 fn the_files_of_a_context_apply_to_it_alone() {
     let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        let dir = "clusters/k9rs-fake/k9rs-fake";
         write_config(
             home,
-            "clusters/k9rs-fake/k9rs-fake/aliases.yaml",
+            &format!("{dir}/aliases.yaml"),
             "aliases:\n  zz: apps/v1/deployments\n",
         );
         write_config(
             home,
-            "clusters/k9rs-fake/k9rs-fake/hotkeys.yaml",
+            &format!("{dir}/hotkeys.yaml"),
             "hotKeys:\n  dep:\n    shortCut: Shift-1\n    command: zz\n",
+        );
+        write_config(
+            home,
+            &format!("{dir}/config.yaml"),
+            "k9s:\n  view:\n    active: deploy\n  namespace:\n    lockFavorites: true\n    \
+             favorites: [demo, kube-system]\n",
         );
         Vec::new()
     }) else {
         return;
     };
+    // The context names its first view and its favourite namespaces.
+    s.term.expect("deployments(default)");
+    s.term.expect("<1> demo <2> kube-system");
+    s.term.send(":pods\r");
     s.term.expect("crashloop");
     s.term.send("!");
     s.term.expect("deployments(default)");
-    // The other context has neither.
+    s.term.send("2");
+    s.term.expect("NS: kube-system");
+    // The other context has neither alias nor hot key.
     s.term.send(":ctx k9rs-fake-system\r");
     s.term.expect("Context: k9rs-fake-system");
     s.term.send(":zz\r");
     s.term.expect("unknown resource");
-}
-
-/// k9rs on the default fake cluster with these files in its config dir.
-fn start_with_files(files: &'static [(&'static str, &'static str)]) -> Option<Session> {
-    let session = Session::start_with(Options::default(), &[], |home| {
-        for (rel, text) in files {
-            write_config(home, rel, text);
-        }
-        Vec::new()
-    })?;
-    session.term.expect("crashloop");
-    Some(session)
-}
-
-#[test]
-fn ui_settings_shape_the_screen() {
-    let Some(mut s) = start_with_files(&[(
-        "config.yaml",
-        "k9s:\n  ui:\n    crumbsless: true\n    logo: MYLOGO\n    useFullGVRTitle: true\n    \
-         defaultsToFullScreen: true\n",
-    )]) else {
-        return;
-    };
-    let screen = s.term.expect("v1/pods(default)");
-    assert!(screen.contains("MYLOGO"), "{screen}");
-    assert!(
-        !screen.contains(" pods(default) "),
-        "crumbs shown:\n{screen}"
-    );
-    s.term.send("y");
-    s.term.expect("apiVersion");
-    s.term.expect_gone("MYLOGO");
-    s.term.send("\x1b");
-    s.term.expect("MYLOGO");
-}
-
-#[test]
-fn ctrl_c_can_be_switched_off() {
-    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  noExitOnCtrlC: true\n")]) else {
-        return;
-    };
-    s.term.send("\x03");
-    s.term.send(":deploy\r");
-    s.term.expect("deployments(default)");
-    s.term.send(":q\r");
-    assert_eq!(s.term.wait_exit(k9rs_e2e::pty::WAIT), Some(0));
-}
-
-#[test]
-fn saved_logs_go_to_the_screen_dump_dir() {
-    let dumps = tempfile::tempdir().expect("tempdir");
-    let dir = dumps.path().display().to_string();
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        write_config(
-            home,
-            "config.yaml",
-            &format!("k9s:\n  screenDumpDir: {dir}\n"),
-        );
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("crashloop");
-    s.term.send("l");
-    s.term.expect("logs default/");
-    s.term.send("s");
-    s.term.expect("saved ");
-    let context = dumps.path().join("k9rs-fake/k9rs-fake");
-    assert_eq!(std::fs::read_dir(context).expect("dump dir").count(), 1);
-}
-
-#[test]
-fn the_last_view_of_a_context_opens_again() {
-    let Some(s) = Session::start_with(Options::default(), &[], |home| {
-        let state = home.join("state/k9rs");
-        std::fs::create_dir_all(&state).expect("mkdir");
-        std::fs::write(
-            state.join("state.yaml"),
-            "contexts:\n  k9rs-fake/k9rs-fake:\n    view: deploy\n",
-        )
-        .expect("state");
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("deployments(default)");
-}
-
-#[test]
-fn a_reactive_config_is_read_again() {
-    let mut aliases = None;
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
-        aliases = Some(home.join("config/k9rs/aliases.yaml"));
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("crashloop");
-    std::fs::write(
-        aliases.expect("path"),
-        "aliases:\n  zz: apps/v1/deployments\n",
-    )
-    .expect("aliases");
-    s.term.expect("configuration reloaded");
-    s.term.send(":zz\r");
-    s.term.expect("deployments(default)");
-}
-
-#[test]
-fn a_live_view_follows_the_object() {
-    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  liveViewAutoRefresh: true\n")])
-    else {
-        return;
-    };
-    s.term.send(":ns\r");
-    s.term.expect("kube-system");
-    s.term.send("/demo\r");
-    s.term.expect("namespaces /demo");
-    s.term.send("y");
-    s.term.expect("apiVersion");
-    let store = s.api.store();
-    let namespaces = store.find("", "v1", "namespaces").expect("namespaces");
-    store
-        .update(&namespaces, None, "demo", |demo| {
-            demo["metadata"]["labels"]["refreshed"] = "yes-indeed".into();
-            Ok(())
-        })
-        .expect("update");
-    s.term.expect("yes-indeed");
-}
-
-#[test]
-fn read_only_can_be_overridden_and_debug_image_is_configured() {
-    let Some(mut s) = start_with_files(&[(
-        "config.yaml",
-        "k9s:\n  readOnly: true\nk9rs:\n  allowReadOnlyOverride: true\n  debug:\n    \
-         image: acme/tools:1\n",
-    )]) else {
-        return;
-    };
-    s.term.send(":readonly off\r");
-    s.term.expect("Turn read-only mode off?");
-    s.term.send("y");
-    s.term.expect("read-only mode off");
-    s.term.send("D");
-    s.term.expect("acme/tools:1");
-}
-
-#[test]
-fn unsupported_settings_are_listed_in_warnings() {
-    let Some(mut s) = start_with_files(&[("config.yaml", "k9s:\n  maxConnRetry: 3\n")]) else {
-        return;
-    };
-    s.term.expect("1 config warning");
-    s.term.send(":warnings\r");
-    s.term.expect("maxConnRetry is not supported");
-    // Enter shows the line in the file.
-    s.term.send("\r");
-    s.term.expect("2 |   maxConnRetry: 3");
-}
-
-#[test]
-fn the_context_config_names_the_first_view() {
-    let Some(s) = Session::start_with(Options::default(), &[], |home| {
-        write_config(
-            home,
-            "clusters/k9rs-fake/k9rs-fake/config.yaml",
-            "k9s:\n  view:\n    active: deploy\n",
-        );
-        Vec::new()
-    }) else {
-        return;
-    };
-    s.term.expect("deployments(default)");
 }
 
 #[test]
@@ -302,7 +112,7 @@ fn pod_counting_can_be_disabled() {
     };
     s.term.expect("k9rs-worker");
     // The nodes view would otherwise watch every pod to count them.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(2));
     let pods = s
         .api
         .request_counts()
@@ -313,7 +123,80 @@ fn pod_counting_can_be_disabled() {
 }
 
 #[test]
-fn a_reactive_config_reshapes_open_tables_and_rebinds_keys() {
+fn read_only_toggles_with_a_confirmation_and_an_allowed_override() {
+    let config = "k9s:\n  readOnly: true\nk9rs:\n  allowReadOnlyOverride: true\n  debug:\n    \
+        image: acme/tools:1\n";
+    let Some(mut s) = start(Options::default(), &[("config.yaml", config)], &[]) else {
+        return;
+    };
+    s.term.expect("[read-only]");
+    s.term.send(":deploy /web\r");
+    s.term.expect("deployments(default)[1] /web");
+    s.term.send("i");
+    s.term.expect("read-only mode: Set image is disabled");
+    assert!(!s.term.screen().contains("Set image of"));
+    s.term.send(":readonly off\r");
+    s.term.expect("Turn read-only mode off?");
+    s.term.send("y");
+    s.term.expect("read-only mode off");
+    s.term.expect_gone("[read-only]");
+    // The configured debug image is offered.
+    s.term.send(":pods\r");
+    s.term.expect("crashloop");
+    s.term.send("D");
+    s.term.expect("acme/tools:1");
+    s.term.send("\x1b");
+    s.term.expect_gone("acme/tools:1");
+    s.term.send(":readonly on\r");
+    s.term.expect("[read-only]");
+    s.term.send("\x04"); // ctrl-d
+    s.term.expect("read-only mode: Delete is disabled");
+}
+
+#[test]
+fn read_only_from_the_flag_or_the_config_cannot_be_lifted() {
+    // `--readonly` beats a context that allows writes, override or not.
+    let Some(flag) = Session::start_with(Options::default(), &["--readonly"], |home| {
+        write_config(
+            home,
+            "clusters/k9rs-fake/k9rs-fake/config.yaml",
+            "k9s:\n  readOnly: false\n",
+        );
+        vec![("K9RS_ALLOW_READONLY_OVERRIDE".into(), "1".into())]
+    }) else {
+        return;
+    };
+    let global = &[("config.yaml", "k9s:\n  readOnly: true\n")];
+    let context = &[(
+        "clusters/k9rs-fake/k9rs-fake/config.yaml",
+        "k9s:\n  readOnly: true\n",
+    )];
+    let (Some(global), Some(context)) = (
+        start(Options::default(), global, &[]),
+        start(Options::default(), context, &[]),
+    ) else {
+        return;
+    };
+    for (case, mut s, why) in [
+        ("flag", flag, "started with --readonly"),
+        ("global", global, "the configuration sets readOnly: true"),
+        ("context", context, "cannot be switched off here"),
+    ] {
+        s.term.expect("[read-only]");
+        s.term.expect("crashloop");
+        s.term.send(":readonly off\r");
+        s.term.expect(why);
+        let screen = s.term.screen();
+        assert!(screen.contains("[read-only]"), "{case}: {screen}");
+        assert!(
+            !screen.contains("Turn read-only mode off?"),
+            "{case}: {screen}"
+        );
+    }
+}
+
+#[test]
+fn a_reactive_config_is_read_again() {
     let mut dir = None;
     let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
         write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
@@ -323,55 +206,203 @@ fn a_reactive_config_reshapes_open_tables_and_rebinds_keys() {
         return;
     };
     let dir = dir.expect("home");
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).expect("write");
+    s.term.expect("crashloop");
+    write("aliases.yaml", "aliases:\n  zz: apps/v1/deployments\n");
+    s.term.expect("configuration reloaded");
+    s.term.send(":zz\r");
+    s.term.expect("deployments(default)");
+
+    // New columns for the table on screen, of one kind and then of several.
+    s.term.send(":pods\r");
     s.term.expect("READY");
-    // New columns for the table on screen.
-    std::fs::write(
-        dir.join("views.yaml"),
+    write(
+        "views.yaml",
         "views:\n  v1/pods:\n    columns:\n    - NAME\n    - STATUS\n",
-    )
-    .expect("views");
+    );
     s.term.expect_gone("READY");
     s.term.expect("crashloop");
-    // A new key for help, without a restart.
-    std::fs::write(dir.join("keymap.yaml"), "global:\n  help: f5\n").expect("keymap");
-    // Nothing on screen tells this reload from the one before.
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    s.term.send(":pods,deploy\r");
+    s.term.expect("KIND");
+    s.term.expect("Running");
+    // Pods without a STATUS column of their own have nothing to show there.
+    write(
+        "views.yaml",
+        "views:\n  v1/pods:\n    columns:\n    - NAME\n    - AGE\n",
+    );
+    s.term.expect_gone("Running");
+    s.term.expect("crashloop");
+
+    // A new key for help, without a restart. Nothing on screen tells this
+    // reload from the one before.
+    write("keymap.yaml", "global:\n  help: f5\n");
+    std::thread::sleep(Duration::from_secs(2));
     s.term.send("\x1b[15~");
     s.term.expect("help[");
     s.term.send("\x1b");
     s.term.expect_gone("help[");
     // `noExitOnCtrlC` takes hold too.
-    std::fs::write(
-        dir.join("config.yaml"),
+    write(
+        "config.yaml",
         "k9s:\n  noExitOnCtrlC: true\n  ui:\n    reactive: true\n",
-    )
-    .expect("config");
-    std::thread::sleep(std::time::Duration::from_secs(2));
+    );
+    std::thread::sleep(Duration::from_secs(2));
     s.term.send("\x03");
     s.term.send(":ns\r");
     s.term.expect("kube-system");
 }
 
 #[test]
-fn a_reactive_config_reshapes_an_open_mixed_table() {
-    let mut dir = None;
-    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
-        write_config(home, "config.yaml", "k9s:\n  ui:\n    reactive: true\n");
-        dir = Some(home.join("config/k9rs"));
-        Vec::new()
-    }) else {
+fn broken_and_unsupported_settings_are_listed_in_warnings() {
+    let config = "k9s:\n  maxConnRetry: 3\n  ui:\n    bogusKnob: true\n";
+    let Some(mut s) = start(Options::default(), &[("config.yaml", config)], &[]) else {
         return;
     };
+    s.term.expect("config warning");
+    s.term.send(":warnings\r");
+    s.term.expect("maxConnRetry is not supported");
+    let screen = s.term.expect("bogusKnob");
+    assert!(screen.contains("MESSAGE"), "{screen}");
+    let line = screen.lines().find(|l| l.contains("bogusKnob"));
+    assert!(line.is_some_and(|l| l.contains(" 4 ")), "{screen}");
+    // Enter shows the line in the file.
+    s.term.send("/maxConnRetry\r");
+    s.term.expect_gone("bogusKnob");
+    s.term.send("\r");
+    s.term.expect("2 |   maxConnRetry: 3");
+}
+
+#[test]
+fn context_sync_and_kubeconfig_changes_keep_the_view() {
+    let config = "k9rs:\n  sync_kubectl_context: true\n";
+    let Some(mut s) = start(Options::default(), &[("config.yaml", config)], &[]) else {
+        return;
+    };
+    let read = |s: &Session| std::fs::read_to_string(s.kubeconfig()).expect("kubeconfig");
+    let before = read(&s);
+    s.term.send(":ctx k9rs-fake-system\r");
+    s.term.expect("kubectl context is now k9rs-fake-system");
+    assert_eq!(
+        read(&s),
+        before.replace(
+            "current-context: k9rs-fake\n",
+            "current-context: k9rs-fake-system\n"
+        )
+    );
+    // Our own write must not reload the session.
+    s.term.send(":pods default\r");
     s.term.expect("crashloop");
-    s.term.send(":pods,deploy\r");
-    s.term.expect("KIND");
-    s.term.expect("Running");
-    // Pods without a STATUS column of their own have nothing to show there.
+    // Well past the watcher's debounce.
+    std::thread::sleep(Duration::from_secs(3));
+    let output = s.term.output();
+    for reaction in [
+        "credentials reloaded",
+        "contexts updated",
+        "reconnected",
+        "cannot be read",
+    ] {
+        assert!(
+            !output.contains(reaction),
+            "{reaction}\n{}",
+            s.term.screen()
+        );
+    }
+
+    // The watch is still on: a token rotated by someone else rebuilds the
+    // client under the open view.
+    let rotated = read(&s).replace("fake-token", "rotated");
+    std::fs::write(s.kubeconfig(), &rotated).expect("write");
+    s.term.expect("credentials reloaded");
+    assert!(s.term.screen().contains("crashloop"));
+    let pods = s.api.store().find("", "v1", "pods").expect("pods");
+    s.api
+        .store()
+        .create(
+            &pods,
+            Some("default"),
+            json!({"metadata": {"name": "rotated-pod"},
+                   "spec": {"containers": [{"name": "c", "image": "busybox"}]}}),
+        )
+        .expect("create");
+    s.term.expect("rotated-pod");
+
+    // A new context shows up in `:ctx`.
+    s.term.send(":ctx\r");
+    s.term.expect("SERVER");
+    let more = rotated.replace(
+        "contexts:\n",
+        "contexts:\n- name: brand-new-context\n  context:\n    cluster: k9rs-fake\n    user: fake\n",
+    );
+    std::fs::write(s.kubeconfig(), more).expect("write");
+    s.term.expect("brand-new-context");
+}
+
+#[test]
+fn a_credential_plugin_that_prompts_gets_the_terminal() {
+    let Some(bin) = k9rs_binary() else { return };
+    let api = FakeApi::start_blocking(Options::default()).expect("fake API");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("plugin.sh");
+    // Like `aws eks get-token` with MFA: cached after one successful prompt.
     std::fs::write(
-        dir.expect("home").join("views.yaml"),
-        "views:\n  v1/pods:\n    columns:\n    - NAME\n    - AGE\n",
+        &script,
+        r#"cache="$(dirname "$0")/cache"
+if [ ! -f "$cache" ]; then
+  printf 'Enter MFA code: ' >&2
+  read -r code || exit 1
+  [ "$code" = 123456 ] || exit 1
+  : > "$cache"
+fi
+echo '{"apiVersion":"client.authentication.k8s.io/v1beta1","kind":"ExecCredential","status":{"token":"t"}}'
+"#,
     )
-    .expect("views");
-    s.term.expect_gone("Running");
-    s.term.expect("crashloop");
+    .expect("script");
+    let exec = format!(
+        "    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: sh\n      args: ['{}']\n      interactiveMode: IfAvailable\n",
+        script.display()
+    );
+    let kc = dir.path().join("kubeconfig");
+    std::fs::write(
+        &kc,
+        kubeconfig_for(&api.url()).replace("    token: fake-token\n", &exec),
+    )
+    .expect("kubeconfig");
+    let mut term = Term::spawn(&bin, &kc, &[]);
+    term.expect("Enter MFA code:");
+    term.send("123456\r");
+    term.expect("crashloop");
+}
+
+#[test]
+fn import_update_shows_changes_and_asks() {
+    let Some(bin) = k9rs_binary() else {
+        return;
+    };
+    let home = tempfile::tempdir().expect("tempdir");
+    let source = home.path().join("config/k9s/aliases.yaml");
+    std::fs::create_dir_all(source.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&source, "aliases:\n  dd: apps/v1/deployments\n").expect("write");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(&bin)
+            .args(["config", "import"])
+            .args(args)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_STATE_HOME", home.path().join("state"))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run k9rs");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    run(&["--yes"]);
+    std::fs::write(&source, "aliases:\n  zz: v1/pods\n").expect("write");
+    let imported = home.path().join("config/k9rs/aliases.yaml");
+    let read = || std::fs::read_to_string(&imported).expect("read");
+    let asked = run(&["--update"]);
+    assert!(asked.contains("Changed: aliases"), "{asked}");
+    assert!(asked.contains("apply? [y/N]"), "{asked}");
+    assert!(read().contains("dd"));
+    run(&["--update", "--yes"]);
+    assert!(read().contains("zz"));
 }
