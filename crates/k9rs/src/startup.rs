@@ -241,6 +241,8 @@ pub async fn run(cli: Cli) -> Result<()> {
     ccfg.reload_user_files = true;
 
     let mouse = config.ui.enable_mouse;
+    // Before raw mode, so that `kill` never leaves the terminal in it.
+    crate::signals::install();
     let mut tui = terminal::init_with(mouse).wrap_err("cannot initialise the terminal")?;
     assert!(!cli.debug_panic, "--debug-panic: simulated crash");
     let (ui_tx, ui_rx) = tokio::sync::mpsc::unbounded_channel();

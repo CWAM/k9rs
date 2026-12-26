@@ -75,6 +75,23 @@ fn pods_open_as_yaml_and_containers_and_q_restores_the_terminal() {
     assert!(!s.term.cursor_hidden(), "cursor left hidden");
 }
 
+/// No plugin, shell or editor has run: the handlers are there from the start.
+#[cfg(unix)]
+#[test]
+fn sigterm_right_after_start_up_restores_the_terminal() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    let pid = s.term.pid().expect("pid").to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill");
+    assert!(killed.success());
+    assert_eq!(s.term.wait_exit(EXIT_WAIT), Some(128 + 15));
+    assert!(!s.term.in_alt_screen(), "alternate screen not left");
+}
+
 #[test]
 fn the_palette_and_tab_completion_run_commands_and_keys() {
     let mut home = PathBuf::new();
