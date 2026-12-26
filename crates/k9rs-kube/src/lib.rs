@@ -48,7 +48,7 @@ pub use exec::{
     attach_interactive, create_node_shell, delete_node_shell, exec_interactive,
     kubectl_attach_argv, kubectl_exec_argv, node_shell_pod_spec, run_pty_bridge,
 };
-pub use kubeconfig::{ContextFingerprint, ContextInfo, Kubeconfigs};
+pub use kubeconfig::{ContextFingerprint, ContextInfo, Kubeconfigs, SkippedKubeconfig};
 pub use logs::{
     LogConn, LogEnd, LogEvent, LogOptions, LogSource, LogStream, LogStreamer, LogTarget, PodQuery,
 };

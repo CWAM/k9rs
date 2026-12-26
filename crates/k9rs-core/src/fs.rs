@@ -1,10 +1,17 @@
-//! The two file-system helpers that `k9rs-config` and `k9rs-kube`, which cannot
+//! The file-system helpers that `k9rs-config` and `k9rs-kube`, which cannot
 //! see each other, both need.
 
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The user's home directory (`$HOME`; the profile directory on Windows), if
+/// there is one. The one lookup of it.
+#[must_use]
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::home_dir().filter(|h| !h.as_os_str().is_empty())
+}
 
 /// Expand a leading `~` or `~/` to `home`. Anything else, and everything when
 /// `home` is unknown, is returned as written. A trailing `/` is kept.
