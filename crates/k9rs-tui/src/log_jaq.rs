@@ -354,7 +354,11 @@ impl Worker {
         // Refused expressions are reported without starting anything.
         Jaq::compile(expr)?;
         let failed = |e: io::Error| format!("cannot start the jaq worker: {e}");
-        let mut child = Command::new(program)
+        let mut command = Command::new(program);
+        // Not part of the terminal's process group: it ends with its pipes.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .arg(WORKER_ARG)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

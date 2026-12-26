@@ -13,7 +13,7 @@ use std::sync::PoisonError;
 
 use k9rs_plugin::{
     CommandSpec, InputKind, InputSpec, PluginEntry, Selection as PluginSelection, Vars,
-    validate_inputs,
+    unsafe_shell_values, validate_inputs,
 };
 use k9rs_tui::{
     ConfirmDialog, DialogValue, FieldKind, FieldSpec, InputDialog, Selection, TypeNameDialog,
@@ -65,6 +65,12 @@ fn spawn_chain(spec: &CommandSpec, capture: bool) -> std::io::Result<Vec<Child>>
     for (i, st) in stages.iter().enumerate() {
         let last = i + 1 == stages.len();
         let mut c = command(st);
+        // Background work is not the terminal's: a group of its own keeps the
+        // ctrl-c sweep away from it (where there is no /proc, too).
+        #[cfg(unix)]
+        if capture {
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        }
         c.stdin(prev.take().map_or_else(
             || {
                 if capture {
@@ -276,14 +282,21 @@ pub async fn run_plugin(ctx: &ViewCtx, rt: &Runtime, io: &Io, name: &str, sel: &
         ));
     }
 
-    // 4. Confirmation: dangerous plugins need the object's name typed.
-    let lines = vec![display_command(&spec)];
+    // 4. Confirmation: dangerous plugins need the object's name typed, and a
+    // shell script gets cluster values with shell syntax only if the user says.
+    let mut lines = vec![display_command(&spec)];
+    let risky = unsafe_shell_values(&entry, &vars);
+    lines.extend(
+        risky
+            .iter()
+            .map(|(name, value)| format!("warning: the shell will interpret ${name} = {value:?}")),
+    );
     if spec.dangerous {
         let d = TypeNameDialog::new(format!("Dangerous plugin {name}"), lines, key.name.clone());
         if io.ask(d).await.is_none() {
             return;
         }
-    } else if spec.needs_confirm {
+    } else if spec.needs_confirm || !risky.is_empty() {
         let d = ConfirmDialog::new(format!("Run plugin {name}?"), lines);
         if io.ask(d).await.is_none() {
             return;
@@ -400,6 +413,18 @@ plugins:
         let spec = CommandSpec::stage("definitely-not-a-program-xyz".into(), vec![]);
         let e = SystemRunner.background(&spec).unwrap_err();
         assert!(e.to_string().contains("definitely-not-a-program-xyz"));
+    }
+
+    /// SEC-6: the sweep signals k9rs's process group only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_runs_leave_the_process_group() {
+        let pgrp = "cut -d' ' -f5 /proc/$$/stat";
+        let spec = CommandSpec::stage("sh".into(), vec!["-c".into(), pgrp.into()]);
+        let child = SystemRunner.background(&spec).unwrap().output;
+        let ours = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let ours = ours.rsplit_once(')').unwrap().1.split_whitespace().nth(2);
+        assert_ne!(Some(child.trim()), ours);
     }
 
     #[test]

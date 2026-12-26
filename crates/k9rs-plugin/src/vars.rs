@@ -132,6 +132,20 @@ impl Vars {
         out
     }
 
+    /// The `(name, value)` of every reference [`Vars::expand`] would replace
+    /// in `template`, names upper-cased.
+    pub fn references(&self, template: &str) -> Vec<(String, String)> {
+        template
+            .match_indices('$')
+            .filter_map(|(i, _)| {
+                let at = &template[i..];
+                let (len, value) = self.match_at(at)?;
+                let name = at[..len].trim_matches(['$', '{', '}', '!']);
+                Some((name.to_ascii_uppercase(), value))
+            })
+            .collect()
+    }
+
     /// Match one reference at the start of `s` (which begins with `$`).
     /// Returns the consumed length and the replacement text.
     fn match_at(&self, s: &str) -> Option<(usize, String)> {

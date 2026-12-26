@@ -86,3 +86,33 @@ fn k9s_example_expansion_matches_expected_argv() {
             .any(|e| e.name == "stern")
     );
 }
+
+/// SEC-4: the confirmation for shell-unsafe values must not get in the way of
+/// the k9s plugins on the values a table usually holds.
+#[test]
+fn k9s_plugins_run_without_a_shell_warning_on_ordinary_values() {
+    let mut vars = Vars::new();
+    vars.set("NAME", "coredns-5d78c9869d-x2x7q");
+    vars.set("NAMESPACE", "kube-system");
+    vars.set("FILTER", "coredns-5d78c9869d-x2x7q");
+    vars.set("POD", "coredns-5d78c9869d-x2x7q");
+    vars.set("COL-NAME", "coredns");
+    vars.set(
+        "COL-IMAGE",
+        "registry.k8s.io/coredns/coredns:v1.11.1@sha256:ab12",
+    );
+    vars.set("COL-REVISION", "3");
+    vars.set("COL-KIND", "Deployment");
+    let mut scripts = 0;
+    for path in yaml_files() {
+        let src = std::fs::read_to_string(&path).expect("read plugin file");
+        let loaded = k9rs_config::parse_str::<Plugins>("fixture", &src).unwrap();
+        let (set, _) = PluginSet::from_config(&loaded.value, &[]);
+        for e in set.entries() {
+            scripts += usize::from(k9rs_plugin::runs_shell_script(e));
+            let asked = k9rs_plugin::unsafe_shell_values(e, &vars);
+            assert_eq!(asked, [], "{}", e.name);
+        }
+    }
+    assert!(scripts > 10, "{scripts} shell plugins");
+}
