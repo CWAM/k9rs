@@ -71,7 +71,7 @@ pub fn redact_secret_keeping_last_applied(obj: &mut Value, gvr: &Gvr) {
 }
 
 /// Strip `managedFields` and, unless `reveal`, redact Secret payloads.
-pub fn sanitize(obj: &mut Value, gvr: &Gvr, reveal: bool) {
+pub fn redact(obj: &mut Value, gvr: &Gvr, reveal: bool) {
     strip_managed_fields(obj);
     if !reveal {
         redact_secret(obj, gvr);
@@ -97,7 +97,7 @@ mod tests {
     fn secrets_lose_values_but_keep_keys() {
         let gvr = Gvr::core("v1", "secrets");
         let mut s = secret();
-        sanitize(&mut s, &gvr, false);
+        redact(&mut s, &gvr, false);
         let text = s.to_string();
         assert!(
             !text.contains("aGk=") && !text.contains("hunter2"),
@@ -118,7 +118,7 @@ mod tests {
 
         // Only secrets are redacted.
         let mut c = json!({"kind": "ConfigMap", "metadata": {}, "data": {"k": "v"}});
-        sanitize(&mut c, &Gvr::core("v1", "configmaps"), false);
+        redact(&mut c, &Gvr::core("v1", "configmaps"), false);
         assert_eq!(c["data"]["k"], "v");
     }
 }

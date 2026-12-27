@@ -212,6 +212,7 @@ actions, which are queued rather than handled recursively.
 | Access reviews | `k9rs_kube::rbac` (`AccessCache::can_i` fails open; `review_access` reports errors; `watch_permissions` drops answers when RBAC changes) |
 | `metrics.k8s.io` quantities → usage samples | `k9rs_resources::{pod_usage, node_usage}` |
 | Hiding `managedFields` from a reader | `k9rs_resources::strip_managed_fields` |
+| Keeping Secret values out of views (TUI and MCP) | `k9rs_resources::redact` |
 | Tabs, panes and focus | `k9rs_tui::layout::Layout` (views per pane: `Shell`; per-pane controller state: `bin::controller::panes`) |
 | Terminal setup, restore, panic hook | `k9rs_tui::terminal` |
 | Crossterm → `Action` mapping | `k9rs_tui::input` |

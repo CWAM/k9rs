@@ -177,7 +177,7 @@ pub(crate) fn pod_phase(pod: &Value) -> String {
 
 /// The `STATUS` values of the pods k9s' *sanitize* deletes (`toastPhases` in
 /// `dao/pod.go`).
-const SANITIZED: &[&str] = &[
+const PURGED: &[&str] = &[
     "Completed",
     "Pending",
     "CrashLoopBackOff",
@@ -188,10 +188,10 @@ const SANITIZED: &[&str] = &[
     "OOMKilled",
 ];
 
-/// The pod's `STATUS`, if it is one that sanitize deletes.
+/// The pod's `STATUS`, if it is one that a purge (`:sanitize` in k9s) deletes.
 #[must_use]
-pub fn sanitizable_status(pod: &Value) -> Option<String> {
-    Some(pod_phase(pod)).filter(|s| SANITIZED.contains(&s.as_str()))
+pub fn purgeable_status(pod: &Value) -> Option<String> {
+    Some(pod_phase(pod)).filter(|s| PURGED.contains(&s.as_str()))
 }
 
 /// Node a pod is bound to, or pinned to by a `metadata.name` node affinity.

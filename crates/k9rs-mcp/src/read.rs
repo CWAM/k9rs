@@ -14,7 +14,7 @@ use k9rs_kube::{
     NodeMetrics, PodMetrics, fetch, fetch_openapi,
 };
 use k9rs_resources::explain::Schema;
-use k9rs_resources::sanitize::sanitize;
+use k9rs_resources::redact::redact;
 use k9rs_resources::{
     Descriptor, MetricsSample, MetricsSet, OwnerGraph, RenderCtx, ServerTable, TreeNode, diff,
 };
@@ -371,7 +371,7 @@ pub(crate) async fn list_resources(s: &McpServer, a: ListArgs) -> Result<String,
     items.truncate(limit);
     for item in &mut items {
         stamp(item, &kind);
-        sanitize(item, &kind.gvr, false);
+        redact(item, &kind.gvr, false);
     }
     match desc {
         Some(desc) if !json_format => {
@@ -399,7 +399,7 @@ pub(crate) async fn get_resource(s: &McpServer, a: GetArgs) -> Result<String, To
     let kind = c.resolve(&a.kind).await?;
     let ns = kind.namespace_of(a.namespace.as_deref(), c.session.default_namespace())?;
     let mut obj = c.object(&kind, ns, &a.name).await?;
-    sanitize(&mut obj, &kind.gvr, a.reveal_secrets);
+    redact(&mut obj, &kind.gvr, a.reveal_secrets);
     escape_strings(&mut obj);
     match a.format.unwrap_or(ObjectFormat::Yaml) {
         ObjectFormat::Yaml => to_yaml(&obj),
@@ -465,7 +465,7 @@ pub(crate) async fn describe(s: &McpServer, a: ObjectArgs) -> Result<String, Too
     let c = s.cluster().await?;
     let kind = c.resolve(&a.kind).await?;
     let ns = kind.namespace_of(a.namespace.as_deref(), c.session.default_namespace())?;
-    // Not sanitized: the describer never writes Secret values, and it needs the
+    // Not redacted: the describer never writes Secret values, and it needs the
     // real data to report their sizes.
     let obj = c.object(&kind, ns, &a.name).await?;
     let mut related =
@@ -706,7 +706,7 @@ pub(crate) async fn xray(s: &McpServer, a: ObjectArgs) -> Result<String, ToolErr
     let kind = c.resolve(&a.kind).await?;
     let ns = kind.namespace_of(a.namespace.as_deref(), c.session.default_namespace())?;
     let mut root = c.object(&kind, ns, &a.name).await?;
-    sanitize(&mut root, &kind.gvr, false);
+    redact(&mut root, &kind.gvr, false);
     let root_id = root
         .pointer("/metadata/uid")
         .and_then(Value::as_str)
@@ -732,7 +732,7 @@ pub(crate) async fn xray(s: &McpServer, a: ObjectArgs) -> Result<String, ToolErr
                             map.remove("apiVersion");
                         }
                         stamp(&mut item, &child);
-                        sanitize(&mut item, &child.gvr, false);
+                        redact(&mut item, &child.gvr, false);
                         objects.push((child.gvr.clone(), item));
                     }
                 }
@@ -768,7 +768,7 @@ pub(crate) async fn diff_last_applied(s: &McpServer, a: ObjectArgs) -> Result<St
     })?;
     let ignore = diff::IgnoreList::default();
     for side in [&mut applied, &mut live] {
-        sanitize(side, &kind.gvr, false);
+        redact(side, &kind.gvr, false);
         ignore.apply(side);
         escape_strings(side);
     }

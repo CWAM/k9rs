@@ -95,7 +95,7 @@ synced before the rename and their temporary names are unique per write.
 | `tree.rs` `str_at(value, key)` | Owned value by key, private to the tree builder. |
 | `:pulses` pod phase and "deployment ready" counts | Coarser questions than the `STATUS` and `READY` cells. |
 | Service → pod match in `tree.rs` | A map subset test, not selector parsing. |
-| `secret.rs` (decode), mcp `sanitize.rs` (redact), helm payload decoding | Three different operations on base64 data. |
+| `secret.rs` (decode), `k9rs-resources` `redact.rs`, helm payload decoding | Three different operations on base64 data. |
 | `shell.rs` raw mode | Raw mode for a remote shell without the alternate screen; `k9rs_tui::terminal` owns the app's screen. |
 | Adapters from `PodMetrics` in `live.rs` and mcp `read.rs` | `k9rs-resources` cannot name `k9rs-kube` types. |
 | Inspection accessors used only by tests (`is_wrapped`, `current_match`, `visible_names`, `subscriber_count`, `active_pollers`, `decode_count`, …) | Tests observe state through them. |
