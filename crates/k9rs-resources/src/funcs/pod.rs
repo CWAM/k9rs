@@ -1,4 +1,8 @@
-//! Pods and containers. Ports k9s `render/pod.go` and `render/container.go`.
+//! Pods and containers.
+//!
+//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! 8aff312), `internal/render/pod.go`, `container.go`, `internal/dao/pod.go`.
+//! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 
 use k9rs_core::{CellValue, Health, Quantity, Timestamp};
 use serde_json::{Value, json};

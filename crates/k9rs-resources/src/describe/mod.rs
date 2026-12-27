@@ -3,6 +3,12 @@
 //!
 //! [`describe`] picks a per-kind describer by [`Gvr`] and falls back to a
 //! generic one (CRDs and everything else). Secret values are never written.
+//!
+//! The layout of the output (section order, labels and columns) is derived from
+//! kubectl's describers (https://github.com/kubernetes/kubectl, tag v0.35.0,
+//! `pkg/describe/describe.go`), rewritten in Rust and changed. Copyright The
+//! Kubernetes Authors, Apache-2.0. This applies to the files in `describe/`.
+//! See `NOTICE` in this crate.
 
 // The writer is the describers' shared vocabulary.
 #![allow(clippy::wildcard_imports)]

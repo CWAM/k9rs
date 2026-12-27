@@ -1,5 +1,7 @@
 # Built-in resource descriptors (ADR-0002). Same syntax as user views.yaml columns.
-# Column order, wide flags and metrics columns follow k9s `internal/render/*.go`.
+# Column names, order, wide flags and metrics columns are taken from k9s
+# `internal/render/*.go` (https://github.com/derailed/k9s, commit 8aff312),
+# Copyright Authors of K9s, Apache-2.0, rewritten as data. See NOTICE.
 # Types: text (default), int, quantity, cpu, memory, age, duration, percent, bool.
 # Cluster-scoped kinds set `namespaced: false`. The VS (vulnerability) column is
 # intentionally omitted (TODO(phase-5): image scanning).

@@ -1,5 +1,9 @@
 //! Workloads and scaling: deployments, statefulsets, daemonsets, replicasets,
-//! jobs, cronjobs, HPAs, PDBs. Ports the matching `render/*.go` files.
+//! jobs, cronjobs, HPAs, PDBs.
+//!
+//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! 8aff312), `internal/render/{dp,sts,ds,rs,job,cronjob,hpa,pdb}.go`.
+//! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 
 use k9rs_core::{CellValue, Health, SignedDuration};
 use serde_json::Value;

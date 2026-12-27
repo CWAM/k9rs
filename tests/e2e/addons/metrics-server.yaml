@@ -1,6 +1,6 @@
 # Vendored metrics-server, modelled on upstream components.yaml v0.7.2
 # (https://github.com/kubernetes-sigs/metrics-server/releases/tag/v0.7.2).
-# Licence: Apache-2.0 (the metrics-server project).
+# Licence: Apache-2.0, Copyright The Kubernetes Authors (LICENSE-APACHE, NOTICE).
 # Local change: `--kubelet-insecure-tls` (kind kubelets use self-signed certs).
 # Checked on 2026-12-26 against upstream manifests/base/{deployment,rbac,service,
 # apiservice}.yaml at tag v0.7.2: same objects, args, probes, resources, security

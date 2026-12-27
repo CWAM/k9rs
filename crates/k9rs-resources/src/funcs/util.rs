@@ -1,4 +1,8 @@
-//! Small shared helpers for the function modules (k9s `render/helpers.go`).
+//! Small shared helpers for the function modules.
+//!
+//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! 8aff312), `internal/render/helpers.go`.
+//! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 
 use k9rs_core::{CellValue, Quantity};
 use serde_json::Value;
