@@ -1,50 +1,47 @@
 # Performance
 
-_Measured 2026-12-25 against the bundled fake API server, not a real cluster._
+_Measured 2026-12-27 against the bundled fake API server, not a real cluster._
 
 The [Phase 1 exit criteria](ROADMAP.md) are defined on KWOK. These numbers are a
 stand-in that runs anywhere; **no criterion is formally verified yet**.
 
 ## Phase 1 criteria at 50 000 pods
 
-Median of 3 runs, with the range.
+Median of 3 runs, with the range: release build with mimalloc, `cargo xtask
+bench --fake`, two cores otherwise idle.
 
 | Criterion | Result | Verdict |
 |---|---|---|
-| First rows ≤ 1 s after watch sync | 105 ms (73–121) | Pass |
-| Scrolling ≥ 30 FPS | 58.3 FPS (57.5–58.3), with redraws capped at 60 a second | Pass |
-| Filter results ≤ 100 ms after a keystroke | mean 75 ms (73–81), slowest keystroke 97 ms (96–100) | **Marginal**: no headroom on the slowest keystroke, and a loaded machine exceeds it |
-| RSS under half of k9s | 603 MiB loaded, 726 MiB at the end. k9s not measured | **Unknown** |
+| First rows ≤ 1 s after watch sync | 43 ms (28–45) | Pass |
+| Scrolling ≥ 30 FPS | 59.8 FPS (59.6–59.9), with redraws capped at 60 a second | Pass |
+| Filter results ≤ 100 ms after a keystroke | mean 59 ms (48–59), slowest keystroke 64 ms (51–64) | Pass on an idle machine; other load can push the slowest keystroke past it |
+| RSS under half of k9s | 462 MiB loaded (452–465), 350 MiB at the end. k9s not measured | **Unknown** |
 | No list calls in steady state | 0 lists of watched resources | Pass, except that `metrics.k8s.io` is polled (it has no watch) |
 
-One run of the branch merged with the later feature work (quieter machine,
-50 000 pods): 587 MiB loaded, 747 MiB at the end, first rows 60 ms after sync,
-filter mean 46 ms (slowest 49 ms). The tables here are round 3's own runs.
+## 50 000 and 100 000 pods
 
-## Before and after (performance round 3)
+The same three runs (medians, 100 000 with ranges where they are wide), next to
+what performance round 3 measured with glibc's allocator on a busier machine
+(2026-12-25). The round 3 column is history: the two differ in the code, the
+allocator and the load, so do not read the timings as a gain of any one change.
 
-"Before" is `main` at `9a19318`. Both binaries were measured by the same
-harness, alternating, on the same machine; other builds and tests were running
-on it (load average 2 to 5 on two cores), so take the timings as rough and the
-memory figures as solid. 50 000 pods: medians of 3 runs. 100 000 pods: one run
-each, except where two are shown.
-
-| Metric | 50k before | 50k after | 100k before | 100k after |
+| Metric | 50k round 3 | 50k now | 100k round 3 | 100k now |
 |---|--:|--:|--:|--:|
-| RSS after loading, MiB | 1297 | 603 | 2427, 2384 | 1121, 1182 |
-| RSS at the end of the run, MiB | 1306 | 726 | 2483, 2427 | 1591, 1472 |
-| Watch synced → first rows, ms | 353 | 105 | 472, 507 | 222, 119 |
-| Watch synced → every row rendered, ms | 1723 | 1483 | 2274, 2212 | 2989, 1084 |
-| Launch → first rows, ms | 3316 | 3224 | 4689, 4961 | 5186, 3920 |
-| Filter keystroke → screen, mean, ms | 122 | 75 | 119, 314 | 194, 100 |
-| `j` → screen, p50, ms | 33 | 16 | 33 | 16 |
-| Held `j`, FPS | 29.6 | 58.3 | 29.3 | 57.7 |
-| CPU idle, % of one core | 6.4 | 7.3 | 13 | 15 |
-| CPU, 100 pod updates/s, % | 12.4 | 14.3 | 19 | 21 |
-| One metrics poll patching the rows, ms (one run) | 350 | 250 | | |
+| RSS after loading, MiB | 603 | 462 | 1121, 1182 | 830 (647–835) |
+| RSS at the end of the run, MiB | 726 | 350 | 1591, 1472 | 639 |
+| RSS with a second view of the pods, MiB | | 397 | | 762 |
+| Watch synced → first rows, ms | 105 | 43 | 222, 119 | 68 |
+| Watch synced → every row rendered, ms | 1483 | 486 | 2989, 1084 | 983 (955–1424) |
+| Launch → first rows, ms | 3224 | 1857 (1546–1958) | 5186, 3920 | 3444 |
+| Filter keystroke → screen, mean, ms | 75 | 59 | 194, 100 | 130 (118–168) |
+| Filter keystroke, slowest, ms | 97 | 64 | | 195 (167–195) |
+| `j` → screen, p50, ms | 16 | 16 | 16 | 16 |
+| Held `j`, FPS | 58.3 | 59.8 | 57.7 | 59.3 |
+| CPU idle, % of one core | 7.3 | 5.1 | 15 | 9.5 |
+| CPU, 100 pod updates/s, % | 14.3 | 14.3 | 21 | 20 |
 
-Idle and update CPU rose by one to two points: a metrics poll then parsed each
-pod again (no longer, see below).
+Round 3 itself brought 50 000 pods from 1297 to 603 MiB and 100 000 from about
+2.4 GiB to 1.15 GiB (packed objects, shared keys and labels; see below).
 
 ## Metrics polls without parsing (wave 11)
 
@@ -132,14 +129,14 @@ whose `jsonPath` is not supported still use the server's `Table`.
 
 ## Where the time and memory still go
 
-* About 9 KiB of RSS per pod at 50 000 after loading. The parts were not
-  measured again. A packed object is its JSON (about 900 bytes for these
+* About 9 KiB of RSS per pod after loading, at both sizes. The parts were not
+  measured separately. A packed object is its JSON (about 900 bytes for these
   synthetic pods; real pods with `managedFields` are several times larger); the
-  rest is rows, key indexes and allocator overhead. RSS no longer grows over a
-  run at 50 000; 100 000 was not measured again.
+  rest is rows, key indexes and allocator overhead. RSS does not grow over a
+  run.
 * Everything that needs an object's fields parses it: the first render,
   drill-down filters and mixed views (but not metrics polls).
-* At 100 000 pods a filter keystroke takes about 100–300 ms.
+* At 100 000 pods a filter keystroke takes about 120–200 ms.
 
 ## Method
 

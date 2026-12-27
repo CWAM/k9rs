@@ -35,7 +35,7 @@ A ticked box means the item works in the app. An unticked box with a *Partial*
 note says what exists and what is missing.
 
 - **Phase 0:** done except the KWOK benchmark run; nothing in CI has run on GitHub yet.
-- **Phase 1:** import, discovery, commands and filtering done; the rest partial. At 50k pods against the fake API: first rows 105 ms after sync, 603 MiB RSS loaded, 58 FPS scrolling, filter 75 ms mean; not verified on KWOK or against k9s ([performance.md](performance.md)).
+- **Phase 1:** import, discovery, commands and filtering done; the rest partial. At 50k pods against the fake API: first rows 43 ms after sync, 462 MiB RSS loaded, 60 FPS scrolling, filter 59 ms mean; not verified on KWOK or against k9s ([performance.md](performance.md)).
 - **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
 - **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
 - **Phase 4:** the `k9rs-mcp` server.
@@ -202,7 +202,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - RSS is under half of k9s on the same cluster (the benchmark records both).
 - Zero API-server list calls in steady state, only watches. Verified with apiserver audit logs.
 
-*Status 2026-12-25 (fake API, 2-core sandbox, medians of 3 runs, see [performance.md](performance.md)):* first rows 105 ms (pass), scrolling 58 FPS (pass; redraws capped at 60), filter mean 75 ms and slowest keystroke 97 ms (marginal), RSS 603 MiB loaded with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
+*Status 2026-12-27 (fake API, idle 2-core sandbox, medians of 3 runs, see [performance.md](performance.md)):* first rows 43 ms (pass), scrolling 60 FPS (pass; redraws capped at 60), filter mean 59 ms and slowest keystroke 64 ms (pass), RSS 462 MiB loaded with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
 
 ### Phase 2 — Daily-driver parity (`v0.5`, public beta)
 
