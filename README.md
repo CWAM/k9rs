@@ -48,8 +48,9 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   editor; saving an edit leaves it on the Secret.
 - **Files** that may hold credentials (saved logs, table dumps, drafts,
   `state.yaml`) are readable by you only.
-- **Plugins** are programs you configure. Before a shell script receives a value
-  from the cluster that contains shell syntax, k9rs asks
+- **Plugins** are programs you configure. Before a POSIX-style shell, `fish`,
+  `csh`, PowerShell or `cmd` script receives a value from the cluster that
+  contains shell syntax, k9rs asks
   ([details](docs/KEYBINDINGS.md#plugins-that-run-shell-scripts)).
 
 ## Install

@@ -17,8 +17,8 @@ pub mod set;
 pub mod vars;
 
 pub use command::{
-    CommandSpec, PipeError, build_command, parse_pipe, runs_shell_script, split_words,
-    unsafe_shell_values,
+    CommandSpec, Interp, PipeError, build_command, interpreter, parse_pipe, runs_shell_script,
+    split_words, unsafe_shell_values,
 };
 pub use inputs::{
     InputError, InputKind, InputSpec, check_definitions, required_inputs, validate_inputs,

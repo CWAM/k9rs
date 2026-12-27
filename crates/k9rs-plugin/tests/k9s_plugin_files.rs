@@ -116,3 +116,25 @@ fn k9s_plugins_run_without_a_shell_warning_on_ordinary_values() {
     }
     assert!(scripts > 10, "{scripts} shell plugins");
 }
+
+/// The k9s PowerShell plugins pass no `-Command`: PowerShell runs positional
+/// arguments as a script all the same.
+#[test]
+fn k9s_powershell_plugins_are_scripts() {
+    let file = "argo-rollouts-powershell.yaml";
+    let src = std::fs::read_to_string(plugin_dir().join(file)).expect("fixture");
+    let loaded = k9rs_config::parse_str::<Plugins>(file, &src).unwrap();
+    let (set, _) = PluginSet::from_config(&loaded.value, &[]);
+    let mut vars = Vars::new();
+    vars.set("NAME", "web;id");
+    assert_eq!(set.entries().len(), 4);
+    for e in set.entries() {
+        assert!(k9rs_plugin::runs_shell_script(e), "{}", e.name);
+        assert_eq!(
+            k9rs_plugin::unsafe_shell_values(e, &vars),
+            [("NAME".to_owned(), "web;id".to_owned())],
+            "{}",
+            e.name
+        );
+    }
+}

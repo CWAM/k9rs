@@ -13,7 +13,7 @@ use std::sync::PoisonError;
 
 use k9rs_plugin::{
     CommandSpec, InputKind, InputSpec, PluginEntry, Selection as PluginSelection, Vars,
-    unsafe_shell_values, validate_inputs,
+    runs_shell_script, unsafe_shell_values, validate_inputs,
 };
 use k9rs_tui::{
     ConfirmDialog, DialogValue, FieldKind, FieldSpec, InputDialog, Selection, TypeNameDialog,
@@ -183,31 +183,16 @@ fn field_for(spec: &InputSpec) -> FieldSpec {
     f
 }
 
-/// Is `entry` a shell `-c` plugin that pastes `$INPUT_*` into the script?
-/// Input values are substituted verbatim (as in k9s), so a value like
-/// `x; rm -rf ~` becomes part of the script.
+/// Is `entry` a script plugin (see [`runs_shell_script`]) that pastes
+/// `$INPUT_*` into it? Input values are substituted verbatim (as in k9s), so a
+/// value like `x; rm -rf ~` becomes part of the script.
 pub fn shell_input_risk(entry: &PluginEntry) -> bool {
-    let base = entry
-        .plugin
-        .command
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default();
-    let is_shell = matches!(
-        base,
-        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "fish"
-    );
-    let dash_c = entry
-        .plugin
-        .args
-        .iter()
-        .any(|a| a.0.starts_with('-') && !a.0.starts_with("--") && a.0.contains('c'));
-    let uses_input = entry
-        .plugin
-        .args
-        .iter()
-        .any(|a| a.0.to_ascii_uppercase().contains("INPUT_"));
-    is_shell && dash_c && uses_input
+    runs_shell_script(entry)
+        && entry
+            .plugin
+            .args
+            .iter()
+            .any(|a| a.0.to_ascii_uppercase().contains("INPUT_"))
 }
 
 /// The command line as shown in confirmations.
@@ -381,7 +366,19 @@ plugins:
     scopes: [all]
     command: sh
     args: [-c, 'echo $NAME']
+  nested:
+    shortCut: Shift-A
+    scopes: [all]
+    command: kubectl
+    args: [exec, p, --, sh, -c, 'echo $INPUT_X']
+  powershell:
+    shortCut: Shift-B
+    scopes: [all]
+    command: powershell
+    args: [echo, $INPUT_X]
 ");
+        assert!(shell_input_risk(s.get("nested").unwrap()));
+        assert!(shell_input_risk(s.get("powershell").unwrap()));
         assert!(shell_input_risk(s.get("risky").unwrap()));
         assert!(!shell_input_risk(s.get("safe").unwrap()));
         assert!(!shell_input_risk(s.get("noinput").unwrap()));

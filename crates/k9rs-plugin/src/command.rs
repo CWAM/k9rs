@@ -141,34 +141,73 @@ pub fn build_command(entry: &PluginEntry, vars: &Vars) -> CommandSpec {
     }
 }
 
-fn is_shell(word: &str) -> bool {
-    let base = word.rsplit(['/', '\\']).next().unwrap_or_default();
-    matches!(
-        base,
-        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "fish"
-    )
+/// The family of a program that runs its arguments as a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interp {
+    /// `sh` and its relatives, `fish` and the C shells: a script with `-c`.
+    Posix,
+    /// Windows PowerShell and `pwsh`, which run positional arguments too.
+    PowerShell,
+    /// The Windows command prompt: a script with `/c` or `/k`.
+    Cmd,
 }
 
-/// Does `entry` hand a script to a shell: `bash -c …`, or a shell and `-c`
-/// among the arguments (`kubectl exec … -- sh -c …`)?
+/// Which interpreter `program` names, if any. The directory (`/` or `\\`), the
+/// case and a trailing `.exe` do not matter.
 #[must_use]
-pub fn runs_shell_script(entry: &PluginEntry) -> bool {
+pub fn interpreter(program: &str) -> Option<Interp> {
+    let base = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match base.strip_suffix(".exe").unwrap_or(&base) {
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "yash" | "fish" | "csh"
+        | "tcsh" => Some(Interp::Posix),
+        "pwsh" | "powershell" => Some(Interp::PowerShell),
+        "cmd" => Some(Interp::Cmd),
+        _ => None,
+    }
+}
+
+/// The interpreters `entry` hands a script to. Every word of the command line is
+/// looked at, so wrappers (`env bash -c`, `kubectl exec … -- pwsh -c`) count.
+fn script_interpreters(entry: &PluginEntry) -> impl Iterator<Item = Interp> {
     let words: Vec<&str> = std::iter::once(entry.plugin.command.as_str())
         .chain(entry.plugin.args.iter().map(|a| a.0.as_str()))
         .collect();
-    let dash_c = |w: &str| w.starts_with('-') && !w.starts_with("--") && w.contains('c');
-    words
-        .iter()
-        .enumerate()
-        .any(|(i, w)| is_shell(w) && words[i + 1..].iter().any(|a| dash_c(a)))
+    let dash_c = |w: &str| {
+        (w.starts_with('-') && !w.starts_with("--") && w.contains('c'))
+            || w == "--command"
+            || w.starts_with("--command=")
+    };
+    let slash_c = |w: &str| w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k");
+    (0..words.len()).filter_map(move |i| {
+        let kind = interpreter(words[i])?;
+        let rest = &words[i + 1..];
+        let script = match kind {
+            Interp::Posix => rest.iter().any(|w| dash_c(w)),
+            Interp::PowerShell => true,
+            Interp::Cmd => rest.iter().any(|w| slash_c(w)),
+        };
+        script.then_some(kind)
+    })
+}
+
+/// Does `entry` hand a script to an [`Interp`]: `bash -c …`, `cmd /c …`,
+/// PowerShell with or without flags, also among the arguments
+/// (`kubectl exec … -- sh -c …`)?
+#[must_use]
+pub fn runs_shell_script(entry: &PluginEntry) -> bool {
+    script_interpreters(entry).next().is_some()
 }
 
 /// Characters a shell takes literally wherever they are pasted. Object names
-/// and namespaces consist of these.
-fn shell_safe(value: &str) -> bool {
+/// and namespaces consist of these. PowerShell and `cmd` also read `%`.
+fn shell_safe(value: &str, windows: bool) -> bool {
     value
         .chars()
-        .all(|c| c.is_alphanumeric() || "._-:/@=+,%".contains(c))
+        .all(|c| c.is_alphanumeric() || "._-:/@=+,".contains(c) || (c == '%' && !windows))
 }
 
 /// Values from the cluster (or the filter) that a shell script of `entry`
@@ -178,9 +217,11 @@ fn shell_safe(value: &str) -> bool {
 /// caller asks the user instead.
 #[must_use]
 pub fn unsafe_shell_values(entry: &PluginEntry, vars: &Vars) -> Vec<(String, String)> {
-    if !runs_shell_script(entry) {
+    let kinds: Vec<Interp> = script_interpreters(entry).collect();
+    if kinds.is_empty() {
         return Vec::new();
     }
+    let windows = kinds.iter().any(|k| *k != Interp::Posix);
     let from_cluster = |name: &str| {
         matches!(name, "NAME" | "NAMESPACE" | "POD" | "FILTER") || name.starts_with("COL-")
     };
@@ -189,7 +230,7 @@ pub fn unsafe_shell_values(entry: &PluginEntry, vars: &Vars) -> Vec<(String, Str
         .args
         .iter()
         .flat_map(|a| vars.references(&a.0))
-        .filter(|(name, value)| from_cluster(name) && !shell_safe(value))
+        .filter(|(name, value)| from_cluster(name) && !shell_safe(value, windows))
         .collect();
     found.sort();
     found.dedup();
@@ -227,6 +268,101 @@ mod tests {
         assert_eq!(unsafe_shell_values(&p("kubectl", nested), &vars), bad);
         // Without a shell the value is one argument, whatever it holds.
         assert!(unsafe_shell_values(&p("echo", "args: ['$COL-IMAGE']"), &vars).is_empty());
+    }
+
+    /// A plugin running `words`, the first of which is the command.
+    fn plugin(words: &[&str]) -> PluginEntry {
+        let quoted: Vec<String> = words.iter().map(|w| format!("'{w}'")).collect();
+        entry(&format!(
+            "plugins: {{p: {{shortCut: Ctrl-T, scopes: [all], command: {}, args: [{}]}}}}",
+            quoted[0],
+            quoted[1..].join(", ")
+        ))
+    }
+
+    #[test]
+    fn interpreter_names_ignore_directory_case_and_exe() {
+        for (word, kind) in [
+            ("sh", Interp::Posix),
+            ("/usr/local/bin/yash", Interp::Posix),
+            ("ZSH.EXE", Interp::Posix),
+            ("PowerShell.exe", Interp::PowerShell),
+            (
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                Interp::PowerShell,
+            ),
+            (r"C:\Windows\System32\cmd.exe", Interp::Cmd),
+        ] {
+            assert_eq!(interpreter(word), Some(kind), "{word}");
+        }
+        for word in ["", "dive", "ssh", "bash.sh", "cmdline", "/bin/sh/"] {
+            assert_eq!(interpreter(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn every_interpreter_script_is_checked() {
+        let mut vars = Vars::new();
+        vars.set("COL-IMAGE", "x;id");
+        let bad = vec![("COL-IMAGE".to_owned(), "x;id".to_owned())];
+        let scripts: &[&[&str]] = &[
+            &["pwsh", "-c", "echo $COL-IMAGE"],
+            &["powershell", "echo", "$COL-IMAGE"],
+            &["cmd", "/c", "echo $COL-IMAGE"],
+            &["CMD", "/C", "echo $COL-IMAGE"],
+            &["cmd", "/k", "echo $COL-IMAGE"],
+            &["/usr/bin/bash.exe", "-c", "echo $COL-IMAGE"],
+            &[r"C:\Windows\System32\bash.exe", "-c", "echo $COL-IMAGE"],
+            &["BASH", "-c", "echo $COL-IMAGE"],
+            &["tcsh", "-c", "echo $COL-IMAGE"],
+            &["mksh", "-c", "echo $COL-IMAGE"],
+            &["fish", "--command", "echo $COL-IMAGE"],
+            &["fish", "--command=echo $COL-IMAGE"],
+            &[
+                "kubectl",
+                "exec",
+                "p",
+                "--",
+                "pwsh",
+                "-c",
+                "echo $COL-IMAGE",
+            ],
+            &["env", "bash", "-c", "echo $COL-IMAGE"],
+        ];
+        for words in scripts {
+            assert_eq!(unsafe_shell_values(&plugin(words), &vars), bad, "{words:?}");
+        }
+        let others: &[&[&str]] = &[
+            &["dive", "$COL-IMAGE"],
+            &["kubectl", "describe", "pod", "$COL-IMAGE"],
+            &["bash", "script.sh", "$COL-IMAGE"],
+            &["cmd", "$COL-IMAGE"],
+        ];
+        for words in others {
+            assert!(!runs_shell_script(&plugin(words)), "{words:?}");
+            assert_eq!(unsafe_shell_values(&plugin(words), &vars), [], "{words:?}");
+        }
+    }
+
+    #[test]
+    fn powershell_and_cmd_refuse_more_characters() {
+        let asked = |words: &[&str], value: &str| {
+            let mut vars = Vars::new();
+            vars.set("NAME", value);
+            !unsafe_shell_values(&plugin(words), &vars).is_empty()
+        };
+        let ps: &[&str] = &["pwsh", "-c", "echo $NAME"];
+        let cmd: &[&str] = &["cmd", "/c", "echo $NAME"];
+        let sh: &[&str] = &["sh", "-c", "echo $NAME"];
+        for c in "`$()&%^|;<>'\"".chars() {
+            let value = format!("a{c}b");
+            assert!(asked(ps, &value), "{value}");
+            assert!(asked(cmd, &value), "{value}");
+        }
+        for words in [ps, cmd, sh] {
+            assert!(!asked(words, "web-1"), "{words:?}");
+        }
+        assert!(!asked(sh, "50%"));
     }
 
     #[test]
