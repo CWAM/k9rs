@@ -1,6 +1,6 @@
 # k9rs Roadmap
 
-_Last updated: 2026-12-25 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
+_Last updated: 2026-12-27 · Status: proposal, open for review (licence, config import and Kubernetes versions decided)_
 
 k9rs is a ground-up Rust rewrite of [k9s](https://github.com/derailed/k9s).
 The aim is to be the best Kubernetes tool around: k9s's speed and keyboard flow,
@@ -22,25 +22,42 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ## Current status
 
-_As of 2026-12-25._
+_As of 2026-12-27 (main `77a8baa`)._
 
-The app covers browsing, logs, the common actions, shell/attach,
-port-forwarding, plugins and skins, plus Helm, xray and diff views, and there is
-an MCP server. Testing so far is against the fake API server and mocks. It is not yet at k9s parity, and **none of the
-phase exit criteria has been met**: nothing has been released, the scale targets
-have only been measured against the fake API (see [performance.md](performance.md)),
-and the kind end-to-end suite and CI are written but have no recorded run.
+Every Phase 0–3 feature in this roadmap is built and wired into the app, and Phase 4 has
+the `k9rs-mcp` server; the rest of Phase 4 is deliberately not started. The code has
+been through a line-by-line verification of the backlog, a test-suite audit
+([test-audit.md](test-audit.md): 1,095 → about 810 tests, 90.4 % line coverage) and a
+four-part final audit (security, correctness, docs/UX/release, architecture) whose
+findings are fixed or listed in [BACKLOG.md](BACKLOG.md).
 
-A ticked box means the item works in the app. An unticked box with a *Partial*
-note says what exists and what is missing.
+What has **not** happened is what this environment cannot do, so **no phase exit
+criterion is formally met yet**:
 
-- **Phase 0:** done except the KWOK benchmark run; nothing in CI has run on GitHub yet.
-- **Phase 1:** import, discovery, commands and filtering done; the rest partial. At 50k pods against the fake API: first rows 43 ms after sync, 462 MiB RSS loaded, 60 FPS scrolling, filter 59 ms mean; not verified on KWOK or against k9s ([performance.md](performance.md)).
-- **Phase 2:** most items partial; see the notes. Packaging recipes and the release configuration are written but unverified on a real release.
-- **Phase 3:** a large part done — logs v2 (JSON, pipe, per-source colours), history, command palette, multi-namespace and mixed-kind views, saved filters, hide-completed, pulses and capacity, xray, diff, Helm, node shell. See [BACKLOG.md](BACKLOG.md) for open bugs and gaps.
-- **Phase 4:** the `k9rs-mcp` server.
+- nothing has been released, and the GitHub owner and package names are not claimed
+  ([PUBLISHING.md](PUBLISHING.md));
+- every test runs against the fake API server and mocks: the kind end-to-end suite,
+  the KWOK benchmark, GitHub CI and the macOS and Windows builds have never run;
+- the comparison with k9s on the same cluster has not been measured.
 
----
+An unticked box below is unticked for one of those reasons or for a gap named in its
+*Partial* note; a ticked box means the item works in the app against the fake API.
+
+- **Phase 0:** done except the KWOK benchmark run and a first GitHub CI run.
+- **Phase 1:** built. At 50k pods against the fake API: first rows 43 ms after sync,
+  462 MiB RSS loaded (350 MiB at the end of the run), about 60 FPS scrolling, filter 59 ms mean;
+  at 100k: 830 MiB loaded, filter 130 ms mean. Not verified on KWOK or against k9s
+  ([performance.md](performance.md)).
+- **Phase 2:** built, including keymap.yaml with k9s/vim/emacs presets, every k9s setting
+  wired or reported, read-only and typed confirmations everywhere, native exec/edit/port-forward
+  (edit sends a merge patch, like `kubectl edit`). Packaging recipes and the release
+  configuration are written but unverified on a real release.
+- **Phase 3:** built: logs v2 (JSON, jaq, pipe, label/regex selection), history, command
+  palette, tabs and split panes, multi-namespace and mixed-kind views, explain browser,
+  pulses, capacity, xray, live diffs, Helm, debug containers, node shell and debug, file
+  copy, create/apply, pinned contexts, column picker.
+- **Phase 4:** the `k9rs-mcp` server (stdio and Streamable HTTP, resources, read-only by
+  default). The other Phase 4 items are not started.
 
 ## 1. Why a rewrite, not a port
 
