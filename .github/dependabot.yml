@@ -1,0 +1,15 @@
+# Proposes updates to the GitHub Actions used in the workflows, which are
+# pinned to commits (see the comment at the top of ci.yml).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Its branches name toolchains; CI's toolchain is bumped on purpose
+      # (CONTRIBUTING.md), together with its pinned commit.
+      - dependency-name: dtolnay/rust-toolchain
+    groups:
+      actions:
+        patterns: ["*"]

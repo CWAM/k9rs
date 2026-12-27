@@ -19,7 +19,10 @@ the item (project, path, version, licence) and add it to [NOTICE](NOTICE).
   `rust-toolchain.toml`, so your installed stable is used). CI pins its
   toolchain (currently **1.97**, in `.github/workflows/ci.yml`) so that a new
   Rust release cannot turn CI red with lints nobody has seen; bump it on purpose,
-  in its own commit, and fix what the new clippy reports.
+  in its own commit, and fix what the new clippy reports. Actions from outside
+  GitHub are pinned to commits: for the toolchain, use the head of
+  `dtolnay/rust-toolchain`'s branch of that name
+  (`git ls-remote https://github.com/dtolnay/rust-toolchain refs/heads/1.98`).
 * Optional: `cargo-nextest`, `cargo-insta`, `cargo-deny`, `cargo-machete`, Node (for `jscpd`).
 
 ### Parallel work in several worktrees
