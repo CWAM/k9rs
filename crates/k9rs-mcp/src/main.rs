@@ -14,8 +14,10 @@ use rmcp::ServiceExt;
 /// Model Context Protocol server for Kubernetes (stdio or HTTP), read-only by default.
 #[derive(Parser)]
 #[command(name = "k9rs-mcp", version)]
-// Each bool is an independent command-line switch.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line switch"
+)]
 struct Cli {
     /// Kubeconfig file or glob (repeatable). Default: $KUBECONFIG or ~/.kube/config.
     #[arg(long)]

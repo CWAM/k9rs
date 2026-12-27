@@ -151,7 +151,10 @@ fn escape_regex(s: &str) -> String {
 
 /// Settings of a [`LogView`].
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent log view switches, not states"
+)]
 pub struct LogViewConfig {
     /// Title / source description, e.g. `default/web`.
     pub title: String,

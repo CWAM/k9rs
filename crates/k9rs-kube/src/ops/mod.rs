@@ -263,7 +263,6 @@ pub(crate) fn rand_suffix(len: usize) -> String {
             state ^= state << 25;
             state ^= state >> 27;
             let n = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
-            #[allow(clippy::cast_possible_truncation)]
             let idx = (n >> 33) as usize % ALPHABET.len();
             char::from(ALPHABET[idx])
         })

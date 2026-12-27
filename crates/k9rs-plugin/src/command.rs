@@ -8,7 +8,10 @@ use crate::vars::Vars;
 /// A process to start, as argv. Nothing here is interpreted by a shell.
 ///
 /// The bools mirror the flags of the k9s plugin model one-to-one.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the bools mirror the flags of the k9s plugin model one-to-one"
+)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CommandSpec {
     /// Executable, exactly as written in `command:`.

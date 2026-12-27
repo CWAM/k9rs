@@ -127,7 +127,10 @@ impl Reply {
     }
 
     /// A list response (`{"kind":"List",...,"items":[..]}`) at `resource_version`.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test helper: callers hand over values they build in place"
+    )]
     pub fn list(items: Vec<serde_json::Value>, resource_version: &str) -> Self {
         Self::ok(serde_json::json!({"kind":"List","apiVersion":"v1",
             "metadata":{"resourceVersion":resource_version},"items":items}))
@@ -135,7 +138,10 @@ impl Reply {
 }
 
 /// Build a watch event line: `watch_event("ADDED", obj)`.
-#[allow(clippy::needless_pass_by_value)]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "test helper: callers hand over values they build in place"
+)]
 pub fn watch_event(kind: &str, object: serde_json::Value) -> serde_json::Value {
     serde_json::json!({"type": kind, "object": object})
 }

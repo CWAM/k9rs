@@ -65,7 +65,10 @@ pub struct ContextFingerprint {
     pub user: u64,
 }
 
-#[allow(clippy::missing_fields_in_debug)] // the merged config holds credentials
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the merged config holds credentials, so Debug leaves it out"
+)]
 impl fmt::Debug for Kubeconfigs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Kubeconfigs")

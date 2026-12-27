@@ -63,7 +63,10 @@ pub type SortProbe = Arc<Mutex<Option<(String, bool)>>>;
 
 /// A table of one resource type. Feed it [`Action::SetColumns`] and
 /// [`Action::TableDelta`] for its [`Gvr`].
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view switches, not states"
+)]
 pub struct TableView {
     gvr: Gvr,
     /// The state of this view's own watch.

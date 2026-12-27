@@ -108,13 +108,17 @@ pub fn synthetic_pod(i: usize, nodes: &[String]) -> Value {
 /// name), so usage charts move.
 fn wobble(base: u64, h: u64) -> u64 {
     let now = jiff::Timestamp::now().as_millisecond();
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "at most 60 000 ms and a hash below 100 are exact in f64"
+    )]
     let t = (now.rem_euclid(60_000) as f64 / 60_000.0 + (h % 100) as f64 / 100.0)
         * std::f64::consts::TAU;
-    #[allow(
+    #[expect(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
-        clippy::cast_sign_loss
+        clippy::cast_sign_loss,
+        reason = "a made-up usage figure: the wave stays within 70 % to 130 % of `base`"
     )]
     let v = (base as f64 * (1.0 + 0.3 * t.sin())).round() as u64;
     v.max(1)

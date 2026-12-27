@@ -270,7 +270,6 @@ struct ViewState {
     /// Helm and diff state.
     extra: Extra,
     /// Keeps the view's table up to date; aborted with the view.
-    #[allow(dead_code)]
     task: Option<TaskGuard>,
     /// How to start `task` again (plain tables).
     opened: Option<reapply::Opened>,

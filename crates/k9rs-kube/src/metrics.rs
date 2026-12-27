@@ -159,7 +159,7 @@ pub struct MetricsClient {
 
 impl MetricsClient {
     /// Create a client. Nothing is polled until [`subscribe`](Self::subscribe).
-    #[allow(clippy::needless_pass_by_value)] // a config is handed over
+    #[expect(clippy::needless_pass_by_value, reason = "a config is handed over")]
     pub fn new(client: Client, cfg: MetricsConfig) -> Self {
         Self {
             client,

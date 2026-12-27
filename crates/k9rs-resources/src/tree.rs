@@ -543,7 +543,10 @@ mod tests {
     use super::*;
 
     /// A namespaced object with a uid and a `spec`.
-    #[allow(clippy::needless_pass_by_value)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "test helper: callers hand over values they build in place"
+    )]
     fn obj(kind: &str, name: &str, ns: Option<&str>, uid: &str, spec: Value) -> Value {
         let mut meta = json!({"name": name, "uid": uid});
         if let Some(ns) = ns {

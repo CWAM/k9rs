@@ -330,7 +330,10 @@ const BASE: [&str; 16] = [
 ];
 
 /// CSS colour names (what tcell calls X11 names), lowercase.
-#[allow(clippy::unreadable_literal)] // plain `rrggbb` hex reads best here
+#[expect(
+    clippy::unreadable_literal,
+    reason = "plain `rrggbb` hex reads best here"
+)]
 const NAMED: &[(&str, u32)] = &[
     ("aliceblue", 0xf0f8ff),
     ("antiquewhite", 0xfaebd7),
