@@ -153,8 +153,10 @@ fn log_keys_mark_widen_to_all_containers_and_save_with_ctrl_s() {
     s.term.expect("sidecar");
     s.term.send("l");
     s.term.expect("web-7d9f8b6c5-fghij:nginx");
-    s.term.send("m");
+    // `f` with it holds the view: the stream would soon push the mark away.
+    s.term.send("mf");
     s.term.expect("--------------------");
+    s.term.send("f");
     s.term.send("a");
     s.term.expect("[sidecar]");
     s.term.send("a");
