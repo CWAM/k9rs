@@ -15,6 +15,7 @@
 //! | [`related`] | [`Related`] objects shown along with one object by `describe` |
 //! | [`json`] reading raw objects: identity, type meta, YAML |
 //! | [`fs`] home expansion and atomic file replacement |
+//! | [`text`] | [`escape_untrusted`] control, bidi and zero-width characters made visible |
 //! | [`action`] | [`Action`] terminal-agnostic TEA messages |
 //! | [`error`] | [`Error`] |
 //!
@@ -32,6 +33,7 @@ pub mod object;
 pub mod quantity;
 pub mod related;
 pub mod table;
+pub mod text;
 pub mod value;
 
 pub use action::{Action, Key, KeyCode, MouseAction};
@@ -42,6 +44,7 @@ pub use object::{ObjectKey, PackedObject};
 pub use quantity::Quantity;
 pub use related::Related;
 pub use table::{Align, ColumnKind, ColumnSpec, Delta, Health, Labels, Row, sort_rows};
+pub use text::{escape_untrusted, is_hidden_char};
 pub use value::CellValue;
 
 /// Re-exported time types so downstream crates agree on one time library.

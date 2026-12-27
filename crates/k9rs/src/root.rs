@@ -18,13 +18,14 @@
 //! While a dialog is open it owns every key and paste. While an action is being
 //! prepared ([`UiCmd::Busy`]) keys are dropped; Esc cancels the action.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use k9rs_config::{Env, paths};
 use k9rs_core::fs::write_new_private;
-use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction};
+use k9rs_core::{Action, Gvr, Key, KeyCode, MouseAction, escape_untrusted};
 use k9rs_tui::DetailFeed;
 use k9rs_tui::chrome::ChromeOptions;
 use k9rs_tui::input::MouseInput;
@@ -849,12 +850,21 @@ impl Root {
         }
     }
 
-    /// Copy `text` and say so on the status line.
+    /// Copy `text` and say so on the status line. Most of it comes from the
+    /// cluster and may be pasted into a shell, so control, bidi and zero-width
+    /// characters are made visible here, for every copy.
     fn copy(&mut self, what: &str, text: &str) -> Vec<Action> {
+        // Windows line endings (decoded Secrets) are line ends, not hazards.
+        let text = if text.contains("\r\n") {
+            Cow::Owned(text.replace("\r\n", "\n"))
+        } else {
+            Cow::Borrowed(text)
+        };
+        let text = escape_untrusted(&text);
         let Some(cb) = &mut self.clipboard else {
             return vec![Action::Error("no clipboard available".into())];
         };
-        vec![match cb.copy(text) {
+        vec![match cb.copy(&text) {
             Ok(Method::System) => Action::Status(format!("copied {what}")),
             Ok(Method::Osc52) => Action::Status(format!("copied {what} (via terminal)")),
             Err(e) => Action::Error(format!("copy failed: {e}")),
@@ -1830,6 +1840,18 @@ mod tests {
                 assert!(matches!(msgs.as_slice(), [CtlMsg::Key { .. }]), "{msgs:?}");
             }
         }
+    }
+
+    #[test]
+    fn copied_cluster_text_cannot_carry_controls_or_bidi() {
+        let (root, _rx) = root_with_table();
+        let copies = Copies::default();
+        let mut root = root.with_clipboard(Box::new(copies.clone()));
+        root.copy("view", "a: 1\r\nb: \u{9b}2J\u{202e}\rc");
+        assert_eq!(
+            *copies.0.lock().unwrap(),
+            ["a: 1\nb: <U+009B>2J<U+202E><U+000D>c"]
+        );
     }
 
     #[test]

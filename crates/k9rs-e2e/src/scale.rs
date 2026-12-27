@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use k9rs_fakeapi::{FakeApi, Options};
+use k9rs_tui::log_view::strip_ansi;
 use serde_json::{Value, json};
 
 use crate::pty::{ROWS, Term};
@@ -224,26 +225,9 @@ fn log_stamp(log: &Path, message: &str, at_least: u64) -> Option<u64> {
 }
 
 fn field(line: &str, key: &str) -> Option<u64> {
-    let plain: String = strip_ansi(line);
+    let plain = strip_ansi(line);
     let rest = &plain[plain.find(key)? + key.len()..];
     rest.split_whitespace().next()?.parse().ok()
-}
-
-fn strip_ansi(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            for c in chars.by_ref() {
-                if c.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn percentile(values: &mut [f64], p: usize) -> f64 {
