@@ -9,7 +9,6 @@ use std::sync::Arc;
 use k9rs_config::kubectl::rename;
 use k9rs_config::paths::context_dir;
 use k9rs_config::state::StateFile;
-use k9rs_core::Action;
 use k9rs_kube::Kubeconfigs;
 use k9rs_tui::{ConfirmDialog, FieldKind, FieldSpec, InputDialog};
 
@@ -167,10 +166,14 @@ impl AppController {
         if self.cfg.context.as_deref() == Some(old) {
             self.cfg.context = Some(new.to_owned());
         }
-        // The session in use goes by the old name: connect under the new one.
-        if self.live.as_ref().is_some_and(|l| l.context == old) {
-            self.switch_context(new, None).await;
-            self.act(Action::Status(format!("renamed {old} to {new}")));
+        // The session in use, or being made, goes by the old name: connect
+        // under the new one.
+        let connecting = self.connecting.as_ref().and_then(|a| a.context.as_deref());
+        if self.live.as_ref().is_some_and(|l| l.context == old) || connecting == Some(old) {
+            self.switch_context(new, None);
+            if let Some(arrival) = &mut self.connecting {
+                arrival.note = Some(format!("renamed {old} to {new}"));
+            }
         } else {
             self.replace_top();
             self.push_contexts();
