@@ -49,7 +49,8 @@ use tokio::io::{
 };
 use tokio::sync::mpsc;
 
-/// The shell probe k9s runs: prefer `bash`, fall back to `sh`.
+/// The shell probe k9s runs (the same command line, `internal/view/exec.go`):
+/// prefer `bash`, fall back to `sh`.
 pub const SHELL_CHECK: &str = "command -v bash >/dev/null && exec bash || exec sh";
 /// Windows counterpart of [`SHELL_CHECK`].
 pub const WIN_SHELL_CHECK: &str = "where powershell >nul 2>&1 && powershell || cmd";

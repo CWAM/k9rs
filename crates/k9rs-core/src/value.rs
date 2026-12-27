@@ -155,7 +155,11 @@ fn cmp_text(a: &str, b: &str) -> Ordering {
 /// k9s `<unknown>` placeholder (zero/absent timestamp).
 pub const UNKNOWN: &str = "<unknown>";
 
-/// Port of apimachinery `duration.HumanDuration`, which k9s uses for AGE:
+/// Port of apimachinery `duration.HumanDuration`, which k9s uses for AGE.
+/// Translated to Rust from <https://github.com/kubernetes/apimachinery> (tag
+/// v0.35.0, `pkg/util/duration/duration.go`), Copyright The Kubernetes Authors,
+/// Apache-2.0; see `NOTICE` in this crate.
+///
 /// `45s`, `5m30s`, `19m`, `3h5m`, `30h`, `3d4h`, `20d`, `2y10d`, `9y`.
 /// Durations below -1s render `<invalid>`; between -1s and 0 render `0s`.
 pub fn format_age(d: SignedDuration) -> String {

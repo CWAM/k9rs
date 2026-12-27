@@ -1,6 +1,4 @@
-This project is dual-licensed under the Unlicense and MIT licenses.
+This crate is dual-licensed under the Unlicense and MIT licenses.
 
-You may use this code under the terms of either license.
-
-See UNLICENSE and LICENSE-MIT. Material under third_party/ keeps its own
-license, stated in that directory.
+See UNLICENSE and LICENSE-MIT. The parts listed in NOTICE are derived from
+Apache-2.0 projects and keep that licence (LICENSE-APACHE).

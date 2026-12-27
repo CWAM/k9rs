@@ -1,4 +1,8 @@
 //! Namespaces, events, CRDs, RBAC and service accounts.
+//!
+//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! 8aff312), `internal/render/{ns,ev,crd,rob,sa}.go`.
+//! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 
 use k9rs_core::{CellValue, Health, event_time};
 use serde_json::Value;

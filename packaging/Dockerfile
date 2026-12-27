@@ -27,6 +27,6 @@ RUN cargo build --release --locked --package k9rs --bin k9rs \
 FROM gcr.io/distroless/static:nonroot
 COPY --from=build /k9rs /usr/local/bin/k9rs
 # The licences travel with the binary.
-COPY LICENSE-MIT UNLICENSE COPYING THIRD-PARTY-LICENSES.md /usr/share/doc/k9rs/
+COPY LICENSE-MIT UNLICENSE COPYING NOTICE LICENSE-APACHE THIRD-PARTY-LICENSES.md /usr/share/doc/k9rs/
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/k9rs"]
