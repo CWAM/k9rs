@@ -235,4 +235,7 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
   exec can obtain Secrets by other means.
 * **Untrusted content:** logs, events and annotations can contain text written
   to influence a model. Treat that as a reason to stay read-only on clusters you
-  do not fully control.
+  do not fully control. In every result and error, control characters (other
+  than newline and tab), bidi controls and zero-width characters are written as
+  visible `<U+XXXX>` text, so they cannot hide anything from a person reading
+  the transcript. This also means such a value is not returned byte for byte.

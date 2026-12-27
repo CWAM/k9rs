@@ -12,6 +12,7 @@
 //! [`Worker`]. Without one the thread evaluates in-process, and a cancelled
 //! thread that is inside an evaluation is left to finish on its own.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use jaq_core::load::lex::{Lexer, StrPart, Tok, Token};
 use jaq_core::load::{Arena, File, Loader};
 use jaq_core::{Compiler, Ctx, Vars, unwrap_valr};
 use jaq_json::Val;
+use k9rs_core::escape_untrusted;
 
 /// Longest accepted expression, in bytes.
 pub const MAX_EXPR: usize = 1000;
@@ -566,6 +568,10 @@ fn one_line(mut s: String) -> String {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
+    }
+    // A JSON string can spell bidi characters as `\u202e`; `|` pipes this.
+    if let Cow::Owned(visible) = escape_untrusted(&s) {
+        s = visible;
     }
     s
 }

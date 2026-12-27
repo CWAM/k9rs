@@ -3,10 +3,11 @@
 // `s` (server), `c` (cluster) and `a` (arguments) are used consistently.
 #![allow(clippy::many_single_char_names)]
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use k9rs_core::{CellValue, Gvr, ObjectKey, Quantity, Timestamp};
+use k9rs_core::{CellValue, Gvr, ObjectKey, Quantity, Timestamp, escape_untrusted};
 use k9rs_kube::rbac::review_access;
 use k9rs_kube::{
     LogEnd, LogEvent, LogOptions, LogStreamer, LogTarget, MetricsClient, MetricsConfig,
@@ -155,6 +156,30 @@ fn namespace_filter(ns: Option<&str>) -> Result<Option<&str>, ToolError> {
     }
 }
 
+/// [`escape_untrusted`] on every string and key of `v`. JSON and YAML write
+/// control characters as escapes of their own, which the client decodes back,
+/// so they have to be replaced before serialising.
+fn escape_strings(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            if let Cow::Owned(visible) = escape_untrusted(s) {
+                *s = visible;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(escape_strings),
+        Value::Object(map) => {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(k, mut v)| {
+                    escape_strings(&mut v);
+                    (escape_untrusted(&k).into_owned(), v)
+                })
+                .collect();
+        }
+        _ => {}
+    }
+}
+
 fn to_yaml(v: &Value) -> Result<String, ToolError> {
     serde_saphyr::to_string(v).map_err(|e| ToolError::Api(format!("cannot render YAML: {e}")))
 }
@@ -179,9 +204,12 @@ pub(crate) fn json_rows(
     s: &McpServer,
     mut head: Value,
     key: &str,
-    rows: Vec<Value>,
+    mut rows: Vec<Value>,
     more: bool,
 ) -> String {
+    // Before measuring: escaping makes text longer.
+    escape_strings(&mut head);
+    rows.iter_mut().for_each(escape_strings);
     // Room for the envelope itself.
     let budget = s.opts.max_response_bytes.saturating_sub(1024);
     let total = rows.len();
@@ -372,6 +400,7 @@ pub(crate) async fn get_resource(s: &McpServer, a: GetArgs) -> Result<String, To
     let ns = kind.namespace_of(a.namespace.as_deref(), c.session.default_namespace())?;
     let mut obj = c.object(&kind, ns, &a.name).await?;
     sanitize(&mut obj, &kind.gvr, a.reveal_secrets);
+    escape_strings(&mut obj);
     match a.format.unwrap_or(ObjectFormat::Yaml) {
         ObjectFormat::Yaml => to_yaml(&obj),
         ObjectFormat::Json => Ok(obj.to_string()),
@@ -484,6 +513,10 @@ pub(crate) async fn get_logs(s: &McpServer, a: LogArgs) -> Result<String, ToolEr
     while let Some(event) = stream.rx.recv().await {
         match event {
             LogEvent::Line { mut text, .. } => {
+                // Before measuring: escaping makes text longer.
+                if let Cow::Owned(visible) = escape_untrusted(&text) {
+                    text = visible;
+                }
                 if text.len() >= budget {
                     let mut end = budget / 2;
                     while !text.is_char_boundary(end) {
@@ -737,6 +770,7 @@ pub(crate) async fn diff_last_applied(s: &McpServer, a: ObjectArgs) -> Result<St
     for side in [&mut applied, &mut live] {
         sanitize(side, &kind.gvr, false);
         ignore.apply(side);
+        escape_strings(side);
     }
     let lines = diff::diff_values(&applied, &live);
     let mut out = String::new();
@@ -824,13 +858,15 @@ pub(crate) async fn can_i(s: &McpServer, a: CanIArgs) -> Result<String, ToolErro
         None => kind.gvr.clone(),
     };
     let status = review_access(c.client(), &a.verb, &gvr, ns).await?;
-    Ok(json!({
+    let mut answer = json!({
         "allowed": status.allowed,
         "reason": status.reason,
         "verb": a.verb,
         "resource": kind.gvr.to_string(),
         "subresource": subresource,
         "namespace": ns,
-    })
-    .to_string())
+    });
+    // The reason is the server's text.
+    escape_strings(&mut answer);
+    Ok(answer.to_string())
 }

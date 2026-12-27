@@ -16,6 +16,7 @@ workspace = true
 k9rs = { path = "../k9rs" }
 k9rs-core.workspace = true
 k9rs-kube.workspace = true
+k9rs-tui.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 serde_json.workspace = true

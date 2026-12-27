@@ -1881,6 +1881,7 @@ dependencies = [
  "k9rs-core",
  "k9rs-fakeapi",
  "k9rs-kube",
+ "k9rs-tui",
  "kube",
  "portable-pty",
  "serde_json",

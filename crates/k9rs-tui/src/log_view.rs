@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use k9rs_core::fs::write_new_private;
-use k9rs_core::{Action, Key, KeyCode};
+use k9rs_core::text::push_visible;
+use k9rs_core::{Action, Key, KeyCode, is_hidden_char};
 use k9rs_filter::FilterSpec;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -632,8 +633,8 @@ impl LogView {
         let stamp = (self.now)().strftime("%Y%m%dT%H%M%SZ").to_string();
         let stem = format!(
             "{}_{}_{stamp}",
-            sanitize(&self.cfg.namespace),
-            sanitize(&self.cfg.pod)
+            file_safe_name(&self.cfg.namespace),
+            file_safe_name(&self.cfg.pod)
         );
         let mut out = String::new();
         for e in &self.ring {
@@ -1421,7 +1422,7 @@ fn fnv1a(s: &str) -> u64 {
     })
 }
 
-fn sanitize(s: &str) -> String {
+fn file_safe_name(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '-' | '.') {
@@ -1433,12 +1434,21 @@ fn sanitize(s: &str) -> String {
         .collect()
 }
 
+/// No control or hidden characters: the text can be kept as it came.
 fn is_clean(s: &str) -> bool {
-    s.bytes().all(|b| b >= 0x20 && b != 0x7f)
+    // Printable ASCII, most of any log, is settled byte by byte.
+    s.bytes()
+        .position(|b| !(b' '..=b'~').contains(&b))
+        .is_none_or(|i| !s[i..].contains(|c: char| c.is_control() || is_hidden_char(c)))
 }
 
 /// Remove ANSI escape sequences (CSI, OSC, two-byte escapes) and other control
-/// characters; tabs become four spaces.
+/// characters; tabs become four spaces. Bidi and zero-width characters
+/// ([`is_hidden_char`]) are shown as `<U+XXXX>`.
+///
+/// 8-bit C1 introducers (U+009B, U+009D, …) are dropped as controls, but what
+/// follows them stays as visible text: terminals rarely honour them, and
+/// eating up to a terminator could hide part of the line.
 pub fn strip_ansi(s: &str) -> String {
     if is_clean(s) {
         return s.to_owned();
@@ -1472,6 +1482,7 @@ pub fn strip_ansi(s: &str) -> String {
             },
             '\t' => out.push_str("    "),
             c if c.is_control() => {}
+            c if is_hidden_char(c) => push_visible(&mut out, c),
             c => out.push(c),
         }
     }
@@ -1793,6 +1804,22 @@ mod tests {
         v.push(line("s", "\x1b[1;32mgreen\x1b[0m"));
         let s = draw(&mut v, 20, 3);
         assert!(s.starts_with("green") && !s.contains('\x1b'), "{s}");
+    }
+
+    #[test]
+    fn c1_bidi_and_zero_width_characters_do_not_survive() {
+        let out = strip_ansi("a\u{9b}31mb\u{202e}c");
+        assert_eq!(out, "a31mb<U+202E>c");
+        for c in [
+            '\u{80}', '\u{9b}', '\u{9f}', '\u{61c}', '\u{200b}', '\u{200f}', '\u{202a}',
+            '\u{202e}', '\u{2066}', '\u{2069}', '\u{feff}',
+        ] {
+            assert!(!is_clean(&format!("é{c}")), "{c:?}");
+        }
+        assert!(is_clean("héllo — 日本語 [ok]"));
+        let mut v = LogView::new(cfg(5));
+        v.push(line("s", "x\u{9b}y\u{202e}z"));
+        assert_eq!(v.visible_text(false), "xy<U+202E>z\n");
     }
 
     #[test]
