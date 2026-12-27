@@ -29,7 +29,8 @@ The project lives in the **`cwam`** GitHub organization: `https://github.com/cwa
 and the README already use it, as do the Homebrew tap `cwam/homebrew-tap`, the
 container image `ghcr.io/cwam/k9rs` and the winget id `cwam.k9rs`.
 
-1. Create the empty repository `cwam/k9rs` (public) and push `main` to it:
+1. Create the empty repository `cwam/k9rs` (public, SHA-256 object format: done
+   2026-12-26) and push `main` to it:
    `git remote add origin git@github.com:cwam/k9rs.git && git push -u origin main`.
 2. In the repository settings, allow GitHub Actions to create releases
    (Settings → Actions → General → Workflow permissions: *Read and write*).
@@ -135,7 +136,9 @@ This gives `cargo install k9rs`, and it is what `cargo binstall k9rs` looks up.
 4. Check the crate names are free: `cargo search k9rs`. Names are first come,
    first served, and a published version can never be deleted, only *yanked*
    (hidden from new installs). So publish only what you mean to.
-5. `cargo publish --workspace --dry-run`, then `cargo publish --workspace`.
+5. Check that `git status --porcelain` prints nothing (in this SHA-256 repository
+   cargo cannot check for uncommitted files itself; see RELEASING.md), then
+   `cargo publish --workspace --dry-run`, then `cargo publish --workspace`.
    Cargo publishes the ten crates in dependency order and waits for each to
    appear in the index before the next.
 
