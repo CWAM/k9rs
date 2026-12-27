@@ -38,6 +38,26 @@ may have been fixed in passing; check before working on it.
 - **ctrl-c sweep without `/proc`** (macOS, BSD): every child left in the process group of k9rs is interrupted along with a stuck foreground child (background plugins and the jaq worker have groups of their own, so they are spared).
 - **Shell plugins:** the warning covers POSIX shells, `fish` and `csh` given `-c`, PowerShell and `cmd /c` (also nested, as in `kubectl exec … -- sh -c`), not scripts run by `ssh`, `watch` or another interpreter; `$INPUT_*` is pasted unquoted with only a flash warning.
 
+## Left from the security and code review of 2026-12-27
+
+Fixed from that review: S1 and Q1 (one interpreter classifier), S2 and Q4 (control, bidi and
+zero-width characters shown as `<U+XXXX>` in saved, piped, copied and MCP text), S3 (deletes,
+kills and evictions bound to the object's UID), S4 (MCP writes confirmed by the user through
+elicitation where the client can ask), S5 (read-only CI token, actions pinned to commits),
+Q3, Q5, T2. Open:
+
+- **Q2, large modules:** `controller.rs`, `log_view.rs`, `root.rs`, `actions.rs`,
+  `table_view.rs` (1,700 to 2,400 lines). Split one at a time, moving code without editing it,
+  when next working in one of them; no behaviour depends on it.
+- **T1 on newer clippy:** the three `list_*` handlers in `k9rs-mcp/src/server.rs` are async
+  trait methods that await nothing (`unused_async_trait_impl`); return `std::future::ready(..)`
+  when CI's toolchain moves past 1.97. Run the new clippy then; the rest was fixed by pattern.
+- **Not escaped yet:** table save (`ctrl-s`) writes cell text unfiltered; MCP audit lines on
+  stderr and API error messages in failed writes carry server text as is.
+- **Shell plugins, gaps:** a `cmd` switch glued to its script (`/cecho …`) and fish's `-C` /
+  `--init-command` are not recognised.
+- **Module-level `#![allow]`s** (24) are still `allow`, not `expect`.
+
 ## Release readiness
 
 - **Check the Sublime Packages notice word for word** in `xtask/src/licenses.rs` against <https://github.com/sublimehq/Packages/blob/master/LICENSE> (corrected on 2026-12-26 from two secondary sources; the file itself could not be fetched verbatim), then run `cargo xtask licenses`.

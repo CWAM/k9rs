@@ -30,8 +30,10 @@ pub type AuditSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Server behaviour. The defaults are the safe ones.
 #[derive(Clone)]
-// Each bool is an independent command-line switch.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line switch"
+)]
 pub struct ServerOptions {
     /// Context to use; `None` = the kubeconfig's current context.
     pub context: Option<String>,
