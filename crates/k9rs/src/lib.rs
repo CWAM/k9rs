@@ -54,6 +54,7 @@ pub mod plugin_exec;
 pub mod prefs;
 pub mod pulses;
 pub mod root;
+mod sanitize;
 pub mod secret;
 pub mod shell;
 pub mod signals;

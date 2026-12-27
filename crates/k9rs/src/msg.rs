@@ -38,6 +38,8 @@ pub enum Intent {
     JumpOwner,
     /// `z`: the replica sets of a deployment.
     ReplicaSets,
+    /// `u`: what uses a config map, secret, service account and the like.
+    UsedBy,
     /// `c`: copy the name (handled by the root, never sent on).
     Copy,
 }
@@ -86,6 +88,8 @@ pub enum CtlMsg {
     ToggleManaged,
     /// Enter on a tree node.
     Node(ObjectKey),
+    /// `w`: show the top table's kind in this namespace.
+    Warp(String),
     /// `shift-d` in a YAML view: diff against last-applied.
     ToggleDiff,
     /// The explain key: the schema of the view's kind. Names the row under

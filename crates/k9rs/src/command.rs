@@ -71,6 +71,8 @@ pub enum Verb {
     Pipe,
     /// Filter JSON log lines with `jaq`.
     Jaq,
+    /// Every container's logs, or one.
+    AllContainers,
     /// Logs of several pods.
     Logs,
     /// Contexts.
@@ -298,6 +300,13 @@ pub const COMMANDS: &[CommandSpec] = &[
         "",
         "jaq expression over JSON lines (log view)",
     ),
+    spec(
+        Verb::AllContainers,
+        &[k9rs_tui::log_view::ALL_CONTAINERS_COMMAND],
+        "",
+        "all containers' logs, or one (log view)",
+    )
+    .local(),
 ];
 
 /// The built-in command `word` names.
@@ -458,6 +467,8 @@ pub enum Command {
     Pipe,
     /// `:jaq` (also the `E` key of the log view): filter JSON log lines.
     Jaq,
+    /// `:all-containers` (also the `a` key of the log view).
+    AllContainers,
     /// `:logs -l <selector>`, `:logs /<regex>`: the logs of several pods.
     Logs(LogsCmd),
     /// `:ctx [name]`.
@@ -531,6 +542,7 @@ impl Command {
             | Self::ReadOnly(_)
             | Self::Pipe
             | Self::Jaq
+            | Self::AllContainers
             | Self::Ctx(Some(_))
             | Self::Pin(_)
             | Self::Unpin(_)
@@ -801,6 +813,7 @@ pub fn parse(input: &str) -> Option<Command> {
         }
         Some(Verb::Pipe) => return Some(Command::Pipe),
         Some(Verb::Jaq) => return Some(Command::Jaq),
+        Some(Verb::AllContainers) => return Some(Command::AllContainers),
         Some(Verb::Pin) => {
             return Some(Command::Pin(rest.first().map(|s| (*s).to_owned())));
         }

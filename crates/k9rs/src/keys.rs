@@ -102,6 +102,9 @@ const TABLE: Fixed = &[
     ("table.events", &["shift-e"]),
     ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
+    ("table.copy_namespace", &["n"]),
+    ("table.warp", &["w"]),
+    ("context.rename", &["r"]),
     ("table.xray", &["shift-x"]),
     ("table.explain", &["ctrl-o"]),
     ("table.warnings", &["shift-w"]),
@@ -144,7 +147,10 @@ const LOGS: Fixed = &[
     ("logs.pipe", &["|"]),
     ("logs.jaq", &["shift-e"]),
     ("logs.clear", &["c"]),
-    ("logs.save", &["s"]),
+    ("logs.save", &["s", "ctrl-s"]),
+    ("logs.mark", &["m"]),
+    ("logs.all_containers", &["a"]),
+    ("logs.column_lock", &["shift-k"]),
     ("logs.tail", &["0"]),
     ("logs.head", &["1"]),
     ("logs.since_1m", &["2"]),
@@ -278,6 +284,7 @@ const EMACS: &[(Scope, &str, &[&str])] = &[
     (Scope::Global, "palette", &["alt-x"]),
     (Scope::Table, "create", &["alt-n"]),
     (Scope::Table, "table.save", &["alt-s"]),
+    (Scope::Logs, "logs.save", &["s"]),
 ];
 
 #[derive(Debug, Clone)]
@@ -460,6 +467,19 @@ impl Keys {
         if id == "node.debug" {
             return resource == "nodes";
         }
+        if id == "context.rename" {
+            return resource == "contexts";
+        }
+        // `n` is a release's notes.
+        if matches!(id, "table.copy_namespace" | "table.warp") {
+            return !matches!(resource, "releases" | "contexts" | "aliases" | "help");
+        }
+        if resource.starts_with("used-by(") {
+            return !ACTIONS.iter().any(|a| a.id == id);
+        }
+        if id == "used_by" {
+            return k9rs_resources::usedby::USED_BY.contains(&resource);
+        }
         if id == ids::HIDE_COMPLETED {
             return resource == "pods";
         }
@@ -494,7 +514,7 @@ impl Keys {
                 .kinds
                 .keys()
                 .map(String::as_str)
-                .chain(["releases", "portforwards"])
+                .chain(["releases", "portforwards", "contexts"])
                 .any(|r| self.applies(a.id, r) && self.applies(b.id, r))
     }
 
@@ -993,6 +1013,34 @@ mod tests {
                             e.id,
                             g.id
                         ));
+                    }
+                }
+            }
+        }
+        assert!(clashes.is_empty(), "{clashes:#?}");
+    }
+
+    /// Two actions of one view (for tables: of one kind) never share a key.
+    #[test]
+    fn default_keys_do_not_clash_within_a_view() {
+        // `c` cordons nodes unless read-only, else it copies the name.
+        let known = [("cordon", "table.copy")];
+        let mut clashes = Vec::new();
+        for preset in [Preset::K9s, Preset::Vim, Preset::Emacs] {
+            let keys = Keys::new(preset);
+            for (i, a) in keys.entries.iter().enumerate() {
+                for b in &keys.entries[i + 1..] {
+                    if a.scope == Scope::Global || a.scope != b.scope || !keys.overlap(a, b) {
+                        continue;
+                    }
+                    let shared = a.keys.iter().any(|s| {
+                        b.keys.iter().any(|t| {
+                            let n = s.keys().len().min(t.keys().len());
+                            s.keys()[..n] == t.keys()[..n]
+                        })
+                    });
+                    if shared && a.id != b.id && !known.contains(&(a.id, b.id)) {
+                        clashes.push(format!("{preset:?} {}: {} {}", a.scope.name(), a.id, b.id));
                     }
                 }
             }

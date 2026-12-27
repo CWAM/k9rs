@@ -9,6 +9,7 @@ mod pty_config;
 mod pty_describe;
 mod pty_exec;
 mod pty_helm_xray_diff;
+mod pty_k9s_keys;
 mod pty_keys;
 mod pty_live;
 mod pty_logs;

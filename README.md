@@ -19,9 +19,11 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   style descriptions for every kind (CRDs included), with search, copy and
   secret decoding.
 - **Logs** for pods and workloads: time windows, previous, timestamps, JSON mode,
-  level filter, per-source muting, save.
+  level filter, per-source muting, marks, save.
 - **Actions:** edit, delete, kill, scale, restart, rollback, cronjob
-  trigger and suspend, cordon, drain. RBAC-aware, and all gone in read-only mode.
+  trigger and suspend, cordon, drain, sanitizing completed and failed pods.
+  RBAC-aware, and all gone in read-only mode.
+- **Between objects:** owners, "used by", a pod's node, a row's namespace.
 - **Shell, attach, node shell and port-forwards** (`:pf`) without `kubectl`,
   which remains an optional fallback.
 - **Helm** releases (`:helm`), an **xray** tree (`:xray`), and **diffs** against
@@ -132,6 +134,7 @@ The essentials; the [full list](docs/KEYBINDINGS.md) covers every view.
 | `y` `d` `l` | YAML, describe, logs |
 | `e` `ctrl-d` `s` | edit, delete, shell (or scale, per kind) |
 | `shift-f` | port-forward |
+| `u` / `shift-j` | what uses this / its owner |
 | `alt-t` / `alt-v` / `alt-h` | new tab, split (on macOS, Option must be Meta) |
 | `0`–`9` | all namespaces / favourite namespaces |
 
@@ -139,7 +142,7 @@ The essentials; the [full list](docs/KEYBINDINGS.md) covers every view.
 
 On first run k9rs previews and copies your k9s config into its own directory
 (`~/.config/k9rs` on Linux, `~/Library/Application Support/k9rs` on macOS). It
-never writes to k9s files or kubeconfigs. The preview also lists the kubeconfigs
+never writes to k9s files. The preview also lists the kubeconfigs
 it found, unticked: ticking one puts its path into `k9rs.kubeconfigs`. Without a
 k9s setup there is no preview. Skipping it (`q`) is remembered;
 `k9rs config import` runs it later, and `--update` applies only what changed in
@@ -181,7 +184,8 @@ k9rs-only settings go under `k9rs:` in `config.yaml`, for example
 `metrics_interval_secs`, `logs: {json_pretty: true}`,
 `keymap: vim`, `debug: {image: …}` for debug containers,
 `allowReadOnlyOverride: true` to let `:readonly off` lift a configured
-`readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**).
+`readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**, as
+does renaming a context with `r` in `:ctx`, after asking).
 
 ## Files and environment
 

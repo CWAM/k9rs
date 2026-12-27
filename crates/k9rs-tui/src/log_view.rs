@@ -74,6 +74,10 @@ pub const DEFAULT_BUFFER: usize = 5000;
 /// and field filters) and passes it to a command it asks the user for. The view
 /// itself never runs anything.
 pub const PIPE_COMMAND: &str = "pipe";
+
+/// The [`Action::Command`] of the `a` key (also `:all-containers`): the owner
+/// of the stream reads every container of the pod, or only the one before.
+pub const ALL_CONTAINERS_COMMAND: &str = "all-containers";
 /// Stable palette for source prefixes. See [`source_style`].
 const SOURCE_PALETTE_LEN: usize = 6;
 const HSCROLL_STEP: usize = 8;
@@ -207,7 +211,12 @@ struct Entry {
     /// What the `jaq` expression made of the record; `None` hides the line
     /// while an expression is active.
     derived: Option<String>,
+    /// A line the user put there (`m`), not one of the log.
+    mark: bool,
 }
+
+/// What a mark reads as in a saved file.
+const SAVED_MARK: &str = "----------------------------------------";
 
 impl Entry {
     /// The text on screen (before the JSON pretty form) with or without a
@@ -328,6 +337,18 @@ impl LogView {
         self.keymap = keymap;
     }
 
+    /// Change the title (the stream reads something else now).
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.cfg.title = title.into();
+        self.dirty = true;
+    }
+
+    /// Show or hide the source prefix on each line (`p` toggles it too).
+    pub fn set_show_source(&mut self, show: bool) {
+        self.cfg.show_source = show;
+        self.dirty = true;
+    }
+
     /// Where `s` saves the buffer.
     pub fn set_save_dir(&mut self, dir: PathBuf) {
         self.cfg.save_dir = dir;
@@ -365,7 +386,28 @@ impl LogView {
             level,
             json,
             derived: None,
+            mark: false,
         };
+        self.store(entry);
+    }
+
+    /// k9s `m`: a line across the view after what is there now, to tell what
+    /// comes next apart. Following resumes.
+    pub fn mark(&mut self) {
+        self.store(Entry {
+            source: Arc::from(""),
+            ts: None,
+            text: String::new(),
+            level: None,
+            json: None,
+            derived: None,
+            mark: true,
+        });
+        self.resume_follow();
+    }
+
+    /// Put `entry` at the end of the ring.
+    fn store(&mut self, entry: Entry) {
         self.submit_jaq(self.first_id + self.ring.len(), &entry);
         if !self.query.is_empty() && self.entry_matches(&entry) {
             self.match_count += 1;
@@ -548,7 +590,8 @@ impl LogView {
     pub fn visible_text(&self, filtered: bool) -> String {
         let mut out = String::new();
         for (i, e) in self.ring.iter().enumerate() {
-            if filtered && !self.shown_idx(i) {
+            // A command reading the text should see the log only.
+            if e.mark || (filtered && !self.shown_idx(i)) {
                 continue;
             }
             out.push_str(if filtered { e.body() } else { &e.text });
@@ -594,6 +637,11 @@ impl LogView {
         );
         let mut out = String::new();
         for e in &self.ring {
+            if e.mark {
+                out.push_str(SAVED_MARK);
+                out.push('\n');
+                continue;
+            }
             if let Some(ts) = e.ts {
                 out.push_str(&ts.to_string());
                 out.push(' ');
@@ -640,6 +688,9 @@ impl LogView {
     /// Whether `e` matches the query. With field clauses in JSON mode, the whole
     /// query is a field query; otherwise it is the plain text query.
     fn entry_matches(&self, e: &Entry) -> bool {
+        if e.mark {
+            return false;
+        }
         match &self.field_query {
             Some(q) if self.field_active() => q.matches(e.json.as_deref(), &e.text),
             _ => self.spec.matches(e.body()),
@@ -649,6 +700,10 @@ impl LogView {
     /// Whether `e` is drawn: passes the level filter, its source is not muted,
     /// and (with field clauses) it matches them.
     fn shown(&self, e: &Entry) -> bool {
+        // No filter is about the user's own marks.
+        if e.mark {
+            return true;
+        }
         self.level_filter.allows(e.level)
             && !self.muted.contains(&*e.source)
             && (!self.field_active() || self.entry_matches(e))
@@ -842,6 +897,15 @@ impl LogView {
         true
     }
 
+    /// Save the buffer and say where.
+    fn save(&self) -> Vec<Action> {
+        let msg = match self.save_to(&self.cfg.save_dir) {
+            Ok(p) => Action::Status(format!("saved {}", p.display())),
+            Err(e) => Action::Error(format!("cannot save log: {e}")),
+        };
+        vec![msg, Action::Render]
+    }
+
     /// Keys while the source list is open: move, mute/unmute, close.
     fn handle_source_list_key(&mut self, cur: usize, key: Key) -> Vec<Action> {
         let last = self.sources.len().saturating_sub(1);
@@ -865,6 +929,10 @@ impl LogView {
             return self.handle_source_list_key(cur, key);
         }
         let plain = !key.ctrl && !key.alt;
+        // k9s saves with `ctrl-s`; `s` does too.
+        if key.ctrl && !key.alt && key.code == KeyCode::Char('s') {
+            return self.save();
+        }
         if plain
             && !self.matcher.is_pending()
             && let KeyCode::Char(c) = key.code
@@ -909,12 +977,19 @@ impl LogView {
                     self.clear();
                     true
                 }
-                's' => {
-                    let msg = match self.save_to(&self.cfg.save_dir) {
-                        Ok(p) => Action::Status(format!("saved {}", p.display())),
-                        Err(e) => Action::Error(format!("cannot save log: {e}")),
-                    };
-                    return vec![msg, Action::Render];
+                's' => return self.save(),
+                'm' => {
+                    self.mark();
+                    true
+                }
+                'a' => return vec![Action::Command(ALL_CONTAINERS_COMMAND.to_owned())],
+                'K' => {
+                    self.cfg.column_lock = !self.cfg.column_lock;
+                    let state = if self.cfg.column_lock { "on" } else { "off" };
+                    return vec![
+                        Action::Status(format!("column lock {state}")),
+                        Action::Render,
+                    ];
                 }
                 _ => false,
             };
@@ -1120,6 +1195,10 @@ impl LogView {
     }
 
     fn entry_rows(&self, idx: usize, width: usize) -> Vec<Line<'static>> {
+        if self.ring[idx].mark {
+            let rule = "-".repeat(width.saturating_sub(4));
+            return vec![Line::from(Span::styled(rule, self.theme.label))];
+        }
         let cells = self.cells(idx);
         if self.cfg.wrap {
             Self::wrap_rows(&cells, width)
@@ -1308,6 +1387,9 @@ impl Component for LogView {
             KeyHint::new("/", "search"),
             KeyHint::new("c", "clear"),
             KeyHint::new("s", "save"),
+            KeyHint::new("m", "mark"),
+            KeyHint::new("a", "all containers"),
+            KeyHint::new("K", "column lock"),
         ];
         h
     }
@@ -1900,6 +1982,34 @@ mod tests {
             special(&mut v, KeyCode::Down);
         }
         assert!(draw(&mut v, 60, 12).contains("line-38"));
+    }
+
+    #[test]
+    fn a_mark_survives_filters_and_is_saved_but_not_piped() {
+        let mut v = view(100, 0);
+        v.push(line("a", "before"));
+        key(&mut v, 'm');
+        v.push(line("a", "after"));
+        v.set_source_muted("a", true);
+        assert_eq!(v.shown_count(), 1);
+        assert!(draw(&mut v, 20, 5).contains("----------------"));
+        v.set_source_muted("a", false);
+        assert_eq!(v.visible_text(true), "before\nafter\n");
+        let dir = std::env::temp_dir().join(format!("k9rs-mark-test-{}", std::process::id()));
+        let saved = std::fs::read_to_string(v.save_to(&dir).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            saved.contains(&format!("before\n{SAVED_MARK}\n")),
+            "{saved}"
+        );
+    }
+
+    #[test]
+    fn shift_k_toggles_the_column_lock() {
+        let mut v = view(10, 0);
+        let locked = v.cfg.column_lock;
+        key(&mut v, 'K');
+        assert_eq!(v.cfg.column_lock, !locked);
     }
 
     #[test]

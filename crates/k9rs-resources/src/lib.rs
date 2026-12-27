@@ -43,6 +43,7 @@ pub mod strip;
 pub mod table;
 pub mod template;
 pub mod tree;
+pub mod usedby;
 
 pub use actions::{
     ActionDef, ActionState, Confirm, DisabledReason, available_actions, high_blast_radius,
@@ -51,7 +52,7 @@ pub use descriptor::{
     AlignDef, Capability, ColumnDef, ColumnSource, ColumnType, DataSource, Descriptor,
     DescriptorError, Enter, MetricsBase, RenderCtx, When, cell_matches_kind,
 };
-pub use funcs::{HealthReport, cell_fn_names};
+pub use funcs::{HealthReport, cell_fn_names, sanitizable_status};
 pub use metrics::{MetricsSample, MetricsSet, node_usage, pod_usage};
 pub use printer::descriptor_from_crd;
 pub use registry::{Registry, UserColumns};

@@ -26,15 +26,6 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
-## k9s keys not built
-
-See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
-
-- `z` on pods (sanitize): a bulk delete that needs a typed confirmation.
-- `u` (used by), `n` (copy namespace), `w` (warp to namespace), context rename.
-- Log views: mark (`m`), all containers (`a`), `ctrl-s` to save, column lock.
-- `shift-j` with several owners goes to the controlling one without asking.
-
 ## App correctness (left from the final audit)
 
 - **Awaits still inline in the controller loop:** the access reviews made when a table is opened (cached afterwards), and rebuilding the client after a kubeconfig change or an authentication failure (which may run a credential plugin). A slow API server delays other messages for as long as those take.
@@ -74,7 +65,7 @@ See [Differences from k9s](KEYBINDINGS.md#differences-from-k9s).
 
 ## Test and infrastructure
 
-- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. The vendored metrics-server manifest (v0.7.2) was written from memory; verify it.
+- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's.
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

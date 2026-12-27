@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use k9rs_core::{Gvr, KeyCode, ObjectKey, PackedObject, Scope};
+use k9rs_core::{Gvr, Key, KeyCode, ObjectKey, PackedObject, Scope};
 use k9rs_helm::Driver;
 use k9rs_helm::{HelmAction, ReleaseId, ReleaseMeta, helm_available};
 use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
@@ -498,6 +498,11 @@ impl AppController {
         let Some(cursor) = selection.key.clone() else {
             return;
         };
+        // A tree node is one object; sanitize is about a whole pod table.
+        if press.key == Key::new(KeyCode::Char('z')) && press.allows("sanitize") {
+            self.err("sanitize works in pod tables");
+            return;
+        }
         let Some(client) = self.live.as_ref().map(|l| l.session.client().clone()) else {
             return;
         };

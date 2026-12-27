@@ -46,8 +46,9 @@ written until the user confirms. Headless use: `k9rs config import --yes` or `--
 
 ### After import
 
-- k9rs **never writes to k9s files or kubeconfigs**. Switching context inside k9rs doesn't change kubectl's
-  `current-context` unless the user enables it (`sync_kubectl_context: true`).
+- k9rs **never writes to k9s files**, and to a kubeconfig only when asked: switching context inside k9rs
+  doesn't change kubectl's `current-context` unless the user enables it (`sync_kubectl_context: true`), and
+  `r` in `:ctx` renames a context after a confirmation that names the file.
 - **State is not config:** active namespace and view, history, pinned contexts and saved forwards go in
   `$XDG_STATE_HOME/k9rs/state.yaml`.
 - **Validation:** serde types generate JSON Schemas (`schemars`), committed to `schema/` for editor

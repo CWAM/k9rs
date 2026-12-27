@@ -122,6 +122,11 @@ pub static ACTIONS: &[ActionDef] = &[
     def("kill", "Kill", &["ctrl-k"], C::Delete, "delete")
         .on(&["pods"])
         .mutating(Confirm::YesNo),
+    // Deletes every completed or failed pod of the view, not the selected row.
+    def("sanitize", "Sanitize", &["z"], C::Delete, "delete")
+        .on(&["pods"])
+        .mutating(Confirm::TypeName)
+        .dangerous(),
     def("shell", "Shell", &["s"], C::Exec, "create")
         .via("pods/exec")
         .mutating(Confirm::None),
@@ -173,6 +178,7 @@ pub static ACTIONS: &[ActionDef] = &[
         "get",
     ),
     def("jump_owner", "Jump owner", &["shift-j"], C::Yaml, "get"),
+    def("used_by", "Used by", &["u"], C::Yaml, "get").on(crate::usedby::USED_BY),
     def("replicasets", "ReplicaSets", &["z"], C::Yaml, "get").on(&["deployments"]),
 ];
 

@@ -436,7 +436,7 @@ const MAX_CLAIM_ORDINALS: u64 = 500;
 
 /// The claims a StatefulSet creates from its `volumeClaimTemplates`:
 /// `<template>-<set>-<ordinal>`.
-fn claim_template_refs(set: &str, spec: &Value) -> Vec<(&'static str, String)> {
+pub(crate) fn claim_template_refs(set: &str, spec: &Value) -> Vec<(&'static str, String)> {
     let replicas = spec.get("replicas").and_then(Value::as_u64).unwrap_or(1);
     let start = spec
         .pointer("/ordinals/start")
@@ -452,7 +452,7 @@ fn claim_template_refs(set: &str, spec: &Value) -> Vec<(&'static str, String)> {
 }
 
 /// Everything the spec of the Pod `pod` uses by name.
-fn pod_refs(pod: &str, spec: &Value) -> Vec<(&'static str, String)> {
+pub(crate) fn pod_refs(pod: &str, spec: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for vol in arr(spec, "volumes") {
         // A generic ephemeral volume is a claim named `<pod>-<volume>`.
