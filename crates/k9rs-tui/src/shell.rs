@@ -659,7 +659,8 @@ mod tests {
     fn paste_only_reaches_prompt() {
         let mut s = shell();
         // No prompt: dropped (would otherwise be `d`elete, `j`, ... key presses).
-        assert!(s.handle_paste("ddjj:q\n").is_empty());
+        let actions = s.handle_paste("ddjj:q\n");
+        assert!(actions.is_empty(), "{actions:?}");
         assert_eq!(s.depth(), 1);
         s.handle_action(&key('/'));
         let out = s.handle_paste("web");
@@ -865,7 +866,8 @@ mod tests {
         let mut s = shell();
         layout(&mut s, LayoutOp::NewTab, "second");
         let delta = Action::TableDelta(gvr(), Delta::reset(Vec::new()));
-        assert!(s.handle_action(&delta).is_empty());
+        let actions = s.handle_action(&delta);
+        assert!(actions.is_empty(), "{actions:?}");
         layout(&mut s, LayoutOp::PrevTab, "");
         assert!(!screen(&mut s).contains("web"), "the delta was applied");
     }

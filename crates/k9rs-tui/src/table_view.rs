@@ -63,7 +63,10 @@ pub type SortProbe = Arc<Mutex<Option<(String, bool)>>>;
 
 /// A table of one resource type. Feed it [`Action::SetColumns`] and
 /// [`Action::TableDelta`] for its [`Gvr`].
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent view switches, not states"
+)]
 pub struct TableView {
     gvr: Gvr,
     /// The state of this view's own watch.
@@ -1235,10 +1238,8 @@ mod tests {
         delete(&mut v, &["db-0"]);
         assert_eq!((v.cursor(), selected(&v)), (0, None));
         // Enter on an empty table emits nothing.
-        assert!(
-            v.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
-                .is_empty()
-        );
+        let actions = v.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        assert!(actions.is_empty(), "{actions:?}");
     }
 
     #[test]
@@ -1278,10 +1279,8 @@ mod tests {
     fn other_gvr_ignored_and_dim_on_reconnect() {
         let mut v = view();
         let other = Gvr::core("v1", "services");
-        assert!(
-            v.handle_action(&Action::TableDelta(other, Delta::reset(vec![])))
-                .is_empty()
-        );
+        let actions = v.handle_action(&Action::TableDelta(other, Delta::reset(vec![])));
+        assert!(actions.is_empty(), "{actions:?}");
         assert_eq!(v.visible_len(), 4);
         let reconnecting = ConnState::Reconnecting { attempt: 1 };
         v.handle_action(&Action::ViewConn(
@@ -1304,7 +1303,8 @@ mod tests {
         v.handle_mouse(&MouseInput::Click { col: 3, row: 0 }); // header: ignored
         assert_eq!(v.cursor(), 2);
         let mut off = TableView::new(gvr(), Arc::new(Keymap::k9s()));
-        assert!(off.handle_mouse(&MouseInput::ScrollDown).is_empty());
+        let actions = off.handle_mouse(&MouseInput::ScrollDown);
+        assert!(actions.is_empty(), "{actions:?}");
     }
 
     // ---- filter integration, themes, background jobs ----

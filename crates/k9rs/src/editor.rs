@@ -18,7 +18,7 @@ use std::path::Path;
 use k9rs_core::Gvr;
 use k9rs_kube::ops::{OpError, edit_prepare, edit_save};
 use k9rs_plugin::split_words;
-use k9rs_resources::sanitize;
+use k9rs_resources::redact;
 use k9rs_tui::{ConfirmDialog, DialogValue, PickerDialog};
 use kube::Client;
 use serde_json::Value;
@@ -56,7 +56,7 @@ const HIDDEN_NOTE: &str = "\
 /// one is sent ([`edit_save`]), so the annotation stays on the object.
 fn edit_text(obj: &Value, gvr: &Gvr) -> (String, bool) {
     let mut shown = obj.clone();
-    let hidden = sanitize::drop_secret_last_applied(&mut shown, gvr);
+    let hidden = redact::drop_secret_last_applied(&mut shown, gvr);
     // An empty map left behind would only puzzle.
     if hidden
         && let Some(meta) = shown.get_mut("metadata").and_then(Value::as_object_mut)

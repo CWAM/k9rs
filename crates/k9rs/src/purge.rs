@@ -13,7 +13,7 @@ use std::sync::{Arc, PoisonError};
 
 use k9rs_core::json::str_at;
 use k9rs_kube::ops::{self, DeleteOpts};
-use k9rs_resources::sanitizable_status;
+use k9rs_resources::purgeable_status;
 use k9rs_tui::TypeNameDialog;
 
 use crate::actions::{Io, ViewCtx};
@@ -44,7 +44,7 @@ fn doomed(ctx: &ViewCtx) -> Vec<Doomed> {
         .filter_map(|p| {
             let pod = p.value();
             Some(Doomed {
-                status: sanitizable_status(&pod)?,
+                status: purgeable_status(&pod)?,
                 ns: str_at(&pod, "/metadata/namespace")?.to_owned(),
                 name: str_at(&pod, "/metadata/name")?.to_owned(),
                 uid: str_at(&pod, "/metadata/uid").unwrap_or_default().to_owned(),
@@ -68,8 +68,7 @@ fn still_doomed(ctx: &ViewCtx, pod: &Doomed) -> bool {
         .cloned();
     found.is_some_and(|p| {
         let v = p.value();
-        str_at(&v, "/metadata/uid").unwrap_or_default() == pod.uid
-            && sanitizable_status(&v).is_some()
+        str_at(&v, "/metadata/uid").unwrap_or_default() == pod.uid && purgeable_status(&v).is_some()
     })
 }
 

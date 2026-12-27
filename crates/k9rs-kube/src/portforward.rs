@@ -1555,7 +1555,8 @@ mod tests {
         assert_eq!(info.total_connections, 1);
         assert!(mgr.stop(id));
         assert!(!mgr.stop(id));
-        assert!(mgr.list().is_empty());
+        let forwards = mgr.list();
+        assert!(forwards.is_empty(), "{forwards:?}");
     }
 
     #[tokio::test]
@@ -1642,7 +1643,8 @@ mod tests {
         let saved = mgr.save();
         assert_eq!(saved.len(), 2);
         mgr.stop_all();
-        assert!(mgr.list().is_empty());
+        let forwards = mgr.list();
+        assert!(forwards.is_empty(), "{forwards:?}");
         let res = mgr.restore(&saved).await;
         assert!(res.iter().all(|(_, r)| r.is_ok()));
         assert_eq!(mgr.list().len(), 2);

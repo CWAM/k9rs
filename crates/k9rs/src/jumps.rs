@@ -140,7 +140,8 @@ mod tests {
             let t = resolve(&rule, &src).expect("target");
             assert_eq!((t.labels.as_str(), t.fields.as_str()), want);
             assert_eq!(t.namespace.as_deref(), Some("ns"));
-            assert!(check(&BTreeMap::from([("x".into(), rule)])).is_empty());
+            let problems = check(&BTreeMap::from([("x".into(), rule)]));
+            assert!(problems.is_empty(), "{problems:?}");
         }
     }
 

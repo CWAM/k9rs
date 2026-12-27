@@ -345,7 +345,7 @@ impl SyntaxHighlighter {
         let k = (index / CHECKPOINT_EVERY).min(cache.checkpoints.len() - 1);
         let mut state = cache.checkpoints[k].clone();
         let mut result = Vec::new();
-        #[allow(clippy::needless_range_loop)] // `i` is also the line number
+        #[expect(clippy::needless_range_loop, reason = "`i` is also the line number")]
         for i in k * CHECKPOINT_EVERY..=index {
             if i > 0 && i % CHECKPOINT_EVERY == 0 && cache.checkpoints.len() == i / CHECKPOINT_EVERY
             {

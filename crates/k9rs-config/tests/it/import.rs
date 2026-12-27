@@ -336,7 +336,7 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
             .all(|i| i.kind == ItemKind::Kubeconfig && i.action == Action::Reference)
     );
     let rep = apply_import(&plan, &with_kubeconfigs(&plan));
-    assert!(rep.failed.is_empty());
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
     let cfg = K9rsConfig::load_dir(Some(&config_dir_in(&sb.env).unwrap())).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
     assert!(
@@ -355,7 +355,7 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
 
     // re-import is idempotent (no duplicates)
     let rep = apply_import(&plan, &with_kubeconfigs(&plan));
-    assert!(rep.failed.is_empty());
+    assert!(rep.failed.is_empty(), "{:?}", rep.failed);
     let cfg = K9rsConfig::load_dir(Some(&config_dir_in(&sb.env).unwrap())).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
 }
@@ -367,7 +367,7 @@ fn nothing_found_is_empty_discovery() {
     let d = discover(&sb.env);
     assert!(d.is_empty());
     let plan = plan_import(&d);
-    assert!(plan.items.is_empty());
+    assert!(plan.items.is_empty(), "{:?}", plan.items);
     let rep = apply_import(&plan, &plan.default_selection());
     assert!(rep.applied.is_empty() && rep.lock_path.is_none());
     assert!(!sb.home.join(".config/k9rs").exists());
@@ -407,7 +407,7 @@ fn invalid_existing_k9rs_config_is_not_clobbered() {
     let dest = sb.home.join(".config/k9rs");
     write(&dest.join("config.yaml"), "k9rs: [oops\n");
     let (_, rep) = run_import(&sb.env);
-    assert!(!rep.failed.is_empty());
+    assert!(!rep.failed.is_empty(), "nothing failed");
     assert_eq!(
         fs::read_to_string(dest.join("config.yaml")).unwrap(),
         "k9rs: [oops\n"
@@ -429,7 +429,8 @@ fn diff_since_lock_reports_changes() {
     run_import(&sb.env);
     let dest = sb.home.join(".config/k9rs");
     let lock = ImportLock::load(&dest).unwrap().unwrap();
-    assert!(diff_since_lock(&lock, &discover(&sb.env)).is_empty());
+    let changed = diff_since_lock(&lock, &discover(&sb.env));
+    assert!(changed.is_empty(), "{changed:?}");
 
     write(
         &k.join("aliases.yaml"),

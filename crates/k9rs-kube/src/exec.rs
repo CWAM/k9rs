@@ -536,8 +536,10 @@ pub struct HostPathMount {
 }
 
 /// Node shell pod settings (mirrors k9s `shellPod`).
-// Independent switches of a pod spec, not states.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of a pod spec, not states"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShellPodConfig {
     /// Pod name; defaults to `k9rs-shell-<pid>` so concurrent instances don't collide.

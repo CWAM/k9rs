@@ -74,5 +74,5 @@ async fn pods_view_shows_fixtures_and_drills_into_containers() {
         }
     };
     let containers = next_reset(&mut act_rx, &cview, |r| !r.is_empty()).await;
-    assert!(!containers.is_empty());
+    assert!(!containers.is_empty(), "no containers");
 }

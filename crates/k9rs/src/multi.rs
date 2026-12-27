@@ -649,7 +649,8 @@ mod tests {
         use SharedEvent::{Apply, Delete, Init, InitApply, InitDone};
         let mut m = Merge::default();
         for e in [Init, InitApply(obj("a"))] {
-            assert!(m.push(0, e).is_empty());
+            let pushed = m.push(0, e);
+            assert!(pushed.is_empty(), "{pushed:?}");
         }
         assert_eq!(m.push(0, InitDone), [Init, InitApply(obj("a")), InitDone]);
         m.push(1, Init);

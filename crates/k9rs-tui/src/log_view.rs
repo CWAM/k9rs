@@ -151,7 +151,10 @@ fn escape_regex(s: &str) -> String {
 
 /// Settings of a [`LogView`].
 #[derive(Debug, Clone)]
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent log view switches, not states"
+)]
 pub struct LogViewConfig {
     /// Title / source description, e.g. `default/web`.
     pub title: String,
@@ -1826,7 +1829,8 @@ mod tests {
     fn tick_requests_render_only_when_dirty() {
         let mut v = view(10, 1);
         assert_eq!(v.handle_action(&Action::Tick), vec![Action::Render]);
-        assert!(v.handle_action(&Action::Tick).is_empty());
+        let actions = v.handle_action(&Action::Tick);
+        assert!(actions.is_empty(), "{actions:?}");
         v.push(line("s", "x"));
         assert_eq!(v.handle_action(&Action::Tick), vec![Action::Render]);
     }

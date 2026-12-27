@@ -18,7 +18,7 @@ use k9rs_kube::{
 };
 use k9rs_resources::DataSource;
 use k9rs_resources::{Descriptor, Registry};
-use k9rs_resources::{describe, sanitize, strip_managed_fields};
+use k9rs_resources::{describe, redact, strip_managed_fields};
 use k9rs_tui::chrome::{HeaderInfo, Rbac};
 use k9rs_tui::{DialogValue, KeyHint, PickerDialog, Theme};
 use serde_json::Value;
@@ -270,7 +270,6 @@ struct ViewState {
     /// Helm and diff state.
     extra: Extra,
     /// Keeps the view's table up to date; aborted with the view.
-    #[allow(dead_code)]
     task: Option<TaskGuard>,
     /// How to start `task` again (plain tables).
     opened: Option<reapply::Opened>,
@@ -2422,7 +2421,7 @@ impl AppController {
             strip_managed_fields(&mut obj);
         }
         // It repeats the values, so it is shown only with them.
-        let hidden = !decoded && sanitize::drop_secret_last_applied(&mut obj, gvr);
+        let hidden = !decoded && redact::drop_secret_last_applied(&mut obj, gvr);
         let mut text = serde_saphyr::to_string(&obj).unwrap_or_else(|e| format!("# {e}"));
         if hidden {
             text.insert_str(0, "# last-applied-configuration hidden; x shows it\n");

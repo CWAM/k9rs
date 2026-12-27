@@ -36,7 +36,7 @@ transport there is no network port:
    `{"name":"get_logs","arguments":{"pod":"web-1","tail_lines":200}}`.
    The server checks them, makes the Kubernetes API calls through the same
    `k9rs-kube` client and `k9rs-resources` descriptors as the TUI, redacts
-   Secrets (`k9rs_resources::sanitize`, as in the TUI), trims the result to `--max-response-bytes`,
+   Secrets (`k9rs_resources::redact`, as in the TUI), trims the result to `--max-response-bytes`,
    and returns it as text. Errors (RBAC denied, not found, timeout) come back
    as tool errors the model can read and react to.
 5. A `resources/read` goes through the same code as the matching tool.

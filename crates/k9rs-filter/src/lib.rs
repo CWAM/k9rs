@@ -436,7 +436,8 @@ mod tests {
     fn literal_search_uses_smart_case() {
         assert_eq!(find_literal("Nginx nginx", "nginx"), vec![0..5, 6..11]);
         assert_eq!(find_literal("Nginx nginx", "Nginx"), vec![0..5]);
-        assert!(find_literal("abc", "").is_empty());
+        let found = find_literal("abc", "");
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

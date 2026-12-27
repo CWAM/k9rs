@@ -154,7 +154,10 @@ pub enum ColumnSource {
 /// One column of a [`Descriptor`].
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(clippy::struct_excessive_bools)] // each is a key of the YAML
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a key of the YAML"
+)]
 pub struct ColumnDef {
     /// Header text.
     pub name: String,
@@ -250,7 +253,7 @@ impl ColumnDef {
 /// UI capabilities of a kind; the action table filters on these.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
-#[allow(missing_docs)]
+#[expect(missing_docs, reason = "a variant's name says which capability it is")]
 pub enum Capability {
     Logs,
     Exec,
@@ -914,7 +917,7 @@ mod tests {
             };
             let base = d.metrics_base(&obj).expect("kept");
             let whole = d.render_metrics(&obj, &rc);
-            assert!(!whole.is_empty());
+            assert!(!whole.is_empty(), "nothing was rendered");
             assert_eq!(d.render_metrics_from(ns, "p", &base, &rc), whole);
         }
     }

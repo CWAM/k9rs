@@ -505,7 +505,7 @@ plugins:
             ]
         );
         assert!(cmd.background && cmd.dangerous && cmd.needs_confirm);
-        assert!(cmd.env.is_empty());
+        assert!(cmd.env.is_empty(), "{:?}", cmd.env);
         assert_eq!(cmd.pipes.len(), 1);
         assert_eq!(cmd.pipes[0].program, "jq");
         assert_eq!(cmd.pipes[0].args, vec!["-r", ".items[].name"]);

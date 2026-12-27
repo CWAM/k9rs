@@ -104,7 +104,11 @@ impl MetricHistory {
 /// Values at or below zero, and any input when `max` is not positive, map to the
 /// lowest level; values above `max` map to the highest.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the level is between 0 and 7: the ratio is clamped to 0..=1"
+)]
 pub fn spark_glyph(value: f64, max: f64) -> char {
     if !value.is_finite() || !max.is_finite() || max <= 0.0 {
         return SPARK_LEVELS[0];
@@ -199,7 +203,10 @@ impl AxisFormat {
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a finite chart value, rounded for display"
+)]
 fn to_i128(value: f64) -> i128 {
     if value.is_finite() {
         value.round() as i128
@@ -404,7 +411,10 @@ impl PulseView {
 
     /// Draw the grid into `area`: CPU, MEM and PODS on the top row,
     /// DEPLOYMENTS and EVENTS below.
-    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one block per panel of the grid, read top to bottom"
+    )]
     pub fn draw(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let [top, bottom] = Layout::vertical([Constraint::Ratio(1, 2); 2]).areas(area);
         let [cpu, mem, pods] = Layout::horizontal([Constraint::Ratio(1, 3); 3]).areas(top);

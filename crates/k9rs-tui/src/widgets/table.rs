@@ -436,7 +436,10 @@ fn fit(s: &str, max: usize) -> (String, usize) {
 
 /// Write `text` at (x,y) inside `width` columns, `align`ed, with highlight ranges
 /// (byte ranges in the *original* text) drawn using `hl`.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments are one cell's position, text and styles"
+)]
 fn put_cell(
     buf: &mut Buffer,
     x: u16,

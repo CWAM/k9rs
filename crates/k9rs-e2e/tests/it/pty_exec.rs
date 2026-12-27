@@ -34,7 +34,8 @@ fn shell_attach_and_debug_a_pod_and_return_to_the_table() {
     s.term.expect("│k9rs-worker "); // the row, not only the header
     s.term.send("s");
     s.term.expect("node shell is disabled");
-    assert!(s.api.stream_requests().is_empty());
+    let streams = s.api.stream_requests();
+    assert!(streams.is_empty(), "{streams:?}");
 
     s.term.send(":pods /abcde\r");
     s.term.expect("pods(default)[1] /abcde");
@@ -132,7 +133,8 @@ fn legacy_exec_runs_kubectl_with_the_same_target() {
     );
     s.term.send("\r");
     s.term.expect(":nginx exited");
-    assert!(s.api.stream_requests().is_empty());
+    let streams = s.api.stream_requests();
+    assert!(streams.is_empty(), "{streams:?}");
 }
 
 fn node_pods(s: &Session, prefix: &str) -> Vec<serde_json::Value> {

@@ -1010,7 +1010,7 @@ async fn dispatch(ctx: &ViewCtx, rt: &Runtime, io: &Io, press: &Press, sel: &Sel
         // Acts on the view's pods, whatever the cursor is on.
         Some(Bound::Action(def, ActionState::Enabled)) if def.id == "sanitize" => {
             io.hold_keys();
-            crate::sanitize::run(ctx, io).await;
+            crate::purge::run(ctx, io).await;
         }
         _ if sel.key.is_none() => {}
         Some(Bound::Plugin(name)) => {

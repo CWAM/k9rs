@@ -440,7 +440,10 @@ fn safe_name(s: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over every kind of source file, read top to bottom"
+)]
 /// Build the import preview. Reads and validates every source file but writes nothing.
 pub fn plan_import(d: &Discovery) -> ImportPlan {
     let dest = d
@@ -729,7 +732,10 @@ fn abbreviate(p: &Path, home: Option<&Path>) -> String {
     }
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one pass over the selected items, read top to bottom"
+)]
 /// Apply the selected items. Items that fail are reported and the rest still
 /// import. Writes only under the plan's destination dirs; never touches k9s
 /// files or kubeconfigs. Re-reads each source at apply time, so the hash in

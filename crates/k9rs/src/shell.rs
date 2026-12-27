@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!(key(KeyCode::Enter, none), b"\r");
         assert_eq!(key(KeyCode::Up, none), b"\x1b[A");
         let release = KeyEvent::new_with_kind(KeyCode::Char('x'), none, KeyEventKind::Release);
-        assert!(key_bytes(&release).is_empty());
+        assert!(key_bytes(&release).is_empty(), "{:?}", key_bytes(&release));
         // Only here so the Windows reader is type-checked everywhere.
         let _: fn(&mut [u8]) -> io::Result<Option<usize>> = read_console;
     }

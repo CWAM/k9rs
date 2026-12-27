@@ -87,7 +87,10 @@ impl Tuner {
 }
 
 /// Owns the root component and drives the loop.
-#[allow(clippy::struct_excessive_bools)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent flags of the event loop, not states"
+)]
 pub struct App {
     suspend_tx: UnboundedSender<SuspendJob>,
     suspend_rx: UnboundedReceiver<SuspendJob>,

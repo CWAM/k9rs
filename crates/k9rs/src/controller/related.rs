@@ -174,6 +174,7 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(names(json!([owner("a", false)])), ["a"]);
-        assert!(owners(&json!({"metadata": {}})).is_empty());
+        let found = owners(&json!({"metadata": {}}));
+        assert!(found.is_empty(), "{found:?}");
     }
 }

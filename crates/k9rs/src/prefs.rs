@@ -124,7 +124,8 @@ mod tests {
 
     #[test]
     fn only_non_default_values_are_reported() {
-        assert!(unsupported(&K9rsConfig::default(), None).is_empty());
+        let found = unsupported(&K9rsConfig::default(), None);
+        assert!(found.is_empty(), "{found:?}");
         let c = config(
             "k9s:\n  maxConnRetry: 9\n  apiServerTimeout: soon\n  imageScans: {enable: true}\n",
         );

@@ -164,8 +164,10 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
 }
 
 /// The tools offered under `opts`.
-// One flat list of schemas reads better than several fragments.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one flat list of schemas reads better than several fragments"
+)]
 pub(crate) fn definitions(opts: &ServerOptions) -> Vec<Tool> {
     let kind = || {
         (

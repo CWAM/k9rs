@@ -169,7 +169,10 @@ impl Quantity {
     }
 
     /// The value as `f64` whole units (cores, bytes). Lossy above 2^53 nano-units.
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a lossy `f64` view is what was asked for"
+    )]
     pub fn as_f64(self) -> f64 {
         self.0 as f64 / 1e9
     }
@@ -203,7 +206,10 @@ impl Quantity {
 
     /// `self / denom` as a fraction (`0.5` = 50 %), or `None` if `denom` is zero.
     /// Multiply by 100 for "% of request/limit".
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a fraction for display does not need every digit"
+    )]
     pub fn ratio(self, denom: Self) -> Option<f64> {
         (denom.0 != 0).then_some(self.0 as f64 / denom.0 as f64)
     }

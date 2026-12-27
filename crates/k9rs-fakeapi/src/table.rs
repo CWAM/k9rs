@@ -122,7 +122,7 @@ pub fn pod_status(pod: &Value) -> String {
     reason
 }
 
-#[allow(clippy::too_many_lines)] // one flat arm per kind
+#[expect(clippy::too_many_lines, reason = "one flat arm per kind")]
 fn cells(res: &Res, o: &Value) -> Vec<Value> {
     let name = s(o, "/metadata/name");
     let age_c = json!(age(&s(o, "/metadata/creationTimestamp")));

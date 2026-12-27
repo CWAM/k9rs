@@ -652,7 +652,11 @@ plugins:
     h.press(enter()); // single field: submit
     h.settle("confirm", |h| h.screen().contains("Run plugin ask?"))
         .await;
-    assert!(runner.bg.lock().unwrap().is_empty());
+    assert!(
+        runner.bg.lock().unwrap().is_empty(),
+        "{:?}",
+        runner.bg.lock().unwrap()
+    );
     h.press(Key::new(KeyCode::Char('y')));
     h.settle("viewer", |h| h.screen().contains("plugin says hi"))
         .await;
@@ -660,7 +664,11 @@ plugins:
         runner.bg.lock().unwrap()[0].args,
         ["--msg", "hello!", "web-1"]
     );
-    assert!(runner.fg.lock().unwrap().is_empty());
+    assert!(
+        runner.fg.lock().unwrap().is_empty(),
+        "{:?}",
+        runner.fg.lock().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -694,7 +702,11 @@ plugins:
     tokio::time::sleep(Duration::from_millis(50)).await;
     ro.pump().await;
     assert!(!ro.root.has_dialog());
-    assert!(runner.fg.lock().unwrap().is_empty());
+    assert!(
+        runner.fg.lock().unwrap().is_empty(),
+        "{:?}",
+        runner.fg.lock().unwrap()
+    );
 }
 
 /// SEC-4: a value from the cluster that a shell script would run is put to
@@ -729,7 +741,11 @@ plugins:
     h.press(enter()); // Cancel is the default.
     h.pump().await;
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(runner.fg.lock().unwrap().is_empty());
+    assert!(
+        runner.fg.lock().unwrap().is_empty(),
+        "{:?}",
+        runner.fg.lock().unwrap()
+    );
 }
 
 // -------------------------------------------------------------------- editor

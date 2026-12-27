@@ -1074,9 +1074,11 @@ mod tests {
         a.remember(f.clone());
         a.remember(f.clone());
         assert_eq!(a.load(), std::slice::from_ref(&f));
-        assert!(b.load().is_empty());
+        let saved = b.load();
+        assert!(saved.is_empty(), "{saved:?}");
         a.forget(&f);
-        assert!(a.load().is_empty());
+        let saved = a.load();
+        assert!(saved.is_empty(), "{saved:?}");
     }
 
     #[test]

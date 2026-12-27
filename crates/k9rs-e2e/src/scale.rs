@@ -255,7 +255,7 @@ fn step_latencies(term: &mut Term, steps: usize) -> Vec<f64> {
 ///
 /// # Panics
 /// Panics if the server or the binary cannot be started or a step times out.
-#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+#[expect(clippy::too_many_lines, reason = "one scenario, read top to bottom")]
 pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     let api = FakeApi::start_blocking(Options {
         pods,

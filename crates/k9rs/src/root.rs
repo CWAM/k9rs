@@ -1703,7 +1703,8 @@ mod tests {
         ui_tx.send(detail("yaml web-2")).unwrap();
         root.handle_action(&Action::Render);
         assert_eq!((root.depth(), root.title().as_str()), (2, "yaml web-2"));
-        assert!(ctl_msgs(&mut rx).is_empty());
+        let sent = ctl_msgs(&mut rx);
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]
@@ -1734,7 +1735,8 @@ mod tests {
         assert!(screen(&mut root).contains("child"));
         root.handle_action(&key('-'));
         assert!(!screen(&mut root).contains("child"), "collapsed");
-        assert!(ctl_msgs(&mut rx).is_empty());
+        let sent = ctl_msgs(&mut rx);
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]
@@ -1797,7 +1799,8 @@ mod tests {
             out.iter()
                 .any(|a| matches!(a, Action::Status(s) if s.contains("copied")))
         );
-        assert!(ctl_msgs(&mut rx).is_empty());
+        let sent = ctl_msgs(&mut rx);
+        assert!(sent.is_empty(), "{sent:?}");
     }
 
     #[test]

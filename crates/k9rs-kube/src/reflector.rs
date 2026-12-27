@@ -604,7 +604,10 @@ fn into_value(obj: DynamicObject) -> Value {
     Value::Object(map)
 }
 
-#[allow(clippy::match_same_arms)]
+#[expect(
+    clippy::match_same_arms,
+    reason = "the arm for `WatchError` carries the same value in a different box type"
+)]
 pub(crate) fn is_forbidden(e: &watcher::Error) -> bool {
     let code = match e {
         watcher::Error::InitialListFailed(kube::Error::Api(s))

@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use k9rs_core::{Action, ConnState, Gvr, WatchEvent};
 use k9rs_resources::diff;
-use k9rs_resources::sanitize;
+use k9rs_resources::redact;
 use k9rs_tui::{DetailFeed, DetailUpdate};
 use kube::Client;
 use serde_json::Value;
@@ -78,11 +78,11 @@ impl Target {
     fn render(&self, state: &State) -> Option<(String, Gutter)> {
         let mut shown = state.seen.obj.clone();
         if !self.reveal {
-            sanitize::redact_secret_keeping_last_applied(&mut shown, &self.gvr);
+            redact::redact_secret_keeping_last_applied(&mut shown, &self.gvr);
         }
         let (mut text, mut gutter) =
             diff_view::last_applied(&shown, &self.api_version, &self.kind, state.owners)?;
-        if !self.reveal && sanitize::is_secret(&shown, &self.gvr) {
+        if !self.reveal && redact::is_secret(&shown, &self.gvr) {
             text.insert_str(
                 0,
                 "# Secret values are redacted; x, then shift-d, compares them\n",
