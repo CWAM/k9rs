@@ -353,6 +353,12 @@ impl Ctx<'_> {
         }
     }
 
+    /// The UID precondition at `at` in the request body, if it has one.
+    fn precondition_uid(&self, at: &str) -> Option<String> {
+        let body = self.body_json().ok()?;
+        body.pointer(at)?.as_str().map(str::to_owned)
+    }
+
     fn flag(&self, k: &str) -> bool {
         self.q.get(k).is_some_and(|v| v == "true" || v == "1")
     }
@@ -1014,7 +1020,8 @@ impl Ctx<'_> {
     }
 
     fn delete(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
-        match self.sh.store.delete(res, ns, name) {
+        let uid = self.precondition_uid("/preconditions/uid");
+        match self.sh.store.delete_if(res, ns, name, uid.as_deref()) {
             Ok(o) => {
                 if let Some(uid) = o.pointer("/metadata/uid").and_then(Value::as_str) {
                     cascade(&self.sh.store, uid);
@@ -1043,7 +1050,8 @@ impl Ctx<'_> {
     }
 
     fn evict(&self, res: &Res, ns: Option<&str>, name: &str) -> Response {
-        match self.sh.store.delete(res, ns, name) {
+        let uid = self.precondition_uid("/deleteOptions/preconditions/uid");
+        match self.sh.store.delete_if(res, ns, name, uid.as_deref()) {
             Ok(_) => json_resp(
                 201,
                 &json!({"kind": "Status", "apiVersion": "v1", "metadata": {}, "status": "Success"}),

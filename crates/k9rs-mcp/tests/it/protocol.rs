@@ -625,6 +625,31 @@ async fn writes_need_confirmation_then_apply_and_are_audited() {
 }
 
 #[tokio::test]
+async fn delete_with_a_uid_spares_an_object_that_took_the_name() {
+    let mut f = start(&[], writable()).await;
+    let uid = pointer(
+        &f.api,
+        "",
+        "pods",
+        Some("default"),
+        "crashloop",
+        "/metadata/uid",
+    )
+    .unwrap();
+    let args = |uid: Value| {
+        json!({"kind": "pod", "name": "crashloop", "namespace": "default",
+               "uid": uid, "confirm": true})
+    };
+    let e = f
+        .client
+        .call("delete", args(json!("stale")))
+        .await
+        .unwrap_err();
+    assert!(e.contains("changed since you selected it"), "{e}");
+    f.client.ok("delete", args(uid)).await;
+}
+
+#[tokio::test]
 async fn responses_are_capped_with_a_marker() {
     let mut f = start(
         &[],

@@ -116,6 +116,13 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
                          persistent volumes and cluster roles and bindings",
                     ),
                 ),
+                (
+                    "uid",
+                    string(
+                        "The object's metadata.uid; another object that has taken the name \
+                         since is then not deleted",
+                    ),
+                ),
                 confirm.clone(),
             ],
             &["kind", "name", "confirm"],

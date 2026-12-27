@@ -43,6 +43,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - **Typed names** confirm drains, node shells, helm uninstalls, dangerous
   plugins, multi-row deletes and deletes of namespaces, nodes, CRDs, persistent
   volumes and cluster roles and bindings.
+- **Deletes are bound to the object you selected** (its UID): one recreated
+  under the same name while a confirmation is open is left alone.
 - **Secrets** are shown decoded only after `x`; until then the
   last-applied annotation, which repeats them, is hidden too, also in the
   editor; saving an edit leaves it on the Secret.

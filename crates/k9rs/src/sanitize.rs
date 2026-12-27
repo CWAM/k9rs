@@ -115,7 +115,10 @@ pub(crate) async fn run(ctx: &ViewCtx, io: &Io) {
             changed += 1;
             continue;
         }
-        let opts = DeleteOpts::default();
+        let opts = DeleteOpts {
+            uid: Some(p.uid.clone()).filter(|u| !u.is_empty()),
+            ..DeleteOpts::default()
+        };
         match ops::delete(&ctx.client, &ctx.gvr, Some(&p.ns), &p.name, opts).await {
             Ok(_) => deleted += 1,
             Err(e) => failed.push(format!("{}/{}: {e}", p.ns, p.name)),

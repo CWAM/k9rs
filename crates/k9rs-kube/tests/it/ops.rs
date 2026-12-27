@@ -6,9 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use http::Method;
+use k8s_openapi::api::core::v1::Pod;
 use k9rs_core::Gvr;
+use k9rs_fakeapi::{FakeApi, Options};
 use k9rs_kube::ops::{self, ApplyOpts, DeleteOpts, DrainEvent, DrainOpts, OpError, Propagation};
+use k9rs_kube::{ClusterSession, Kubeconfigs};
 use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
+use kube::Api;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -32,6 +36,7 @@ async fn delete_sends_options_in_body() {
         propagation: Propagation::Foreground,
         grace_period: Some(30),
         force: false,
+        uid: None,
     };
     let out = ops::delete(&client, &Gvr::deployments(), Some("ns"), "web", opts)
         .await
@@ -72,7 +77,7 @@ async fn force_delete_and_kill_are_grace_zero_and_errors_are_typed() {
     ));
     assert_eq!(server.requests().len(), 1);
 
-    let out = ops::kill(&client, "ns", "p").await.unwrap();
+    let out = ops::kill(&client, "ns", "p", None).await.unwrap();
     assert_eq!(out.message, "Killed pod ns/p");
     let r = &server.requests()[1];
     assert_eq!(r.path, "/api/v1/namespaces/ns/pods/p");
@@ -776,4 +781,87 @@ async fn a_drain_cancelled_before_it_starts_changes_nothing() {
         .unwrap_err();
     assert!(err.to_string().contains("not changed"), "{err}");
     assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_delete_bound_to_a_uid_spares_an_object_that_took_the_name() {
+    let (_, api) = FakeApi::start(Options::default()).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config");
+    api.write_kubeconfig(&path).unwrap();
+    let kubeconfigs = Kubeconfigs::load(&[path]).unwrap();
+    let session = ClusterSession::connect(&kubeconfigs, None).await.unwrap();
+    let client = session.client().clone();
+    let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
+    let uid = pods.get("crashloop").await.unwrap().metadata.uid.unwrap();
+
+    let bound = |uid: &str| DeleteOpts {
+        uid: Some(uid.to_owned()),
+        ..DeleteOpts::default()
+    };
+    let delete = |opts| {
+        let client = client.clone();
+        async move { ops::delete(&client, &Gvr::pods(), Some("default"), "crashloop", opts).await }
+    };
+    let err = delete(bound("stale")).await.unwrap_err();
+    assert!(matches!(err, OpError::Precondition(_)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "pods default/crashloop changed since you selected it; nothing was deleted"
+    );
+    let err = ops::kill(&client, "default", "crashloop", Some("stale"))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OpError::Precondition(_)), "{err:?}");
+    assert!(pods.get_opt("crashloop").await.unwrap().is_some());
+
+    delete(bound(&uid)).await.unwrap();
+    assert!(pods.get_opt("crashloop").await.unwrap().is_none());
+    // Gone is still "not found", and without a UID the name is enough.
+    let err = delete(bound(&uid)).await.unwrap_err();
+    assert!(matches!(err, OpError::NotFound(_)), "{err:?}");
+    ops::delete(
+        &client,
+        &Gvr::pods(),
+        Some("default"),
+        "db-0",
+        DeleteOpts::default(),
+    )
+    .await
+    .unwrap();
+    assert!(pods.get_opt("db-0").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn drain_leaves_a_pod_that_took_the_name_of_one_it_listed() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |req: &RecordedRequest| {
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/api/v1/pods") => Reply::list(vec![pod("app", json!({}))], "1"),
+            ("PATCH", "/api/v1/nodes/n1") => {
+                Reply::ok(json!({"apiVersion":"v1","kind":"Node","metadata":{"name":"n1"}}))
+            }
+            ("POST", "/api/v1/namespaces/ns/pods/app/eviction") => {
+                Reply::status(409, "Conflict", "Precondition failed: UID in precondition")
+            }
+            ("GET", "/api/v1/namespaces/ns/pods/app") => Reply::ok(pod(
+                "app",
+                json!({"metadata":{"name":"app","namespace":"ns","uid":"uid-new"}}),
+            )),
+            _ => Reply::not_found(),
+        }
+    });
+    ops::drain(&client, "n1", &drain_opts(), &never(), None)
+        .await
+        .unwrap();
+    let evictions: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/eviction"))
+        .collect();
+    assert_eq!(evictions.len(), 1);
+    assert_eq!(
+        evictions[0].json_body().unwrap()["deleteOptions"]["preconditions"]["uid"],
+        "uid-app"
+    );
 }

@@ -2,7 +2,7 @@
 
 use k9rs_core::Gvr;
 use kube::Client;
-use kube::api::{DeleteParams, PropagationPolicy};
+use kube::api::{DeleteParams, Preconditions, PropagationPolicy};
 
 use super::{OpError, OpOutcome, OpResult, api_for, display_target};
 
@@ -19,7 +19,7 @@ pub enum Propagation {
 }
 
 /// Options for [`delete`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeleteOpts {
     /// Dependent handling.
     pub propagation: Propagation,
@@ -28,12 +28,18 @@ pub struct DeleteOpts {
     /// Force deletion: grace period 0, overriding `grace_period`. A pod
     /// force-deleted may still be running on its node.
     pub force: bool,
+    /// UID of the object the user chose. The server then refuses to delete
+    /// another object that has taken its name since.
+    pub uid: Option<String>,
 }
 
 /// Delete one object.
 ///
 /// Options travel in the request body as `DeleteOptions` (what client-go and
 /// kubectl send), not as query parameters.
+///
+/// With [`DeleteOpts::uid`] set, an object recreated under the same name is
+/// left alone and the call fails with [`OpError::Precondition`].
 pub async fn delete(
     client: &Client,
     gvr: &Gvr,
@@ -60,12 +66,23 @@ pub async fn delete(
             Propagation::Foreground => PropagationPolicy::Foreground,
             Propagation::Orphan => PropagationPolicy::Orphan,
         }),
+        preconditions: opts.uid.map(|uid| Preconditions {
+            uid: Some(uid),
+            resource_version: None,
+        }),
         ..DeleteParams::default()
     };
     api_for(client, gvr, ns)
         .delete(name, &dp)
         .await
-        .map_err(|e| OpError::from_kube(e, &target))?;
+        .map_err(|e| match e {
+            kube::Error::Api(s) if s.code == 409 && dp.preconditions.is_some() => {
+                OpError::Precondition(format!(
+                    "{target} changed since you selected it; nothing was deleted"
+                ))
+            }
+            e => OpError::from_kube(e, &target),
+        })?;
     let mut out = OpOutcome::new(format!("Deleted {target}"));
     if opts.force {
         out = out.warn(
@@ -77,7 +94,8 @@ pub async fn delete(
 }
 
 /// Kill a pod: delete with grace period 0 (k9s `ctrl-k`).
-pub async fn kill(client: &Client, ns: &str, pod: &str) -> OpResult {
+/// `uid` as in [`DeleteOpts::uid`].
+pub async fn kill(client: &Client, ns: &str, pod: &str, uid: Option<&str>) -> OpResult {
     let mut out = delete(
         client,
         &Gvr::pods(),
@@ -85,6 +103,7 @@ pub async fn kill(client: &Client, ns: &str, pod: &str) -> OpResult {
         pod,
         DeleteOpts {
             grace_period: Some(0),
+            uid: uid.map(str::to_owned),
             ..DeleteOpts::default()
         },
     )
