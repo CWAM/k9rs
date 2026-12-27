@@ -1,6 +1,6 @@
 //! Storage and config kinds: PV, PVC, StorageClass, ConfigMap, Secret.
 //!
-//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! Ported to Rust, with changes, from k9s (<https://github.com/derailed/k9s>, commit
 //! 8aff312), `internal/render/{pv,pvc,sc,cm,secret}.go`.
 //! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 

@@ -1,6 +1,6 @@
 //! Networking kinds: services, ingresses, endpoints, endpoint slices, network policies.
 //!
-//! Ported to Rust, with changes, from k9s (https://github.com/derailed/k9s, commit
+//! Ported to Rust, with changes, from k9s (<https://github.com/derailed/k9s>, commit
 //! 8aff312), `internal/render/{svc,ep,eps,np}.go`.
 //! Copyright Authors of K9s, Apache-2.0. See `NOTICE` in this crate.
 

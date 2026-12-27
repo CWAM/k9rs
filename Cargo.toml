@@ -21,7 +21,6 @@ k9rs-helm = { path = "crates/k9rs-helm", version = "0.0.1" }
 k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
 k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
 k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
-k9rs-testkit = { path = "crates/k9rs-testkit", version = "0.0.1" }
 k9rs-fakeapi = { path = "crates/k9rs-fakeapi", version = "0.0.1" }
 
 # kubernetes
