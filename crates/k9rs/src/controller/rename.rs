@@ -150,7 +150,7 @@ impl AppController {
             move |c, new| {
                 Box::pin(async move {
                     if let Some(new) = new {
-                        c.renamed(&old, &new).await;
+                        c.renamed(&old, &new);
                     }
                 })
             },
@@ -158,7 +158,7 @@ impl AppController {
     }
 
     /// The kubeconfig now calls `old` `new`.
-    async fn renamed(&mut self, old: &str, new: &str) {
+    fn renamed(&mut self, old: &str, new: &str) {
         match self.cfg.kubeconfigs.reload() {
             Ok(k) => self.cfg.kubeconfigs = Arc::new(k),
             Err(e) => return self.err(format!("cannot read the kubeconfig again: {e}")),
