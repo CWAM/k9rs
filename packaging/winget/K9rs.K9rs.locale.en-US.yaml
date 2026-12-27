@@ -7,7 +7,7 @@ PublisherUrl: https://github.com/k9rs
 PublisherSupportUrl: https://github.com/k9rs/k9rs/issues
 PackageName: k9rs
 PackageUrl: https://github.com/k9rs/k9rs
-License: Unlicense OR MIT
+License: (Unlicense OR MIT) AND Apache-2.0
 ShortDescription: A Kubernetes terminal UI, a Rust rewrite of k9s.
 Moniker: k9rs
 Tags:

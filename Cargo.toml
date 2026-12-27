@@ -149,6 +149,6 @@ targets = [
 checksum = "sha256"
 # Next to the licence files dist adds itself: the notices of the dependencies
 # (`cargo xtask licenses`).
-include = ["COPYING", "THIRD-PARTY-LICENSES.md"]
+include = ["COPYING", "NOTICE", "LICENSE-APACHE", "THIRD-PARTY-LICENSES.md"]
 install-path = "CARGO_HOME"
 github-build-setup = "../build-setup.yml"
