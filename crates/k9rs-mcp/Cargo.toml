@@ -18,7 +18,7 @@ k9rs-kube.workspace = true
 k9rs-resources.workspace = true
 kube.workspace = true
 percent-encoding.workspace = true
-rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+rmcp = { workspace = true, features = ["elicitation", "transport-streamable-http-server"] }
 axum.workspace = true
 getrandom.workspace = true
 subtle.workspace = true
@@ -32,4 +32,5 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 k9rs-fakeapi = { path = "../k9rs-fakeapi" }
+rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true

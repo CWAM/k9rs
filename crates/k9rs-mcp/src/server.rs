@@ -17,23 +17,31 @@ use rmcp::model::{
     ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::sync::OnceCell;
 
+use crate::approve::{Approval, Asker};
 use crate::cluster::Cluster;
 use crate::error::ToolError;
-use crate::{resources, tools};
+use crate::{resources, tools, write};
 
 /// Where audit lines for mutating calls go.
 pub type AuditSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Server behaviour. The defaults are the safe ones.
 #[derive(Clone)]
+// Each bool is an independent command-line switch.
+#[allow(clippy::struct_excessive_bools)]
 pub struct ServerOptions {
     /// Context to use; `None` = the kubeconfig's current context.
     pub context: Option<String>,
     /// Offer `scale`, `restart`, `delete` and `cordon`.
     pub allow_write: bool,
+    /// Refuse writes from clients that cannot ask the user (MCP elicitation)
+    /// instead of accepting their `confirm: true`.
+    pub require_elicitation: bool,
+    /// How long the user has to answer before a write is refused.
+    pub elicitation_timeout: Duration,
     /// Let `get_resource` return Secret values when asked.
     pub allow_secrets: bool,
     /// Let `list_contexts` show every context of the kubeconfig, not only the
@@ -41,7 +49,8 @@ pub struct ServerOptions {
     pub all_contexts: bool,
     /// Deadline for connecting to the cluster.
     pub connect_timeout: Duration,
-    /// Deadline for one tool call.
+    /// Deadline for one tool call, not counting the wait for the user's
+    /// approval.
     pub request_timeout: Duration,
     /// Largest text returned by a tool; the rest is cut and marked.
     pub max_response_bytes: usize,
@@ -58,6 +67,8 @@ impl Default for ServerOptions {
         Self {
             context: None,
             allow_write: false,
+            require_elicitation: false,
+            elicitation_timeout: Duration::from_mins(5),
             allow_secrets: false,
             all_contexts: false,
             connect_timeout: Duration::from_secs(10),
@@ -74,6 +85,8 @@ impl std::fmt::Debug for ServerOptions {
         f.debug_struct("ServerOptions")
             .field("context", &self.context)
             .field("allow_write", &self.allow_write)
+            .field("require_elicitation", &self.require_elicitation)
+            .field("elicitation_timeout", &self.elicitation_timeout)
             .field("allow_secrets", &self.allow_secrets)
             .field("all_contexts", &self.all_contexts)
             .field("connect_timeout", &self.connect_timeout)
@@ -188,32 +201,80 @@ impl McpServer {
         text
     }
 
-    async fn run(&self, name: &str, args: Map<String, Value>) -> Result<String, ToolError> {
-        tokio::time::timeout(
-            self.opts.request_timeout,
-            tools::call(self, name, Value::Object(args)),
-        )
-        .await
-        .map_err(|_| {
-            ToolError::Unavailable(format!(
-                "timed out after {:?}{}",
-                self.opts.request_timeout,
-                if tools::is_write(name) {
-                    "; the change may or may not have been applied"
-                } else {
-                    ""
+    /// `work`, under the request deadline. `changing`: it may alter the cluster.
+    async fn timed<T>(
+        &self,
+        changing: bool,
+        work: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
+        tokio::time::timeout(self.opts.request_timeout, work)
+            .await
+            .map_err(|_| {
+                ToolError::Unavailable(format!(
+                    "timed out after {:?}{}",
+                    self.opts.request_timeout,
+                    if changing {
+                        "; the change may or may not have been applied"
+                    } else {
+                        ""
+                    }
+                ))
+            })?
+    }
+
+    /// Check a write, have the user approve it, then make it. The wait for the
+    /// user is not part of the request deadline.
+    async fn write(
+        &self,
+        request: CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ToolError> {
+        let name = request.name.as_ref();
+        let asker = Asker::of(context);
+        let args = Value::Object(request.arguments.clone().unwrap_or_default());
+        let planned = self
+            .timed(false, tools::plan(self, name, args, asker.is_some()))
+            .await?;
+        if let Some(asker) = asker {
+            match asker
+                .approve(
+                    &planned.prompt,
+                    &planned.what,
+                    &request,
+                    context,
+                    self.opts.elicitation_timeout,
+                )
+                .await
+            {
+                Ok(Approval::Granted) => write::writable(self)?,
+                Ok(Approval::Ask(input)) => return Ok(input.into()),
+                Err(e) => {
+                    (self.opts.audit)(&format!("refused {}: {e}", planned.what));
+                    return Err(e);
                 }
-            ))
-        })?
+            }
+        }
+        let text = self.timed(true, write::run(self, planned)).await?;
+        Ok(self.success(text).into())
+    }
+
+    fn success(&self, text: String) -> CallToolResult {
+        CallToolResult::success(vec![ContentBlock::text(self.cap(text))])
     }
 }
 
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
-        let mode = if self.opts.allow_write {
-            "Mutating tools are enabled and require confirm=true; ask the user before using them."
-        } else {
-            "The server is read-only."
+        let mode = match (self.opts.allow_write, self.opts.require_elicitation) {
+            (false, _) => "The server is read-only.",
+            (true, false) => {
+                "Mutating tools are enabled; ask the user before using them. The client asks the \
+                 user to approve each one, or, if it cannot, pass confirm=true once they agree."
+            }
+            (true, true) => {
+                "Mutating tools are enabled; the user must approve each one in the client, which \
+                 has to support elicitation."
+            }
         };
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -267,7 +328,7 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let name = request.name.as_ref();
         if !tools::definitions(&self.opts)
@@ -284,10 +345,17 @@ impl ServerHandler for McpServer {
                 None,
             ));
         }
-        let result = match self.run(name, request.arguments.unwrap_or_default()).await {
-            Ok(text) => CallToolResult::success(vec![ContentBlock::text(self.cap(text))]),
-            Err(e) => CallToolResult::error(vec![ContentBlock::text(self.cap(e.to_string()))]),
+        let result = if tools::is_write(name) {
+            // Boxed: the handler's future is part of rmcp's serving future.
+            Box::pin(self.write(request, &context)).await
+        } else {
+            let args = Value::Object(request.arguments.unwrap_or_default());
+            Box::pin(self.timed(false, tools::call(self, request.name.as_ref(), args)))
+                .await
+                .map(|text| self.success(text).into())
         };
-        Ok(result.into())
+        Ok(result.unwrap_or_else(|e| {
+            CallToolResult::error(vec![ContentBlock::text(self.cap(e.to_string()))]).into()
+        }))
     }
 }
