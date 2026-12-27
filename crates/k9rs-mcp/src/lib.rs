@@ -2,8 +2,9 @@
 //! k9rs data plane (`k9rs-kube`) and resource engine (`k9rs-resources`).
 //!
 //! The server is **read-only by default**. Mutating tools exist only when
-//! [`ServerOptions::allow_write`] is set and then each call needs
-//! `confirm: true`; Secret values are redacted unless
+//! [`ServerOptions::allow_write`] is set. The user then approves each call
+//! through MCP elicitation; a client that cannot ask needs `confirm: true`
+//! instead, unless [`ServerOptions::require_elicitation`] is set. Secret values are redacted unless
 //! [`ServerOptions::allow_secrets`] is set *and* the call asks for them. One
 //! server talks to exactly one kubeconfig context, chosen at start-up: a
 //! client cannot switch clusters.
@@ -22,6 +23,7 @@
 //! # Ok(()) }
 //! ```
 
+mod approve;
 mod cluster;
 mod error;
 pub mod http;

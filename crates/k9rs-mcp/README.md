@@ -142,6 +142,7 @@ it; a port can be reached by others, so:
 | `--kubeconfig <path or glob>` | `$KUBECONFIG`, else `~/.kube/config` | Repeatable; files are merged. |
 | `--context <name>` | current context | The one cluster this server talks to. |
 | `--allow-write` | off | Offer the mutating tools, unless the k9rs config says [read-only](#safety-model). |
+| `--require-elicitation` | off | Refuse writes unless the client can [ask you](#safety-model). |
 | `--allow-secrets` | off | Let `get_resource` return Secret values. |
 | `--list-all-contexts` | off | Let `list_contexts` show every kubeconfig context, not only the server's. |
 | `--connect-timeout <s>` | 10 | Connecting and API discovery. |
@@ -167,10 +168,10 @@ it; a port can be reached by others, so:
 | `xray` | `kind`, `name`, `namespace?` |
 | `diff_last_applied` | `kind`, `name`, `namespace?` |
 | `can_i` | `verb`, `resource` (`pods`, `pods/exec`), `namespace?` |
-| `scale` ✎ | `kind`, `name`, `namespace`, `replicas`, `confirm` |
-| `restart` ✎ | `kind`, `name`, `namespace`, `confirm` |
-| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm_name?`, `uid?`, `confirm` |
-| `cordon` ✎ | `node`, `uncordon?`, `confirm` |
+| `scale` ✎ | `kind`, `name`, `namespace`, `replicas`, `confirm?` |
+| `restart` ✎ | `kind`, `name`, `namespace`, `confirm?` |
+| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm_name?`, `uid?`, `confirm?` |
+| `cordon` ✎ | `node`, `uncordon?`, `confirm?` |
 
 ✎ only with `--allow-write`.
 
@@ -217,9 +218,23 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
   of the k9s `config.yaml` and per-context files, found as the first-run import
   finds them, is read as a layer below k9rs's own: it applies where k9rs's
   files and `K9RS_READ_ONLY` say nothing. Nothing is written.
-* **`confirm: true`** is required on every mutating call. It is a guard against
-  accidents, not against a determined model: the model supplies the argument.
-  Keep your client's per-tool approval on for the ✎ tools.
+* **You approve every write**, if your client supports MCP
+  [elicitation](https://modelcontextprotocol.io/specification/2025-06-18/client/elicitation)
+  (form mode, declared at `initialize` or, from protocol 2026-07-28, with each
+  request). After its other checks the server has the client ask you, naming the
+  action, context, kind, namespace and name (and the replicas for `scale`).
+  Only an accept goes ahead: decline, cancel, an error or no answer within
+  5 minutes refuses the write and nothing changes. The model's `confirm` is
+  ignored. The wait does not count against `--request-timeout`. From protocol
+  2026-07-28 the question is an `input_required` result that the client answers
+  by repeating the call, so the 5 minutes do not apply. This is only as strong
+  as the client: one that answers by itself approves by itself.
+* **`confirm: true`** is the fallback for clients without elicitation. It is a
+  guard against accidents, not against a determined model: the model supplies
+  the argument. Keep your client's per-tool approval on for the ✎ tools, or
+  start the server with **`--require-elicitation`** to refuse writes from such
+  clients. Over [HTTP](#http-transport), which keeps no session, only clients
+  on protocol 2026-07-28 or later can be asked.
 * **`confirm_name`** must repeat the object's name to delete a namespace, node,
   CRD, persistent volume, cluster role or cluster role binding. It is the same
   list the TUI asks a typed name for.
@@ -227,7 +242,7 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
   it) deletes only that object, not one recreated under the same name since.
   Without it the delete goes by name.
 * **Audit:** each mutating call is written to stderr when requested and again
-  with its outcome.
+  with its outcome, and when the user's approval was asked and not given.
 * **Secrets:** values are shown as `<redacted>`. Seeing them takes both
   `--allow-secrets` and `reveal_secrets: true`. This covers Secret objects only:
   credentials written into ConfigMaps, environment variables, logs, events or

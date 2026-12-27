@@ -7,8 +7,9 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::error::ToolError;
+use crate::read;
 use crate::server::{McpServer, ServerOptions};
-use crate::{read, write};
+use crate::write::{self, Planned};
 
 const WRITE_TOOLS: [&str; 4] = ["scale", "restart", "delete", "cordon"];
 
@@ -37,12 +38,28 @@ pub(crate) async fn call(s: &McpServer, name: &str, a: Value) -> Result<String, 
         "xray" => read::xray(s, args(a)?).await,
         "diff_last_applied" => read::diff_last_applied(s, args(a)?).await,
         "can_i" => read::can_i(s, args(a)?).await,
-        "scale" => write::scale(s, args(a)?).await,
-        "restart" => write::restart(s, args(a)?).await,
-        "delete" => write::delete(s, args(a)?).await,
-        "cordon" => write::cordon(s, args(a)?).await,
-        _ => Err(ToolError::Invalid(format!("unknown tool {name:?}"))),
+        _ => Err(unknown(name)),
     }
+}
+
+/// Check a write and prepare it, without changing anything.
+pub(crate) async fn plan<'a>(
+    s: &'a McpServer,
+    name: &str,
+    a: Value,
+    asks: bool,
+) -> Result<Planned<'a>, ToolError> {
+    match name {
+        "scale" => write::scale(s, args(a)?, asks).await,
+        "restart" => write::restart(s, args(a)?, asks).await,
+        "delete" => write::delete(s, args(a)?, asks).await,
+        "cordon" => write::cordon(s, args(a)?, asks).await,
+        _ => Err(unknown(name)),
+    }
+}
+
+fn unknown(name: &str) -> ToolError {
+    ToolError::Invalid(format!("unknown tool {name:?}"))
 }
 
 fn string(description: &str) -> Value {
@@ -82,7 +99,13 @@ fn tool(
 
 fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
     let [kind, name, ns] = target;
-    let confirm = ("confirm", boolean("Must be true: this changes the cluster"));
+    let confirm = (
+        "confirm",
+        boolean(
+            "Set true once the user agrees to this change. Ignored if the client can ask the \
+             user itself (MCP elicitation)",
+        ),
+    );
     [
         tool(
             "scale",
@@ -94,13 +117,13 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
                 ("replicas", integer("Desired replicas")),
                 confirm.clone(),
             ],
-            &["kind", "name", "namespace", "replicas", "confirm"],
+            &["kind", "name", "namespace", "replicas"],
         ),
         tool(
             "restart",
             "Rolling restart of a deployment, statefulset or daemonset",
             &[kind.clone(), name.clone(), ns.clone(), confirm.clone()],
-            &["kind", "name", "namespace", "confirm"],
+            &["kind", "name", "namespace"],
         ),
         tool(
             "delete",
@@ -125,7 +148,7 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
                 ),
                 confirm.clone(),
             ],
-            &["kind", "name", "confirm"],
+            &["kind", "name"],
         ),
         tool(
             "cordon",
@@ -135,7 +158,7 @@ fn write_definitions(target: &[(&str, Value); 3]) -> [Tool; 4] {
                 ("uncordon", boolean("Make the node schedulable again")),
                 confirm.clone(),
             ],
-            &["node", "confirm"],
+            &["node"],
         ),
     ]
 }

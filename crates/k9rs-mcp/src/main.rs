@@ -26,6 +26,10 @@ struct Cli {
     /// Offer the scale, restart, delete and cordon tools.
     #[arg(long)]
     allow_write: bool,
+    /// Refuse changes unless the client can ask you to approve each one (MCP
+    /// elicitation). Without it such clients only send `confirm: true`.
+    #[arg(long)]
+    require_elicitation: bool,
     /// Allow revealing Secret values on request.
     #[arg(long)]
     allow_secrets: bool,
@@ -79,6 +83,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let opts = ServerOptions {
         context: cli.context,
         allow_write: cli.allow_write,
+        require_elicitation: cli.require_elicitation,
         allow_secrets: cli.allow_secrets,
         all_contexts: cli.list_all_contexts,
         connect_timeout: Duration::from_secs(cli.connect_timeout),
