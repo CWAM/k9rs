@@ -6,6 +6,8 @@ decisions are in [docs/adr/](docs/adr/).
 ## Licensing
 
 k9rs is dual-licensed **Unlicense OR MIT** ([ADR-0009](docs/adr/0009-license.md)).
+If you copy or translate code or data from another project, say so in a header at
+the item (project, path, version, licence) and add it to [NOTICE](NOTICE).
 Contributions are accepted under the same terms (inbound = outbound): by opening
 a pull request you agree your work may be used under either licence. Do not copy
 code from GPL/AGPL projects. k9s itself is Apache-2.0: you may read it for

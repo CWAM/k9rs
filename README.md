@@ -226,5 +226,28 @@ Command-line flags win over variables, and variables over `config.yaml`.
 ## License
 
 Dual-licensed under the [Unlicense](UNLICENSE) or [MIT](LICENSE-MIT), at your
-option (same as ripgrep). See [COPYING](COPYING) and
-[ADR-0009](docs/adr/0009-license.md).
+option (same as ripgrep), except for the parts derived from Apache-2.0 projects,
+which stay [Apache-2.0](LICENSE-APACHE) and are listed in [NOTICE](NOTICE). See
+[COPYING](COPYING) and [ADR-0009](docs/adr/0009-license.md).
+
+## Credits and sources
+
+- [k9s](https://github.com/derailed/k9s) (Apache-2.0) is the model for the design
+  and the behaviour: views, columns, keys and configuration formats. The built-in
+  columns and the functions that fill them are ported from its Go renderers, and
+  its sample skins and plugins are vendored as test data.
+- [kubectl](https://github.com/kubernetes/kubectl) (Apache-2.0): the `describe`
+  layout is derived from its describers; edit, drain, debug profiles and copy
+  follow its behaviour. Ages are formatted as
+  [apimachinery](https://github.com/kubernetes/apimachinery) does (ported).
+- [ripgrep](https://github.com/BurntSushi/ripgrep) and
+  [bat](https://github.com/sharkdp/bat): smart-case filtering, the licensing
+  scheme, syntax highlighting and diff gutters follow their patterns. No code of
+  theirs is copied.
+- Lens and other Kubernetes tools inspired features; see
+  [the comparison](docs/research/lens-and-competitors.md).
+- Test and development files from
+  [metrics-server](https://github.com/kubernetes-sigs/metrics-server) and the
+  [Kubernetes API](https://github.com/kubernetes/api), and the syntax definitions
+  bundled with [syntect](https://github.com/trishume/syntect)
+  ([THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)).
