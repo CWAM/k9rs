@@ -717,9 +717,14 @@ fn back_up(path: &Path) -> Result<PathBuf, String> {
     Ok(to)
 }
 
+/// `~/` and the rest of the path with `/` between its parts on every platform
+/// (Windows takes `/` too), so a config file does not mix `~/` and `\`.
 fn abbreviate(p: &Path, home: Option<&Path>) -> String {
     match home.and_then(|h| p.strip_prefix(h).ok()) {
-        Some(rel) => format!("~/{}", rel.display()),
+        Some(rel) => {
+            let parts: Vec<_> = rel.iter().map(|c| c.to_string_lossy()).collect();
+            format!("~/{}", parts.join("/"))
+        }
         None => p.display().to_string(),
     }
 }

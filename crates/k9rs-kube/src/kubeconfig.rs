@@ -444,13 +444,19 @@ mod tests {
     fn relative_paths_are_relative_to_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("kc.yaml");
+        // A command is relative to the file only when it holds this platform's
+        // separator (kube-client, like kubectl): `./bin/login` on Unix,
+        // `.\bin\login` on Windows.
+        let login = format!(".{0}bin{0}login", std::path::MAIN_SEPARATOR);
         std::fs::write(
             &p,
-            "apiVersion: v1\nkind: Config\n\
-             clusters:\n- name: c\n  cluster:\n    server: https://c\n    certificate-authority: ca.crt\n\
-             users:\n- name: u\n  user:\n    client-certificate: c.crt\n    client-key: c.key\n    tokenFile: t\n\
-             - name: e\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: ./bin/login\n\
-             - name: bare\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: aws\n",
+            format!(
+                "apiVersion: v1\nkind: Config\n\
+                 clusters:\n- name: c\n  cluster:\n    server: https://c\n    certificate-authority: ca.crt\n\
+                 users:\n- name: u\n  user:\n    client-certificate: c.crt\n    client-key: c.key\n    tokenFile: t\n\
+                 - name: e\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: '{login}'\n\
+                 - name: bare\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      command: aws\n"
+            ),
         )
         .unwrap();
         let kc = Kubeconfigs::load(&[p]).unwrap();
@@ -463,7 +469,7 @@ mod tests {
         assert_eq!(u.client_key, Some(at("c.key")));
         assert_eq!(u.token_file, Some(at("t")));
         let command = |i: usize| user(i).exec.unwrap().command.unwrap();
-        assert_eq!(command(1), at("./bin/login"));
+        assert_eq!(command(1), at(&login));
         assert_eq!(command(2), "aws", "looked up in PATH");
     }
 

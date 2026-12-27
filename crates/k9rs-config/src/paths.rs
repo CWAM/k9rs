@@ -235,10 +235,12 @@ mod tests {
         let e = Env::new(Os::Linux, "/h");
         assert_eq!(config_dir_in(&e), Some("/h/.config/k9rs".into()));
         assert_eq!(state_dir_in(&e), Some("/h/.local/state/k9rs".into()));
+        // Absolute where the test runs: `/x` has no drive on Windows.
+        let x = if cfg!(windows) { r"C:\x" } else { "/x" };
         let e = e
-            .with_var("XDG_CONFIG_HOME", "/x")
+            .with_var("XDG_CONFIG_HOME", x)
             .with_var("XDG_STATE_HOME", "rel");
-        assert_eq!(config_dir_in(&e), Some("/x/k9rs".into()));
+        assert_eq!(config_dir_in(&e), Some(Path::new(x).join("k9rs")));
         assert_eq!(state_dir_in(&e), Some("/h/.local/state/k9rs".into()));
         let mac = Env::new(Os::MacOs, "/Users/me");
         assert_eq!(

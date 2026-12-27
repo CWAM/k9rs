@@ -8,6 +8,7 @@ use k9rs_config::import::{
     Action, ChangeKind, ImportLock, ItemKind, KubeconfigVia, apply_import, diff_since_lock,
     discover, plan_import,
 };
+use k9rs_config::paths::config_dir_in;
 use k9rs_config::{Env, K9rsConfig, Os};
 use tempfile::TempDir;
 
@@ -274,7 +275,8 @@ fn legacy_dot_k9s_with_config_yml() {
 
 #[test]
 fn kubeconfig_env_list_and_kube_dir_filtering() {
-    let sb = sandbox(Os::Linux);
+    // The host's own OS: `$KUBECONFIG` holds real paths, split as there.
+    let sb = sandbox(Os::current());
     let a = sb.home.join("a.kubeconfig");
     let b = sb.home.join("b.kubeconfig");
     write(&a, KUBECONFIG);
@@ -301,32 +303,26 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
     let plain = sb.home.join("plain.yaml");
     write(&plain, "foo: bar\n");
 
-    let kc = format!(
-        "{}:{}:{}:{}",
-        a.display(),
-        b.display(),
-        plain.display(),
-        sb.home.join("missing").display()
-    );
-    let env = sb.env.clone().with_var("KUBECONFIG", kc);
+    let kc = std::env::join_paths([&a, &b, &plain, &sb.home.join("missing")]).unwrap();
+    let env = sb.env.clone().with_var("KUBECONFIG", kc.to_string_lossy());
     let d = discover(&env);
     let paths: Vec<_> = d
         .kubeconfigs
         .iter()
-        .map(|k| k.path.strip_prefix(&sb.home).unwrap().display().to_string())
+        .map(|k| k.path.strip_prefix(&sb.home).unwrap().to_path_buf())
         .collect();
-    assert_eq!(
-        paths,
-        [
-            "a.kubeconfig",
-            "b.kubeconfig",
-            ".kube/config",
-            ".kube/config-eks",
-            ".kube/prod.yaml",
-            ".kube/staging.yml"
-        ],
-        "{paths:?}"
-    );
+    let want: Vec<_> = [
+        "a.kubeconfig",
+        "b.kubeconfig",
+        ".kube/config",
+        ".kube/config-eks",
+        ".kube/prod.yaml",
+        ".kube/staging.yml",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
+    assert_eq!(paths, want);
     assert_eq!(d.kubeconfigs[0].via, KubeconfigVia::EnvVar);
     assert_eq!(d.kubeconfigs[2].via, KubeconfigVia::Default);
     // listed in KUBECONFIG but not a kubeconfig → warning
@@ -341,7 +337,7 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
     );
     let rep = apply_import(&plan, &with_kubeconfigs(&plan));
     assert!(rep.failed.is_empty());
-    let cfg = K9rsConfig::load_dir(Some(&sb.home.join(".config/k9rs"))).config;
+    let cfg = K9rsConfig::load_dir(Some(&config_dir_in(&sb.env).unwrap())).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
     assert!(
         cfg.k9rs
@@ -353,14 +349,14 @@ fn kubeconfig_env_list_and_kube_dir_filtering() {
     assert_eq!(cfg.k9rs.kubeconfigs[0], "~/.kube/config");
     assert_eq!(cfg.k9rs.kubeconfigs[5], "~/b.kubeconfig");
     assert!(plan.default_selection().is_empty());
-    let all = fs::read_to_string(sb.home.join(".config/k9rs/config.yaml")).unwrap();
+    let all = fs::read_to_string(config_dir_in(&sb.env).unwrap().join("config.yaml")).unwrap();
     assert!(!all.contains("SECRET-TOKEN"));
-    assert!(!sb.home.join(".config/k9rs/.kube").exists());
+    assert!(!config_dir_in(&sb.env).unwrap().join(".kube").exists());
 
     // re-import is idempotent (no duplicates)
     let rep = apply_import(&plan, &with_kubeconfigs(&plan));
     assert!(rep.failed.is_empty());
-    let cfg = K9rsConfig::load_dir(Some(&sb.home.join(".config/k9rs"))).config;
+    let cfg = K9rsConfig::load_dir(Some(&config_dir_in(&sb.env).unwrap())).config;
     assert_eq!(cfg.k9rs.kubeconfigs.len(), 6);
 }
 

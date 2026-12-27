@@ -39,7 +39,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@nextest
       - name: test
-        run: cargo nextest run --workspace
+        # Every failure in one run: by default nextest stops at the first.
+        run: cargo nextest run --workspace --no-fail-fast
       - name: doc tests
         run: cargo test --workspace --doc
       - name: doc
