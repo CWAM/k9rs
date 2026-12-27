@@ -33,6 +33,16 @@ metadata:
   annotations:
     kubectl.kubernetes.io/last-applied-configuration: '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"applied","namespace":"default"},"data":{"colour":"red"}}'
 data: {colour: blue}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hostile
+  namespace: default
+  annotations:
+    k9rs.fake/log-line: "a\x1b]0;x\x07b\u202e\u009bc\u200b"
+    note: "n\x1b\u202e"
+spec: {containers: [{name: app, image: busybox}]}
 "#;
 
 /// Secret values from the fixtures, in every encoding they appear in.
@@ -436,6 +446,37 @@ async fn get_describe_events_logs() {
         .await
         .unwrap_err();
     assert!(e.contains("nope"), "{e}");
+}
+
+#[tokio::test]
+async fn control_and_bidi_characters_come_back_visible() {
+    let mut f = start(&[], ServerOptions::default()).await;
+    let c = &mut f.client;
+
+    let logs = c
+        .ok("get_logs", json!({"pod": "hostile", "tail_lines": 1}))
+        .await;
+    assert_eq!(logs, "a<U+001B>]0;x<U+0007>b<U+202E><U+009B>c<U+200B>\n");
+
+    for format in ["yaml", "json"] {
+        let got = c
+            .ok(
+                "get_resource",
+                json!({"kind": "pod", "name": "hostile", "format": format}),
+            )
+            .await;
+        assert!(got.contains("n<U+001B><U+202E>"), "{got}");
+    }
+    let listed = c
+        .json("list_resources", json!({"kind": "pods", "format": "json"}))
+        .await;
+    assert!(listed.to_string().contains("n<U+001B><U+202E>"), "{listed}");
+
+    let described = c
+        .ok("describe", json!({"kind": "pod", "name": "hostile"}))
+        .await;
+    assert!(described.contains("<U+202E>"), "{described}");
+    assert!(!described.contains(['\x1b', '\u{202e}']), "{described}");
 }
 
 #[tokio::test]

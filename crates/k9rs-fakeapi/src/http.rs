@@ -1246,8 +1246,15 @@ impl Ctx<'_> {
             .pointer("/metadata/annotations/k9rs.fake~1log-format")
             .and_then(Value::as_str)
             == Some("json");
+        // Every line is this text, for tests of what a hostile log does.
+        let fixed = pod
+            .pointer("/metadata/annotations/k9rs.fake~1log-line")
+            .and_then(Value::as_str)
+            .map(String::from);
         let line = move |label: &str, i, back| {
-            if json {
+            if let Some(text) = &fixed {
+                format!("{text}\n")
+            } else if json {
                 json_log_line(i, stamps, back)
             } else {
                 log_line(label, i, stamps, back)

@@ -1,10 +1,12 @@
 //! The MCP server: options, lifecycle and request dispatch.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use k9rs_config::Env;
+use k9rs_core::escape_untrusted;
 use k9rs_kube::{ClusterSession, ConnectOptions, Kubeconfigs};
 use k9rs_resources::Registry;
 use rmcp::ErrorData;
@@ -165,8 +167,13 @@ impl McpServer {
             .or_else(|| self.kubeconfigs.current_context())
     }
 
-    /// Cut `text` to the response limit on a character boundary.
+    /// Make `text` fit to return: control, bidi and zero-width characters
+    /// visible (see [`k9rs_core::text`]), then cut to the response limit on a
+    /// character boundary. Every result and error passes through here.
     pub(crate) fn cap(&self, mut text: String) -> String {
+        if let Cow::Owned(visible) = escape_untrusted(&text) {
+            text = visible;
+        }
         let max = self.opts.max_response_bytes;
         if text.len() > max {
             let mut end = max;
