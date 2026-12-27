@@ -205,7 +205,7 @@ impl Quantity {
     /// Multiply by 100 for "% of request/limit".
     #[allow(clippy::cast_precision_loss)]
     pub fn ratio(self, denom: Self) -> Option<f64> {
-        (denom.0 != 0).then(|| self.0 as f64 / denom.0 as f64)
+        (denom.0 != 0).then_some(self.0 as f64 / denom.0 as f64)
     }
 
     /// [`ratio`](Self::ratio) × 100, i.e. the percentage of `denom`.

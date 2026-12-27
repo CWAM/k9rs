@@ -230,19 +230,20 @@ async fn connect_validates_context_and_times_out_on_dead_server() {
 }
 
 #[tokio::test]
-async fn dedicated_subscribe_reports_reconnecting_on_error() {
+async fn a_failing_watch_reports_reconnecting() {
     use k9rs_core::{ConnState, Scope, WatchEvent};
     let (client, handle) = mock_client();
     let _s = FakeServer::spawn(handle, |_| Reply::status(500, "InternalError", "boom"));
     let session = ClusterSession::from_client(client);
-    let mut sub = session.subscribe(&Gvr::pods(), &Scope::AllNamespaces);
+    let mut sub = session
+        .reflectors()
+        .subscribe(&Gvr::pods(), &Scope::AllNamespaces);
     assert_eq!(
-        sub.rx.recv().await,
+        sub.recv().await,
         Some(WatchEvent::Status(ConnState::Connecting))
     );
-    assert_eq!(sub.rx.recv().await, Some(WatchEvent::Init));
     assert_eq!(
-        sub.rx.recv().await,
+        sub.recv().await,
         Some(WatchEvent::Status(ConnState::Reconnecting { attempt: 1 }))
     );
 }

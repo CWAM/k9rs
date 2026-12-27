@@ -129,6 +129,10 @@ opt-level = 3
 # `dist plan` shows what a release would contain; `.github/workflows/release.yml`
 # is generated from this section by `dist generate`.
 [workspace.metadata.dist]
+# release.yml is kept by hand after generation: cargo-dist 0.34 writes
+# actions/checkout@v6, and this SHA-256 repository needs @v7. To regenerate it,
+# see docs/RELEASING.md ("Changing the release workflow").
+allow-dirty = ["ci"]
 cargo-dist-version = "0.34.0"
 ci = ["github"]
 pr-run-mode = "plan"

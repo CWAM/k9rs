@@ -11,7 +11,9 @@ async fn custom_resource_is_listed() {
     };
     let session = ClusterSession::from_client(client);
     let gvr = Gvr::new("e2e.k9rs.dev", "v1", "widgets");
-    let mut sub = session.subscribe(&gvr, &Scope::Namespace(NS.into()));
+    let mut sub = session
+        .reflectors()
+        .subscribe(&gvr, &Scope::Namespace(NS.into()));
     let snap = initial_snapshot(&mut sub, TIMEOUT)
         .await
         .expect("initial list");

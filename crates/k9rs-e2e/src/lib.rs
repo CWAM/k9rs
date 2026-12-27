@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use k9rs_core::{ConnState, WatchEvent};
-use k9rs_kube::Subscription;
+use k9rs_kube::SharedSubscription;
 use kube::Client;
 use kube::config::{AuthInfo, Config, KubeConfigOptions, Kubeconfig};
 use serde_json::Value;
@@ -110,14 +110,14 @@ impl Snapshot {
 /// A descriptive message on timeout, closed stream or `Failed`/`Forbidden` status. The message includes the
 /// events seen so far to ease debugging.
 pub async fn initial_snapshot(
-    sub: &mut Subscription,
+    sub: &mut SharedSubscription,
     timeout: Duration,
 ) -> Result<Snapshot, String> {
     let mut snap = Snapshot::default();
     let mut seen = Vec::new();
     let fut = async {
         loop {
-            match sub.rx.recv().await {
+            match sub.recv().await {
                 Some(WatchEvent::InitApply(o)) => snap.objects.push(o),
                 Some(WatchEvent::InitDone) => return Ok(()),
                 Some(WatchEvent::Init) => snap.objects.clear(),
@@ -153,13 +153,13 @@ pub async fn initial_snapshot(
 /// # Errors
 /// A message naming `what` on timeout or when the stream closes.
 pub async fn next_matching(
-    sub: &mut Subscription,
+    sub: &mut SharedSubscription,
     timeout: Duration,
     what: &str,
     mut pred: impl FnMut(&WatchEvent) -> bool,
 ) -> Result<WatchEvent, String> {
     let fut = async {
-        while let Some(ev) = sub.rx.recv().await {
+        while let Some(ev) = sub.recv().await {
             if pred(&ev) {
                 return Ok(ev);
             }

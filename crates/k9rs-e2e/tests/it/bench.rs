@@ -19,7 +19,9 @@ async fn all_pods_first_snapshot() {
     let rss_before = rss_kib();
     let session = ClusterSession::from_client(client);
     let started = Instant::now();
-    let mut sub = session.subscribe(&Gvr::core("v1", "pods"), &Scope::AllNamespaces);
+    let mut sub = session
+        .reflectors()
+        .subscribe(&Gvr::core("v1", "pods"), &Scope::AllNamespaces);
     let snap = initial_snapshot(&mut sub, Duration::from_mins(10))
         .await
         .expect("first snapshot");

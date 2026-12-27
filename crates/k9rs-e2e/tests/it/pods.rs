@@ -17,7 +17,9 @@ async fn initial_snapshot_has_fixture_pods() {
         return;
     };
     let session = ClusterSession::from_client(client);
-    let mut sub = session.subscribe(&pods(), &Scope::Namespace(NS.into()));
+    let mut sub = session
+        .reflectors()
+        .subscribe(&pods(), &Scope::Namespace(NS.into()));
     let snap = initial_snapshot(&mut sub, TIMEOUT)
         .await
         .expect("initial list");
@@ -36,7 +38,9 @@ async fn apply_and_delete_events_are_observed() {
         return;
     };
     let session = ClusterSession::from_client(client.clone());
-    let mut sub = session.subscribe(&pods(), &Scope::Namespace(NS.into()));
+    let mut sub = session
+        .reflectors()
+        .subscribe(&pods(), &Scope::Namespace(NS.into()));
     initial_snapshot(&mut sub, TIMEOUT)
         .await
         .expect("initial list");

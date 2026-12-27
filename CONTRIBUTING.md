@@ -16,7 +16,10 @@ the item (project, path, version, licence) and add it to [NOTICE](NOTICE).
 ## Getting set up
 
 * Rust stable. MSRV is **1.95** (set in `Cargo.toml`; there is deliberately no
-  `rust-toolchain.toml`, so your installed stable is used).
+  `rust-toolchain.toml`, so your installed stable is used). CI pins its
+  toolchain (currently **1.97**, in `.github/workflows/ci.yml`) so that a new
+  Rust release cannot turn CI red with lints nobody has seen; bump it on purpose,
+  in its own commit, and fix what the new clippy reports.
 * Optional: `cargo-nextest`, `cargo-insta`, `cargo-deny`, `cargo-machete`, Node (for `jscpd`).
 
 ### Parallel work in several worktrees

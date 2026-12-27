@@ -3,12 +3,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
-use k9rs_core::{ConnState, Gvr, Scope, WatchEvent};
+use k9rs_core::WatchEvent;
 use kube::Client;
 use kube::config::{ExecInteractiveMode, KubeConfigOptions, Kubeconfig};
-use kube::runtime::{WatchStreamExt, watcher};
 use tokio::sync::mpsc;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::task::JoinHandle;
@@ -17,7 +15,6 @@ use crate::error::{Error, Result};
 use crate::kubeconfig::Kubeconfigs;
 use crate::reflector::{ReflectorConfig, ReflectorManager};
 use crate::swap::{ClientSwapper, is_auth_error};
-use crate::util::{convert_event, dynamic_api};
 
 /// Version information reported by the API server's `/version` endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,36 +216,6 @@ impl ClusterSession {
     /// The shared watch manager of this session.
     pub fn reflectors(&self) -> &ReflectorManager {
         &self.reflectors
-    }
-
-    /// Start a dedicated (unshared) watch of `gvr` in `scope`. Prefer
-    /// [`ReflectorManager::subscribe`], which shares one watch between views.
-    pub fn subscribe(&self, gvr: &Gvr, scope: &Scope) -> Subscription {
-        let (tx, rx) = mpsc::channel(1024);
-        let api = dynamic_api(self.client.clone(), gvr, scope);
-        let task = tokio::spawn(async move {
-            let _ = tx.send(WatchEvent::Status(ConnState::Connecting)).await;
-            let stream = watcher(api, watcher::Config::default()).default_backoff();
-            futures::pin_mut!(stream);
-            let mut failures = 0u32;
-            while let Some(item) = stream.next().await {
-                let event = match item {
-                    Ok(ev) => {
-                        failures = 0;
-                        convert_event(ev)
-                    }
-                    Err(e) => {
-                        failures += 1;
-                        tracing::warn!(error = %e, "watch error");
-                        WatchEvent::Status(ConnState::Reconnecting { attempt: failures })
-                    }
-                };
-                if tx.send(event).await.is_err() {
-                    break; // subscriber gone
-                }
-            }
-        });
-        Subscription { rx, task }
     }
 }
 

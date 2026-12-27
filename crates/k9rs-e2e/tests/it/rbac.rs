@@ -45,7 +45,9 @@ async fn namespaced_watch_works_with_restricted_token() {
     let Some(session) = restricted_session().await else {
         return;
     };
-    let mut sub = session.subscribe(&Gvr::core("v1", "pods"), &Scope::Namespace(NS.into()));
+    let mut sub = session
+        .reflectors()
+        .subscribe(&Gvr::core("v1", "pods"), &Scope::Namespace(NS.into()));
     let snap = initial_snapshot(&mut sub, TIMEOUT)
         .await
         .expect("namespaced list allowed");
@@ -60,7 +62,9 @@ async fn cluster_wide_watch_degrades_with_restricted_token() {
     let Some(session) = restricted_session().await else {
         return;
     };
-    let mut sub = session.subscribe(&Gvr::core("v1", "pods"), &Scope::AllNamespaces);
+    let mut sub = session
+        .reflectors()
+        .subscribe(&Gvr::core("v1", "pods"), &Scope::AllNamespaces);
     let res = initial_snapshot(&mut sub, Duration::from_secs(15)).await;
     let err = res.expect_err("cluster-wide pod list must be forbidden for the restricted SA");
     assert!(

@@ -26,7 +26,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned so a new Rust release cannot fail CI with lints nobody has seen
+      # yet. Bump it on purpose (and fix what the new clippy reports) in its own
+      # commit; see CONTRIBUTING.md.
+      - uses: dtolnay/rust-toolchain@1.97
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -82,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97
       - uses: Swatinem/rust-cache@v2
       - name: completions and man pages
         run: |
@@ -96,8 +99,14 @@ jobs:
           tool: cargo-dist@0.34.0
       - name: dist plan (checks the release configuration)
         run: dist plan --output-format=json > /dev/null
-      - name: release workflow is up to date
-        run: dist generate --mode ci --check
+      - name: release workflow is up to date (apart from the checkout@v7 hand edit)
+        run: |
+          cp .github/workflows/release.yml "$RUNNER_TEMP/release.yml"
+          sed -i '/^allow-dirty = \["ci"\]$/d' Cargo.toml
+          dist generate --mode ci
+          sed -i 's#actions/checkout@v6#actions/checkout@v7#' .github/workflows/release.yml
+          git checkout -- Cargo.toml
+          diff -u "$RUNNER_TEMP/release.yml" .github/workflows/release.yml
 
   scale:
     # Regression guard at 20k pods against the fake API (docs/performance.md).
@@ -107,7 +116,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask bench --fake --guard
 
@@ -126,7 +135,7 @@ jobs:
     # (take the exact image tags from the kind release notes).
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.97
       - uses: Swatinem/rust-cache@v2
       - name: install kind (binary only)
         uses: helm/kind-action@v1
