@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
-PackageIdentifier: K9rs.K9rs
+PackageIdentifier: cwam.k9rs
 PackageVersion: 0.0.1
 PackageLocale: en-US
 Publisher: k9rs contributors
-PublisherUrl: https://github.com/k9rs
-PublisherSupportUrl: https://github.com/k9rs/k9rs/issues
+PublisherUrl: https://github.com/cwam
+PublisherSupportUrl: https://github.com/cwam/k9rs/issues
 PackageName: k9rs
-PackageUrl: https://github.com/k9rs/k9rs
+PackageUrl: https://github.com/cwam/k9rs
 License: Unlicense OR MIT
 ShortDescription: A Kubernetes terminal UI, a Rust rewrite of k9s.
 Moniker: k9rs

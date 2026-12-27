@@ -1,5 +1,17 @@
 [graph]
 all-features = true
+# Check only what the release builds (Cargo.toml `[workspace.metadata.dist]`):
+# crates that other platforms pull in (wasm32, Android, ...) are never compiled
+# into k9rs, so their licences do not apply to what we ship.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
 
 [advisories]
 version = 2
@@ -23,11 +35,10 @@ allow = [
 confidence-threshold = 0.9
 # Permissive licences allowed only for the crates that need them.
 exceptions = [
-    # Boost: the Windows clipboard backend of `arboard`.
+    # Boost Software License: the Windows clipboard backend of `arboard`, built
+    # only for Windows. Permissive, no conditions on binaries.
     { crate = "clipboard-win", allow = ["BSL-1.0"] },
     { crate = "error-code", allow = ["BSL-1.0"] },
-    # The Mozilla root certificates, which are data.
-    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [bans]

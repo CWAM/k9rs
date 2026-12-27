@@ -14,7 +14,7 @@ config and run `dist generate --mode ci`.
   `cargo install cargo-dist --version 0.34.0 --locked`
 - `git-cliff` for the changelog: `cargo install git-cliff --locked`
 - A crates.io token (`cargo login`) with publish rights for the crates below.
-- The `HOMEBREW_TAP_TOKEN` repository secret: a token with write access to the tap (`k9rs/homebrew-tap`, a placeholder until the tap is created).
+- The `HOMEBREW_TAP_TOKEN` repository secret: a token with write access to the tap (`cwam/homebrew-tap`, a placeholder until the tap is created).
 
 ## Checklist
 

@@ -24,23 +24,22 @@ source (Nix, crates.io, Docker).
 
 ## 0. Before anything: where the code lives
 
-Every packaging file says `https://github.com/k9rs/k9rs`. That is a
-placeholder that nobody here has claimed: whoever owns it controls what those
-URLs serve. **Claim the owner (or change it) before the repository, the README
-commands or any package is published.** Do it first also because hashes and
-URLs depend on it:
+The project lives in the **`cwam`** GitHub organization: `https://github.com/cwam/k9rs`
+(decided 2026-12-26). Every packaging file, the crate metadata, the release workflow
+and the README already use it, as do the Homebrew tap `cwam/homebrew-tap`, the
+container image `ghcr.io/cwam/k9rs` and the winget id `cwam.k9rs`.
 
-- **A GitHub organization `k9rs`** (free; github.com → your avatar → *Your
-  organizations* → *New organization*), so the URLs stay as they are. Or
-- **your own account**: replace `k9rs/k9rs` with `<you>/k9rs` everywhere
-  (`grep -rn "k9rs/k9rs\|k9rs/homebrew-tap" --exclude-dir=target .`), then run
-  `dist generate --mode ci` (install it as in section 2) so `release.yml` picks up
-  the new tap.
+1. Create the empty repository `cwam/k9rs` (public) and push `main` to it:
+   `git remote add origin git@github.com:cwam/k9rs.git && git push -u origin main`.
+2. In the repository settings, allow GitHub Actions to create releases
+   (Settings → Actions → General → Workflow permissions: *Read and write*).
+3. Claim the other names before announcing anything (whoever holds a name
+   controls what it serves): the crates (section 4), the AUR package (section 6)
+   and the winget id (section 8). `k9rs` and `k9rs-core` were still free on
+   crates.io on 2026-12-26.
 
-Push the repository there. The release workflow is already in
-`.github/workflows/release.yml`; nothing else is needed for GitHub releases.
-Replace `<owner>` in the README's install table with the real owner once the
-first release exists.
+The release workflow is already in `.github/workflows/release.yml`; nothing else
+is needed for GitHub releases.
 
 ## 1. Secrets, tokens and keys you will create
 
@@ -87,16 +86,16 @@ step 2), and back to `0.0.1` for the real release.
 ## 3. Homebrew (your own tap)
 
 A *tap* is just a GitHub repository whose name starts with `homebrew-`. Users
-run `brew install k9rs/tap/k9rs`; brew clones `github.com/k9rs/homebrew-tap`
+run `brew install cwam/tap/k9rs`; brew clones `github.com/cwam/homebrew-tap`
 and reads `Formula/k9rs.rb`. cargo-dist writes that file for you on each
 release.
 
 1. Create an empty public repository `homebrew-tap` under the same owner
-   (`k9rs/homebrew-tap`). Add a README; it must have at least one commit.
+   (`cwam/homebrew-tap`). Add a README; it must have at least one commit.
 2. Create the token. Fine-grained is safer:
    GitHub → Settings → Developer settings → Personal access tokens →
    *Fine-grained tokens* → *Generate new token*.
-   - Resource owner: the owner of the tap (the `k9rs` org, or you).
+   - Resource owner: the `cwam` organization.
    - Repository access: *Only select repositories* → `homebrew-tap`.
    - Permissions → Repository → **Contents: Read and write**.
    - Expiration: up to a year; put a reminder in your calendar to renew it.
@@ -106,9 +105,9 @@ release.
    *Personal access tokens*.
 3. In the **k9rs** repository: Settings → Secrets and variables → Actions →
    *New repository secret*. Name `HOMEBREW_TAP_TOKEN`, value the token.
-   With the GitHub CLI: `gh secret set HOMEBREW_TAP_TOKEN -R k9rs/k9rs`.
+   With the GitHub CLI: `gh secret set HOMEBREW_TAP_TOKEN -R cwam/k9rs`.
 4. Release. The `publish-homebrew-formula` job commits `Formula/k9rs.rb`.
-5. Test: `brew install k9rs/tap/k9rs && k9rs --version`.
+5. Test: `brew install cwam/tap/k9rs && k9rs --version`.
 
 ### Later: homebrew-core
 
@@ -200,7 +199,7 @@ The first push creates the package. Users install it with an AUR helper:
 Two separate things:
 
 - **The flake in this repo** (`packaging/nix/flake.nix`). Anyone with Nix can
-  run `nix run github:k9rs/k9rs?dir=packaging/nix`. You only keep its source
+  run `nix run github:cwam/k9rs?dir=packaging/nix`. You only keep its source
   hash right. After tagging:
   1. Set `version`.
   2. Build once with `hash = pkgs.lib.fakeHash;`. Nix fails and prints the real
@@ -234,13 +233,13 @@ Microsoft's bots validate and scan each PR, then it is merged.
 2. First release: `wingetcreate new <url of k9rs-x86_64-pc-windows-msvc.zip>`
    and answer the prompts (the files in `packaging/winget/` show the answers),
    or copy those files, set `InstallerSha256`, and `wingetcreate submit`.
-3. Later releases: `wingetcreate update K9rs.K9rs --version X.Y.Z --urls <zip url> --submit --token <github token>`.
+3. Later releases: `wingetcreate update cwam.k9rs --version X.Y.Z --urls <zip url> --submit --token <github token>`.
 4. The first PR asks you to sign Microsoft's contributor licence agreement (a
    bot comment with a link). Bots then add labels; `Validation-Completed`
    means it will be merged. Fix anything a bot flags within 10 days or the PR
    is closed.
 
-Users then run `winget install K9rs.K9rs`.
+Users then run `winget install cwam.k9rs`.
 
 ## 9. Docker
 
@@ -249,8 +248,8 @@ not published by CI yet. The free option is GitHub Container Registry:
 
 ```sh
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u <you> --password-stdin   # token with write:packages
-docker build -f packaging/Dockerfile -t ghcr.io/k9rs/k9rs:X.Y.Z .
-docker push ghcr.io/k9rs/k9rs:X.Y.Z
+docker build -f packaging/Dockerfile -t ghcr.io/cwam/k9rs:X.Y.Z .
+docker push ghcr.io/cwam/k9rs:X.Y.Z
 ```
 
 Then make the package public (GitHub → the org → *Packages* → k9rs →

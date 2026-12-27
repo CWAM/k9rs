@@ -8,7 +8,7 @@ version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
 license = "Unlicense OR MIT"
-repository = "https://github.com/k9rs/k9rs"
+repository = "https://github.com/cwam/k9rs"
 authors = ["k9rs contributors"]
 
 [workspace.dependencies]
@@ -135,7 +135,7 @@ pr-run-mode = "plan"
 installers = ["shell", "powershell", "homebrew"]
 # PLACEHOLDER tap: create this repository and give the release workflow a
 # `HOMEBREW_TAP_TOKEN` secret with write access before the first tagged release.
-tap = "k9rs/homebrew-tap"
+tap = "cwam/homebrew-tap"
 publish-jobs = ["homebrew"]
 targets = [
     "x86_64-unknown-linux-gnu",

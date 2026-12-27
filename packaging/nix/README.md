@@ -6,7 +6,7 @@ source from the GitHub tag `v<version>`.
 To publish or use it:
 
 1. Tag the release (see docs/RELEASING.md) so `v<version>` exists on GitHub.
-2. Get the source hash: `nix-prefetch-url --unpack https://github.com/k9rs/k9rs/archive/refs/tags/v<version>.tar.gz`,
+2. Get the source hash: `nix-prefetch-url --unpack https://github.com/cwam/k9rs/archive/refs/tags/v<version>.tar.gz`,
    convert it with `nix hash convert --hash-algo sha256 --to sri <hash>`, and put
    it in `hash` in `flake.nix` (replacing `pkgs.lib.fakeHash`).
 3. Check: `nix build ./packaging/nix` and `nix flake check ./packaging/nix`.

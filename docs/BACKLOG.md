@@ -41,13 +41,11 @@ may have been fixed in passing; check before working on it.
 ## Release readiness
 
 - **Check the Sublime Packages notice word for word** in `xtask/src/licenses.rs` against <https://github.com/sublimehq/Packages/blob/master/LICENSE> (corrected on 2026-12-26 from two secondary sources; the file itself could not be fetched verbatim), then run `cargo xtask licenses`.
-- **Repository home:** every URL says `github.com/k9rs/k9rs`, an owner that has
-  **not been claimed**. Claim it (or pick another and replace it) before the
-  repository, the README's install commands or any package is published
-  ([PUBLISHING.md](PUBLISHING.md) section 0). The same holds for the crates.io,
-  winget and AUR names.
+- **Repository home:** `github.com/cwam/k9rs` (decided 2026-12-26; every URL uses it).
+  Create the repository and push before publishing anything, and claim the crates.io,
+  winget (`cwam.k9rs`) and AUR (`k9rs-bin`) names ([PUBLISHING.md](PUBLISHING.md) section 0).
 - **Unfilled placeholders:**
-  - the Homebrew tap repo `k9rs/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
+  - the Homebrew tap repo `cwam/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
   - the Nix `fakeHash`;
   - AUR `SKIP` sums;
   - winget `InstallerSha256`.

@@ -33,7 +33,7 @@
 
           meta = {
             description = "A Kubernetes terminal UI, a Rust rewrite of k9s";
-            homepage = "https://github.com/k9rs/k9rs";
+            homepage = "https://github.com/cwam/k9rs";
             license = with pkgs.lib.licenses; [ unlicense mit ];
             mainProgram = "k9rs";
           };

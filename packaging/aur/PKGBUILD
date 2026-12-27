@@ -6,7 +6,7 @@ pkgver=0.0.1
 pkgrel=1
 pkgdesc="A Kubernetes terminal UI, a Rust rewrite of k9s (binary release)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/k9rs/k9rs"
+url="https://github.com/cwam/k9rs"
 license=('Unlicense' 'MIT')
 provides=('k9rs')
 conflicts=('k9rs')
@@ -15,7 +15,7 @@ depends=()
 options=('!debug')
 
 _release="$url/releases/download/v$pkgver"
-_raw="https://raw.githubusercontent.com/k9rs/k9rs/v$pkgver"
+_raw="https://raw.githubusercontent.com/cwam/k9rs/v$pkgver"
 
 # Completions and man pages are separate release assets (cargo-dist extra-artifacts).
 source=(

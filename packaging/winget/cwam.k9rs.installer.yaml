@@ -1,5 +1,5 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
-PackageIdentifier: K9rs.K9rs
+PackageIdentifier: cwam.k9rs
 PackageVersion: 0.0.1
 InstallerLocale: en-US
 MinimumOSVersion: 10.0.0.0
@@ -11,7 +11,7 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: k9rs.exe
         PortableCommandAlias: k9rs
-    InstallerUrl: https://github.com/k9rs/k9rs/releases/download/v0.0.1/k9rs-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/cwam/k9rs/releases/download/v0.0.1/k9rs-x86_64-pc-windows-msvc.zip
     # Replace with the SHA-256 of the released zip (the .sha256 asset of the release).
     InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
 ManifestType: installer

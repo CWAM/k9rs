@@ -58,24 +58,24 @@ k9rs has no release yet (`0.0.1` is the first planned version, see
 [docs/RELEASING.md](docs/RELEASING.md)). **Today, build it
 [from source](#from-source).**
 
-The commands below are for after the first release. `<owner>` stands for the
-GitHub account that will publish it, which is not settled. Likewise the crate,
-formula and package names are not claimed yet. Until this page names the real
-ones, do not run these commands: whatever answers to such a name is not from
-this project. The packaging recipes live in [packaging/](packaging/README.md).
+The commands below are for after the first release, published from the
+[`cwam`](https://github.com/cwam) GitHub organization. The crates.io, winget and
+AUR names are not claimed yet: until the first release is out, whatever answers to
+those names is not from this project. The packaging recipes live in
+[packaging/](packaging/README.md).
 
 | Method | Command (after the first release) |
 | --- | --- |
-| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/<owner>/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
-| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/<owner>/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
-| Homebrew | `brew install <owner>/tap/k9rs` (tap: `<owner>/homebrew-tap`) |
+| Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
+| PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
+| Homebrew | `brew install cwam/tap/k9rs` (tap: `cwam/homebrew-tap`) |
 | `cargo binstall` (prebuilt, no compile) | `cargo binstall k9rs` |
 | `cargo install` (compiles) | `cargo install k9rs --locked` |
 | Static binaries | `k9rs-<target>.tar.xz` or `.zip` from the release page; musl builds for Linux are fully static |
 | Docker | build locally: `docker build -f packaging/Dockerfile -t k9rs .` |
 | Nix | `nix build ./packaging/nix` (stub, see its README) |
 | Arch Linux (AUR) | `k9rs-bin`, from [packaging/aur](packaging/aur/README.md) |
-| Windows (winget) | `winget install K9rs.K9rs` (once the manifest is accepted) |
+| Windows (winget) | `winget install cwam.k9rs` (once the manifest is accepted) |
 
 Shell completions (`bash`, `zsh`, `fish`, `powershell`, `elvish`) and man pages
 ship as release assets. From a checkout, `cargo xtask completions` and
