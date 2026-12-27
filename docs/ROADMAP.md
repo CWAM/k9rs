@@ -216,9 +216,9 @@ Goal: a k9s user can switch and not miss anything they use every day.
   - *Partial:* ring buffer with a dropped-line counter, reconnect with `sinceTime`, follow, previous, timestamps (local/UTC), wrap, container picker, time windows and save work. New pods of a workload join its log view live.
 - [ ] **Native operations ([ADR-0004](adr/0004-native-operations.md)):**
   - exec/shell and attach over WebSocket v5, with a `kubectl` fallback for SPDY-only clusters
-  - edit with `$EDITOR` and server-side apply, with a conflict view on failure
+  - edit with `$EDITOR`, sent as a patch of the changes like `kubectl edit`, with a re-edit on conflict
   - robust suspend and resume, including when the terminal is resized during the edit (#4425)
-  - *Partial:* exec, attach and `$EDITOR` + server-side apply with conflict handling work, with `--legacy-exec` / automatic `kubectl` fallback. Behaviour on resize and on Windows is not verified on a real cluster.
+  - *Partial:* exec, attach and `$EDITOR` edits with conflict handling work, with `--legacy-exec` / automatic `kubectl` fallback. Behaviour on resize and on Windows is not verified on a real cluster.
 - [ ] **Actions:**
   - delete with propagation and force, using typed-name confirmation for dangerous deletes
   - scale and restart; set image (#603); ReplicaSet rollback

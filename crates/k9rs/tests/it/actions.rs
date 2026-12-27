@@ -708,7 +708,7 @@ mod editor {
     }
 
     #[tokio::test]
-    async fn edit_applies_the_change_with_server_side_apply() {
+    async fn edit_sends_the_change_as_a_merge_patch() {
         let dir = tempfile::tempdir().unwrap();
         let mut h = harness(false, &[], no_extra()).await;
         // `sed -i.bak` works with both GNU and BSD sed.
@@ -724,9 +724,9 @@ mod editor {
         assert_eq!(r.path, "/apis/apps/v1/namespaces/default/deployments/web");
         assert_eq!(
             r.content_type.as_deref(),
-            Some("application/apply-patch+yaml")
+            Some("application/merge-patch+json")
         );
-        assert_eq!(r.query_param("fieldManager"), Some("k9rs"));
+        assert_eq!(r.query_param("fieldManager"), Some("k9rs-edit"));
         let body = r.json_body().unwrap();
         assert_eq!(body["spec"]["replicas"], 4);
         assert_eq!(
@@ -735,7 +735,7 @@ mod editor {
         );
         assert!(
             body["spec"].get("template").is_none(),
-            "only the diff is applied"
+            "only the diff is sent"
         );
         h.settle("flash", |h| h.screen().contains("Edited")).await;
     }
@@ -813,48 +813,26 @@ fi"#
         );
     }
 
-    fn conflict_reply(req: &RecordedRequest) -> Option<Reply> {
-        let is_apply = req.method == Method::PATCH && !req.path.ends_with("/scale");
-        if !is_apply || req.query_param("force") == Some("true") {
-            return None;
-        }
-        Some(Reply::Json(
-            409,
-            json!({"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","code":409,
-                "reason":"Conflict","message":"Apply failed with 1 conflict",
-                "details":{"causes":[{"reason":"FieldManagerConflict",
-                    "message":"conflict with \"kubectl\" using apps/v1",
-                    "field":".spec.replicas"}]}}),
-        ))
+    fn changed_meanwhile(req: &RecordedRequest) -> Option<Reply> {
+        let is_patch = req.method == Method::PATCH && !req.path.ends_with("/scale");
+        is_patch.then(|| Reply::status(409, "Conflict", "the object has been modified"))
     }
 
     #[tokio::test]
-    async fn field_conflicts_offer_force_and_force_retries() {
+    async fn an_object_that_changed_meanwhile_is_offered_for_another_edit() {
         let dir = tempfile::tempdir().unwrap();
-        let mut h = harness(false, &[], Box::new(conflict_reply)).await;
+        let mut h = harness(false, &[], Box::new(changed_meanwhile)).await;
         set_editor(
             &mut h,
             script(dir.path(), "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\""),
         );
         h.open("deploy", "web").await;
         h.press(Key::new(KeyCode::Char('e')));
-        h.settle("conflict picker", |h| {
-            h.screen().contains("Field conflicts")
-        })
-        .await;
+        h.settle("stale picker", |h| h.screen().contains("Object changed"))
+            .await;
         let s = h.screen();
-        assert!(s.contains(".spec.replicas (managed by kubectl)"), "{s}");
-        assert!(s.contains("Force") && s.contains("Re-edit") && s.contains("Cancel"));
-        // The default is "re-edit"; move up to "force" and accept.
-        h.press(Key::new(KeyCode::Char('k')));
-        h.press(enter());
-        h.settle("forced apply", |h| {
-            apply_requests(h)
-                .iter()
-                .any(|r| r.query_param("force") == Some("true"))
-        })
-        .await;
-        h.settle("flash", |h| h.screen().contains("Edited")).await;
+        assert!(s.contains("Re-edit") && s.contains("Cancel"), "{s}");
+        assert_eq!(apply_requests(&h).len(), 1);
     }
 }
 

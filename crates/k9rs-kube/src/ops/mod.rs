@@ -12,7 +12,8 @@
 //! | [`workload`] | `scale`, `restart`, `set_image`, `undo_deployment`, `rollback_replicaset` |
 //! | [`cronjob`] | `cronjob_trigger`, `cronjob_suspend` |
 //! | [`node`] | `cordon`, `uncordon`, `drain` |
-//! | [`apply`] | `apply_yaml` (server-side apply), `edit_prepare`, `edit_apply` |
+//! | [`apply`] | `apply_yaml` (server-side apply) |
+//! | [`edit`] | `edit_prepare`, `edit_save` (merge patch) |
 //! | [`create`] | templates, multi-document `apply_manifest` |
 //! | [`debug`] | ephemeral debug containers |
 //! | [`copy`] | files to and from containers (tar over exec) |
@@ -25,6 +26,7 @@ pub mod create;
 pub mod cronjob;
 pub mod debug;
 pub mod delete;
+pub mod edit;
 pub mod node;
 pub mod workload;
 
@@ -35,9 +37,10 @@ use kube::Client;
 use kube::api::{Api, DynamicObject};
 use kube::core::Status;
 
-pub use apply::{ApplyOpts, apply_yaml, edit_apply, edit_prepare};
+pub use apply::{ApplyOpts, apply_yaml};
 pub use cronjob::{cronjob_suspend, cronjob_trigger};
 pub use delete::{DeleteOpts, Propagation, delete, kill};
+pub use edit::{EDIT_MANAGER, edit_patch, edit_prepare, edit_save};
 pub use node::{DrainEvent, DrainOpts, cordon, drain, uncordon};
 pub use workload::{restart, rollback_replicaset, scale, set_image, undo_deployment};
 

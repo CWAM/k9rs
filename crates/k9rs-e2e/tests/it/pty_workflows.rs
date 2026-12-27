@@ -329,3 +329,52 @@ fn editing_a_secret_keeps_the_hidden_last_applied_annotation() {
     assert!(annotations.contains_key(APPLIED), "{annotations:?}");
     assert!(!annotations.contains_key("owner"), "{annotations:?}");
 }
+
+/// Each edit sends its own change: the second leaves the first in place.
+#[test]
+fn a_second_edit_keeps_what_the_first_one_set() {
+    let Some(mut s) = Session::start_with(Options::default(), &[], |home| {
+        // The first run adds `one`, the second `two`.
+        let script = editor(
+            home,
+            &format!(
+                "if [ -e {0} ]; then k=two; else k=one; touch {0}; fi\n\
+                 sed -i \"s/^data:/data:\\n  $k: set/\" \"$1\"\n",
+                home.join("first").display()
+            ),
+        );
+        vec![("EDITOR".into(), script.display().to_string())]
+    }) else {
+        return;
+    };
+    s.term.expect("crashloop");
+    let store = s.api.store();
+    let maps = store.find("", "v1", "configmaps").expect("configmaps");
+    store
+        .create(
+            &maps,
+            Some("default"),
+            json!({"metadata": {"name": "twice"}, "data": {"zero": "set"}}),
+        )
+        .expect("create");
+    let data = || {
+        let key = Key {
+            group: String::new(),
+            plural: "configmaps".into(),
+            ns: "default".into(),
+            name: "twice".into(),
+        };
+        store.get(&key).expect("the config map")["data"].clone()
+    };
+    s.term.send(":configmaps default\r");
+    s.term.expect("twice");
+    s.term.send("/twice\r");
+    s.term.send("e");
+    wait_until("the first edit", || data()["one"] == "set");
+    s.term.expect("Edited configmaps default/twice");
+    // The view's object carries the new version by now.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    s.term.send("e");
+    wait_until("the second edit", || data()["two"] == "set");
+    assert_eq!(data(), json!({"zero": "set", "one": "set", "two": "set"}));
+}

@@ -1,13 +1,12 @@
-//! `e`: edit an object in `$EDITOR` and apply the result with server-side
-//! apply (ADR-0004).
+//! `e`: edit an object in `$EDITOR` and send what changed as a merge patch, as
+//! `kubectl edit` does (ADR-0004).
 //!
 //! Flow: [`k9rs_kube::ops::edit_prepare`] → temp `.yaml` file →
-//! suspend the TUI → editor → resume → compare → [`edit_apply`]. Failures are
-//! handled like `kubectl edit`, plus conflict handling kubectl lacks:
+//! suspend the TUI → editor → resume → compare → [`edit_save`]. Failures are
+//! handled like `kubectl edit`:
 //!
 //! * invalid YAML (or a server validation error): the editor reopens with the
 //!   error prepended as `# ` comment lines; saving without changes aborts;
-//! * field conflicts: a picker offers *force* / *re-edit* / *cancel*;
 //! * the object changed meanwhile ([`OpError::Stale`]): offer to carry the
 //!   changes over to the fresh object;
 //! * anything typed that is not applied is kept as a draft ([`crate::drafts`])
@@ -17,7 +16,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use k9rs_core::Gvr;
-use k9rs_kube::ops::{ApplyOpts, FieldConflict, OpError, edit_apply, edit_prepare};
+use k9rs_kube::ops::{OpError, edit_prepare, edit_save};
 use k9rs_plugin::split_words;
 use k9rs_resources::sanitize;
 use k9rs_tui::{ConfirmDialog, DialogValue, PickerDialog};
@@ -54,7 +53,7 @@ const HIDDEN_NOTE: &str = "\
 ///
 /// A Secret's last-applied annotation can hold its values in plain text, so it
 /// is not put in the buffer. Only what differs between this text and the edited
-/// one is sent ([`edit_apply`]), so the annotation stays on the object.
+/// one is sent ([`edit_save`]), so the annotation stays on the object.
 fn edit_text(obj: &Value, gvr: &Gvr) -> (String, bool) {
     let mut shown = obj.clone();
     let hidden = sanitize::drop_secret_last_applied(&mut shown, gvr);
@@ -148,18 +147,6 @@ pub(crate) async fn confirm_draft(io: &Io, verb: &str) -> bool {
     ))
     .await
     .is_some()
-}
-
-fn conflict_lines(c: &[FieldConflict]) -> Vec<String> {
-    let mut lines: Vec<String> = c
-        .iter()
-        .take(8)
-        .map(|c| format!("{} (managed by {})", c.field, c.manager))
-        .collect();
-    if c.len() > 8 {
-        lines.push(format!("… and {} more", c.len() - 8));
-    }
-    lines
 }
 
 /// The whole edit flow for `obj` (see the module docs). Reports through `io`.
@@ -296,15 +283,7 @@ impl Session {
                 return End::Status("edit cancelled".into());
             }
             self.reopened = false;
-            let apply = |force_conflicts| {
-                let opts = ApplyOpts {
-                    force_conflicts,
-                    ..ApplyOpts::default()
-                };
-                let (original, cleaned) = (&self.original, &cleaned);
-                async move { edit_apply(client, gvr, ns, original, cleaned, &opts).await }
-            };
-            match apply(false).await {
+            match edit_save(client, gvr, ns, &self.original, &cleaned).await {
                 Ok(out) if out.message.starts_with("No changes") => {
                     return End::Done("no changes".into());
                 }
@@ -312,29 +291,6 @@ impl Session {
                 Err(OpError::Invalid(msg)) => {
                     last_rejected = Some(cleaned.trim().to_owned());
                     self.working = with_banner(&msg, &cleaned);
-                }
-                Err(OpError::FieldConflicts(conflicts)) => {
-                    let picker = PickerDialog::new(
-                        "Field conflicts",
-                        vec![
-                            "Force: take over these fields".into(),
-                            "Re-edit".into(),
-                            "Cancel".into(),
-                        ],
-                    )
-                    .with_lines(conflict_lines(&conflicts))
-                    .with_selected(1);
-                    match io.ask(picker).await {
-                        // Apply again without reopening the editor.
-                        Some(DialogValue::Picked(0)) if io.writable(false, "edit") => {
-                            match apply(true).await {
-                                Ok(out) => return End::Done(out.message),
-                                Err(e) => return End::Error(e.to_string()),
-                            }
-                        }
-                        Some(DialogValue::Picked(1)) => self.working = cleaned,
-                        _ => return End::Status("edit cancelled".into()),
-                    }
                 }
                 Err(OpError::Stale(msg)) => {
                     let picker = PickerDialog::new(

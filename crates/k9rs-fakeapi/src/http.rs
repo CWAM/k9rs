@@ -923,6 +923,16 @@ impl Ctx<'_> {
             };
         }
         let r = self.sh.store.update(res, ns, name, |o| {
+            // A patch that names a version applies to that version only.
+            if let Some(version) = body.pointer("/metadata/resourceVersion")
+                && o.pointer("/metadata/resourceVersion") != Some(version)
+            {
+                return Err(ApiError {
+                    code: 409,
+                    reason: "Conflict",
+                    message: "the object has been modified".into(),
+                });
+            }
             if ct.contains("json-patch+json") {
                 patch::json_patch(o, &body)
             } else {

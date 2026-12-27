@@ -644,92 +644,59 @@ async fn apply_rejects_bad_manifests_without_a_request() {
     assert!(server.requests().is_empty());
 }
 
-/// The editor may not have been shown every annotation: removing the block
-/// removes the shown ones, not the map.
 #[tokio::test]
-async fn removing_all_annotations_names_each_of_them() {
-    let (client, handle) = mock_client();
-    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("ConfigMap", json!({}))));
-    let meta = |annotations: serde_json::Value| {
-        ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
-            "metadata":{"name":"cm","namespace":"ns","resourceVersion":"7",
-                "annotations":annotations}}))
-    };
-    let original = meta(json!({"a":"1","b":"2"}));
-    let edited = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
-        "metadata":{"name":"cm","namespace":"ns","resourceVersion":"7"}}));
-    let cm = Gvr::configmaps();
-    let opts = ApplyOpts::default();
-    ops::edit_apply(&client, &cm, Some("ns"), &original, &edited, &opts)
-        .await
-        .unwrap();
-    // Removals alone are sent, with the version the edit started from.
-    let reqs = server.requests();
-    assert_eq!(reqs.len(), 1, "{reqs:?}");
-    assert_eq!(
-        reqs[0].json_body().unwrap(),
-        json!({"metadata":{"annotations":{"a":null,"b":null},"resourceVersion":"7"}})
-    );
-}
-
-#[tokio::test]
-async fn edit_apply_sends_only_the_diff_then_removals() {
+async fn edit_save_sends_the_change_as_a_merge_patch() {
     let (client, handle) = mock_client();
     let server = FakeServer::spawn(handle, |_| Reply::ok(obj("ConfigMap", json!({}))));
     let original = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
         "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5","managedFields":[{}],
             "labels":{"a":"1","b":"2"}},
         "data":{"k":"v","keep":"me"},"status":{}}));
-    assert!(original.contains("resourceVersion"));
-    let edited = original
-        .replace("k: v", "k: changed")
-        .replace("    b: '2'\n", "")
-        .replace("    b: \"2\"\n", "")
-        .replace("    b: 2\n", "");
-    let out = ops::edit_apply(
-        &client,
-        &Gvr::configmaps(),
-        Some("ns"),
-        &original,
-        &edited,
-        &ApplyOpts::default(),
-    )
-    .await
-    .unwrap();
+    let edited = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
+        "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5","labels":{"a":"1"}},
+        "data":{"k":"changed","keep":"me"}}));
+    let cm = Gvr::configmaps();
+    let out = ops::edit_save(&client, &cm, Some("ns"), &original, &edited)
+        .await
+        .unwrap();
     assert_eq!(out.message, "Edited configmaps ns/cm");
     let reqs = server.requests();
-    assert_eq!(reqs.len(), 2, "{reqs:?}");
+    assert_eq!(reqs.len(), 1, "{reqs:?}");
+    assert_eq!(reqs[0].method.as_str(), "PATCH");
+    assert_eq!(reqs[0].path, "/api/v1/namespaces/ns/configmaps/cm");
     assert_eq!(
         reqs[0].content_type.as_deref(),
-        Some("application/apply-patch+yaml")
-    );
-    assert_eq!(
-        reqs[0].json_body().unwrap(),
-        json!({"apiVersion":"v1","kind":"ConfigMap",
-            "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5"},"data":{"k":"changed"}})
-    );
-    assert_eq!(
-        reqs[1].content_type.as_deref(),
         Some("application/merge-patch+json")
     );
+    assert_eq!(reqs[0].query_param("fieldManager"), Some("k9rs-edit"));
     assert_eq!(
-        reqs[1].json_body().unwrap(),
-        json!({"metadata":{"labels":{"b":null}}})
+        reqs[0].json_body().unwrap(),
+        json!({"metadata":{"labels":{"b":null},"resourceVersion":"5"},"data":{"k":"changed"}})
     );
 
     // no changes → no requests
-    let out = ops::edit_apply(
-        &client,
-        &Gvr::configmaps(),
-        Some("ns"),
-        &original,
-        &original,
-        &ApplyOpts::default(),
-    )
-    .await
-    .unwrap();
+    let out = ops::edit_save(&client, &cm, Some("ns"), &original, &original)
+        .await
+        .unwrap();
     assert!(out.message.starts_with("No changes"));
-    assert_eq!(server.requests().len(), 2);
+    assert_eq!(server.requests().len(), 1);
+}
+
+/// A `409` to a patch is the object having changed, not a field conflict.
+#[tokio::test]
+async fn edit_save_of_an_object_that_changed_is_stale() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, |_| {
+        Reply::status(409, "Conflict", "the object has been modified")
+    });
+    let original = ops::edit_prepare(&json!({"apiVersion":"v1","kind":"ConfigMap",
+        "metadata":{"name":"cm","namespace":"ns","resourceVersion":"5"},"data":{"k":"v"}}));
+    let edited = original.replace("k: v", "k: w");
+    let cm = Gvr::configmaps();
+    let err = ops::edit_save(&client, &cm, Some("ns"), &original, &edited)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, OpError::Stale(_)), "{err}");
 }
 
 #[tokio::test]

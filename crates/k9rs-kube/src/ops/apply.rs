@@ -1,28 +1,12 @@
-//! Server-side apply and the edit round-trip.
-//!
-//! # Edit design (ADR-0004)
-//!
-//! [`edit_prepare`] strips `managedFields` (noise; SSA rejects it in the
-//! body) and `status` (not user-editable on the main resource) and **keeps
-//! `metadata.resourceVersion`**. Sending it back makes the API server reject
-//! the apply with 409 ([`OpError::Stale`]) if the object changed while the
-//! user was in the editor, the same optimistic concurrency `kubectl edit` has.
-//! Dropping it would silently overwrite concurrent changes.
-//!
-//! [`edit_apply`] does **not** apply the whole edited document. That would
-//! make k9rs the owner of every defaulted field in the object and produce
-//! spurious conflicts later. It diffs `original` against `edited` and applies
-//! only the changed/added parts (plus identity and `resourceVersion`) with
-//! server-side apply. Fields the user *deleted* cannot be expressed in an
-//! apply configuration, so they are removed by a follow-up JSON merge patch
-//! with `null`s. Lists are replaced whole when they differ.
+//! Server-side apply of whole manifests (`:apply`, `:create`). Editing a live
+//! object is a different thing: see [`super::edit`].
 
 use k9rs_core::Gvr;
-use k9rs_core::json::to_yaml;
 use kube::Client;
 use kube::api::{Patch, PatchParams};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
+use super::edit::parse_manifest;
 use super::{OpError, OpOutcome, OpResult, api_for, display_target};
 
 /// Options for server-side apply.
@@ -41,15 +25,6 @@ impl Default for ApplyOpts {
             force_conflicts: false,
         }
     }
-}
-
-fn parse_manifest(manifest: &str) -> Result<Value, OpError> {
-    let v: Value = serde_saphyr::from_str(manifest)
-        .map_err(|e| OpError::Invalid(format!("not valid YAML: {e}")))?;
-    if !v.is_object() {
-        return Err(OpError::Invalid("manifest must be a mapping".into()));
-    }
-    Ok(v)
 }
 
 /// Server-side apply a YAML/JSON manifest to the object `gvr` + name from the
@@ -110,138 +85,4 @@ async fn apply_value(
         out = out.warn("conflicting fields were taken over from other managers");
     }
     Ok(out)
-}
-
-/// Produce the text to put in the editor: the object as YAML without
-/// `metadata.managedFields` and `status`; `resourceVersion` is kept (see the
-/// module docs).
-pub fn edit_prepare(obj: &Value) -> String {
-    let mut v = obj.clone();
-    if let Some(m) = v.as_object_mut() {
-        m.remove("status");
-    }
-    if let Some(meta) = v.get_mut("metadata").and_then(Value::as_object_mut) {
-        meta.remove("managedFields");
-    }
-    to_yaml(&v)
-}
-
-/// Apply the user's edit: see the module docs for what exactly is sent.
-///
-/// Returns an outcome saying "no changes" (and sends nothing) when
-/// `edited` is semantically equal to `original`.
-pub async fn edit_apply(
-    client: &Client,
-    gvr: &Gvr,
-    ns: Option<&str>,
-    original: &str,
-    edited: &str,
-    opts: &ApplyOpts,
-) -> OpResult {
-    let orig = parse_manifest(original)?;
-    let new = parse_manifest(edited)?;
-    let name = new
-        .pointer("/metadata/name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let target = display_target(gvr, ns, name);
-    let changes = diff_apply(&orig, &new);
-    let mut removals = removal_patch(&orig, &new);
-    if changes.is_none() && removals.is_none() {
-        return Ok(OpOutcome::new(format!("No changes to {target}")));
-    }
-    let mut out = if let Some(mut changes) = changes {
-        // Identity fields are mandatory in the apply configuration.
-        for key in ["apiVersion", "kind"] {
-            if let Some(v) = new.get(key) {
-                changes[key] = v.clone();
-            }
-        }
-        let meta = changes.as_object_mut().map(|m| {
-            m.entry("metadata")
-                .or_insert_with(|| Value::Object(Map::new()))
-        });
-        if let Some(Value::Object(meta)) = meta {
-            for key in ["name", "namespace", "resourceVersion"] {
-                if let Some(v) = new.pointer(&format!("/metadata/{key}")) {
-                    meta.insert(key.to_owned(), v.clone());
-                }
-            }
-        }
-        apply_value(client, gvr, ns, &mut changes, opts).await?
-    } else {
-        // Nothing to apply first: the removals carry the check that the
-        // object did not change meanwhile.
-        if let (Some(version), Some(patch)) = (
-            new.pointer("/metadata/resourceVersion"),
-            removals.as_mut().and_then(Value::as_object_mut),
-        ) {
-            let meta = patch
-                .entry("metadata")
-                .or_insert_with(|| Value::Object(Map::new()));
-            meta["resourceVersion"] = version.clone();
-        }
-        OpOutcome::new(format!("Applied {target}"))
-    };
-    if let Some(removals) = removals {
-        api_for(client, gvr, ns)
-            .patch(name, &PatchParams::default(), &Patch::Merge(removals))
-            .await
-            .map_err(|e| OpError::from_kube(e, &target))?;
-    }
-    out.message = out.message.replacen("Applied", "Edited", 1);
-    Ok(out)
-}
-
-/// The parts of `new` that differ from `old` (changed or added), as a sparse
-/// document; `None` when nothing changed or was added.
-fn diff_apply(old: &Value, new: &Value) -> Option<Value> {
-    match (old, new) {
-        (Value::Object(o), Value::Object(n)) => {
-            let mut out = Map::new();
-            for (k, nv) in n {
-                match o.get(k) {
-                    None => {
-                        out.insert(k.clone(), nv.clone());
-                    }
-                    Some(ov) => {
-                        if let Some(d) = diff_apply(ov, nv) {
-                            out.insert(k.clone(), d);
-                        }
-                    }
-                }
-            }
-            (!out.is_empty()).then_some(Value::Object(out))
-        }
-        _ => (old != new).then(|| new.clone()),
-    }
-}
-
-/// A merge patch nulling map keys present in `old` but absent in `new`.
-fn removal_patch(old: &Value, new: &Value) -> Option<Value> {
-    let (Value::Object(o), Value::Object(n)) = (old, new) else {
-        return None;
-    };
-    let mut out = Map::new();
-    let none = Value::Object(Map::new());
-    for (k, ov) in o {
-        // Removing every annotation removes those that were shown, one by one:
-        // the editor may have been given only some (a Secret's last-applied).
-        let kept = match n.get(k) {
-            None | Some(Value::Null) if k == "annotations" && ov.is_object() => Some(&none),
-            found => found,
-        };
-        match kept {
-            None if k != "status" && k != "managedFields" => {
-                out.insert(k.clone(), Value::Null);
-            }
-            Some(nv) => {
-                if let Some(d) = removal_patch(ov, nv) {
-                    out.insert(k.clone(), d);
-                }
-            }
-            None => {}
-        }
-    }
-    (!out.is_empty()).then_some(Value::Object(out))
 }
