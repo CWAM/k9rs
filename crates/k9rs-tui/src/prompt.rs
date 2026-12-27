@@ -415,7 +415,8 @@ mod tests {
         let out = p.handle_key(&code(KeyCode::Esc));
         assert!(!out.iter().any(|a| matches!(a, Action::Command(_))));
         assert!(!p.is_active());
-        assert!(p.history(PromptMode::Command).entries().is_empty());
+        let entries = p.history(PromptMode::Command).entries();
+        assert!(entries.is_empty(), "{entries:?}");
 
         p.open(PromptMode::Command, "");
         type_str(&mut p, "pods");
@@ -509,7 +510,8 @@ mod tests {
     #[test]
     fn paste_goes_into_open_prompt_only() {
         let mut p = Prompt::new();
-        assert!(p.handle_paste("x").is_empty());
+        let actions = p.handle_paste("x");
+        assert!(actions.is_empty(), "{actions:?}");
         p.open(PromptMode::Filter, "");
         let a = p.handle_paste("foo\nbar\n");
         assert_eq!(p.text(), "foo bar");

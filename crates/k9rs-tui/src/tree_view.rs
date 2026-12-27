@@ -636,10 +636,8 @@ mod tests {
         let out = render_to_string(40, 3, |f| view.draw(f, f.area()));
         assert_eq!(out.trim_end(), "no object matches the filter");
         assert_eq!(view.selected(), None);
-        assert!(
-            view.handle_action(&Action::Key(Key::new(KeyCode::Enter)))
-                .is_empty()
-        );
+        let actions = view.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        assert!(actions.is_empty(), "{actions:?}");
     }
 
     #[test]
@@ -714,12 +712,14 @@ mod tests {
         // Collapsed under the deployment: not on screen, so not acted on.
         press(&mut view, KeyCode::Home);
         press(&mut view, KeyCode::Char('-'));
-        assert!(names(&view).is_empty());
+        let shown = names(&view);
+        assert!(shown.is_empty(), "{shown:?}");
         press(&mut view, KeyCode::Char('-'));
         let mut ctrl = Key::new(KeyCode::Char('\\'));
         ctrl.ctrl = true;
         view.handle_action(&Action::Key(ctrl));
-        assert!(names(&view).is_empty());
+        let shown = names(&view);
+        assert!(shown.is_empty(), "{shown:?}");
     }
 
     #[test]
@@ -732,7 +732,8 @@ mod tests {
                 .map(|h| h.desc)
                 .collect::<Vec<_>>()
         };
-        assert!(denied(&view).is_empty());
+        let refused = denied(&view);
+        assert!(refused.is_empty(), "{refused:?}");
         view.set_refused(Refused::from([(
             (Gvr::pods(), Some("shop".to_owned())),
             vec!["logs", "edit"],

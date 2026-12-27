@@ -1829,7 +1829,8 @@ mod tests {
     fn tick_requests_render_only_when_dirty() {
         let mut v = view(10, 1);
         assert_eq!(v.handle_action(&Action::Tick), vec![Action::Render]);
-        assert!(v.handle_action(&Action::Tick).is_empty());
+        let actions = v.handle_action(&Action::Tick);
+        assert!(actions.is_empty(), "{actions:?}");
         v.push(line("s", "x"));
         assert_eq!(v.handle_action(&Action::Tick), vec![Action::Render]);
     }

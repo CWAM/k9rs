@@ -238,7 +238,11 @@ async fn read_only_server_offers_no_write_tools() {
                 .contains("--allow-write")
         );
     }
-    assert!(f.audit.lock().unwrap().is_empty());
+    assert!(
+        f.audit.lock().unwrap().is_empty(),
+        "{:?}",
+        f.audit.lock().unwrap()
+    );
 }
 
 #[tokio::test]
@@ -488,7 +492,10 @@ async fn top_xray_diff_can_i() {
     assert!(!column(&pods, "MEMORY(MiB)").is_empty(), "{pods}");
     let nodes = c.json("top_nodes", json!({"limit": 1})).await;
     assert_eq!(nodes["count"], 1);
-    assert!(!column(&nodes, "CPU(m)")[0].is_empty());
+    assert!(
+        !column(&nodes, "CPU(m)")[0].is_empty(),
+        "no CPU value for the first node"
+    );
 
     let tree = c.ok("xray", json!({"kind": "deploy", "name": "web"})).await;
     assert!(tree.starts_with("Deployment web"), "{tree}");
@@ -617,7 +624,11 @@ async fn writes_need_confirmation_then_apply_and_are_audited() {
         )
         .is_some()
     );
-    assert!(f.audit.lock().unwrap().is_empty());
+    assert!(
+        f.audit.lock().unwrap().is_empty(),
+        "{:?}",
+        f.audit.lock().unwrap()
+    );
 
     for (tool, args) in calls {
         let mut args = args;
@@ -942,7 +953,11 @@ async fn configured_read_only_overrules_allow_write() {
     write("config.yaml", "k9s:\n  readOnly: true\n");
     let err = f.client.call("delete", delete.clone()).await.unwrap_err();
     assert!(err.contains("read-only"), "{err}");
-    assert!(f.audit.lock().unwrap().is_empty());
+    assert!(
+        f.audit.lock().unwrap().is_empty(),
+        "{:?}",
+        f.audit.lock().unwrap()
+    );
 
     // Locked at start-up: no write tools at all. A broken file locks too.
     for global in ["k9s:\n  readOnly: true\n", "k9s: [\n"] {
@@ -1001,6 +1016,10 @@ async fn high_blast_radius_deletes_need_the_name_repeated() {
         let err = f.client.call("delete", delete(wrong)).await.unwrap_err();
         assert!(err.contains("confirm_name"), "{err}");
     }
-    assert!(f.audit.lock().unwrap().is_empty());
+    assert!(
+        f.audit.lock().unwrap().is_empty(),
+        "{:?}",
+        f.audit.lock().unwrap()
+    );
     f.client.ok("delete", delete(Some("default"))).await;
 }

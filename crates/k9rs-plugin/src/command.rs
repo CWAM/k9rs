@@ -270,7 +270,8 @@ mod tests {
         let nested = "args: [exec, p, --, /bin/sh, -c, 'echo $COL-IMAGE']";
         assert_eq!(unsafe_shell_values(&p("kubectl", nested), &vars), bad);
         // Without a shell the value is one argument, whatever it holds.
-        assert!(unsafe_shell_values(&p("echo", "args: ['$COL-IMAGE']"), &vars).is_empty());
+        let risky = unsafe_shell_values(&p("echo", "args: ['$COL-IMAGE']"), &vars);
+        assert!(risky.is_empty(), "{risky:?}");
     }
 
     /// A plugin running `words`, the first of which is the command.
@@ -391,7 +392,7 @@ mod tests {
         let p = parse_pipe("jq -r '.items[]'").unwrap();
         assert_eq!(p.program, "jq");
         assert_eq!(p.args, vec!["-r", ".items[]"]);
-        assert!(p.pipes.is_empty());
+        assert!(p.pipes.is_empty(), "{:?}", p.pipes);
         assert!(matches!(parse_pipe("less"), Err(PipeError::TooShort(_))));
         assert!(matches!(parse_pipe("jq 'x"), Err(PipeError::Malformed(_))));
     }

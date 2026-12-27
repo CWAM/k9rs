@@ -917,7 +917,7 @@ mod tests {
             };
             let base = d.metrics_base(&obj).expect("kept");
             let whole = d.render_metrics(&obj, &rc);
-            assert!(!whole.is_empty());
+            assert!(!whole.is_empty(), "nothing was rendered");
             assert_eq!(d.render_metrics_from(ns, "p", &base, &rc), whole);
         }
     }

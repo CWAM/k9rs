@@ -217,7 +217,7 @@ async fn forbidden_cluster_wide_falls_back_to_namespace() {
         matches!(e, WatchEvent::Status(ConnState::Forbidden(_)))
     })
     .await;
-    assert!(!seen.is_empty());
+    assert!(!seen.is_empty(), "no events seen");
 }
 
 #[tokio::test]

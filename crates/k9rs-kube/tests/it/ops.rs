@@ -42,7 +42,7 @@ async fn delete_sends_options_in_body() {
         .await
         .unwrap();
     assert_eq!(out.message, "Deleted deployments ns/web");
-    assert!(out.warnings.is_empty());
+    assert!(out.warnings.is_empty(), "{:?}", out.warnings);
     let r = &server.requests()[0];
     assert_eq!(r.method, Method::DELETE);
     assert_eq!(r.path, "/apis/apps/v1/namespaces/ns/deployments/web");

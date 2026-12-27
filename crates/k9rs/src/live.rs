@@ -1195,11 +1195,8 @@ mod tests {
             remember(&mut None, renderer.rows(objs, m))
         };
         let mut cache = cache.expect("cache");
-        assert!(
-            renderer
-                .metric_updates(&objs, Some(&before), &mut cache)
-                .is_empty()
-        );
+        let updates = renderer.metric_updates(&objs, Some(&before), &mut cache);
+        assert!(updates.is_empty(), "{updates:?}");
         let patched = renderer.metric_updates(&objs, Some(&after), &mut cache);
         assert_eq!(patched, rows(&objs[1..], Some(&after)));
         // Metrics going away blanks the cells again.

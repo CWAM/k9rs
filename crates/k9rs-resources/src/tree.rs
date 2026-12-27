@@ -621,7 +621,8 @@ mod tests {
         // Roots are per resource and sorted.
         assert_eq!(g.roots_for(&Gvr::deployments()), ["d1"]);
         assert_eq!(g.roots_for(&Gvr::pods()), ["p1", "p2"]);
-        assert!(g.roots_for(&Gvr::jobs()).is_empty());
+        let roots = g.roots_for(&Gvr::jobs());
+        assert!(roots.is_empty(), "{roots:?}");
     }
 
     #[test]
@@ -704,7 +705,8 @@ mod tests {
         );
         let pod = obj("Pod", "p", Some("shop"), "p9", json!({}));
         let g = build(&[(Gvr::services(), ext), (Gvr::pods(), pod)]);
-        assert!(g.tree_from("s2").expect("root").children.is_empty());
+        let children = &g.tree_from("s2").expect("root").children;
+        assert!(children.is_empty(), "{children:?}");
     }
 
     #[test]
@@ -820,7 +822,8 @@ mod tests {
             "uc",
         );
         let g = build(&[(Gvr::new("example.com", "v1", "foos"), own)]);
-        assert!(g.tree_from("uc").expect("root").children.is_empty());
+        let children = &g.tree_from("uc").expect("root").children;
+        assert!(children.is_empty(), "{children:?}");
     }
 
     #[test]

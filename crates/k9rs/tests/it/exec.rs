@@ -159,7 +159,7 @@ async fn legacy_exec_builds_the_kubectl_argv_without_trying_websocket() {
     let got = press_s(true, false, true, "exited").await;
     assert_eq!(got.runs.len(), 1);
     assert_eq!(got.runs[0].0, expected());
-    assert!(got.runs[0].1.is_empty());
+    assert!(got.runs[0].1.is_empty(), "{:?}", got.runs[0].1);
     assert_eq!(got.exec_requests, 0);
 }
 
@@ -178,7 +178,7 @@ async fn a_refused_upgrade_falls_back_to_kubectl_and_says_so() {
 #[tokio::test]
 async fn read_only_and_rbac_keep_the_shell_closed() {
     let got = press_s(true, true, true, "read-only").await;
-    assert!(got.runs.is_empty());
+    assert!(got.runs.is_empty(), "{:?}", got.runs);
     let got = press_s(true, false, false, "cannot").await;
     assert!(got.runs.is_empty(), "{:?}", got.flashes);
 }

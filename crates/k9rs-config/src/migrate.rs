@@ -177,7 +177,8 @@ mod tests {
         assert_eq!(s.extra["future"], 1);
         assert_eq!(s.contexts["c/y"].favorites, ["a"]);
         // Once only.
-        assert!(migrate_legacy(None, Some(dir)).is_empty());
+        let moved = migrate_legacy(None, Some(dir));
+        assert!(moved.is_empty(), "{moved:?}");
     }
 
     #[test]
@@ -188,7 +189,7 @@ mod tests {
         write(&dir.join(FORWARDS), "c/x: [oops\n");
         write(&dir.join(STATE_FILE), "contexts: [bad\n");
         let log = migrate_legacy(None, Some(dir));
-        assert!(!log.is_empty());
+        assert!(!log.is_empty(), "the migration logged nothing");
         assert!(dir.join(FAVORITES).exists() && dir.join(FORWARDS).exists());
     }
 
