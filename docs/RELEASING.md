@@ -12,7 +12,6 @@ config and run `dist generate --mode ci`.
 
 - `cargo-dist` 0.34.0, pinned to the version in `cargo-dist-version`:
   `cargo install cargo-dist --version 0.34.0 --locked`
-- `git-cliff` for the changelog: `cargo install git-cliff --locked`
 - A crates.io token (`cargo login`) with publish rights for the crates below.
 - The `HOMEBREW_TAP_TOKEN` repository secret: a token with write access to the tap (`cwam/homebrew-tap`, a placeholder until the tap is created).
 
@@ -30,11 +29,12 @@ config and run `dist generate --mode ci`.
    those on the last full release for a candidate). Then run
    `cargo check --workspace` (updates `Cargo.lock`).
 3. **Write the changelog** (not for a release candidate: skip to step 4, without
-   `CHANGELOG.md`). The first time, `touch CHANGELOG.md` (there is none
-   yet, and `--prepend` adds to a file). Then
-   `git cliff --unreleased --tag vX.Y.Z --prepend CHANGELOG.md`
-   (configured by [`cliff.toml`](../cliff.toml), which follows the conventional-commit
-   prefixes; merge commits are left out).
+   `CHANGELOG.md`). The first time there is no `CHANGELOG.md`
+   yet; the command creates it. Then `cargo xtask changelog --tag vX.Y.Z --prepend CHANGELOG.md`: the
+   commits since the last full release tag, grouped by their conventional-commit
+   type (feat, fix, perf, docs, refactor, test); merges and chore/ci/build/style/wip
+   commits are left out. It reads history with the `git` command, because the
+   repository uses SHA-256 object names, which git-cliff (libgit2) cannot read yet.
    Review the entries and edit them by hand if needed.
 4. **Commit and tag.** `git add CHANGELOG.md` (`-a` skips new files), then
    `git commit -am "chore(release): vX.Y.Z"`, then

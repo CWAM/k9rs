@@ -1,6 +1,7 @@
-//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses>`.
+//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog>`.
 
 mod bench;
+mod changelog;
 mod completions;
 mod demo;
 mod dist_assets;
@@ -20,9 +21,10 @@ fn main() -> ExitCode {
         Some("completions") => completions::run(),
         Some("man") => man::run(),
         Some("licenses") => licenses::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("changelog") => changelog::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses>
+                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog>
 
   ci      fmt --check, clippy -D warnings, test
   e2e     end-to-end tests on a throwaway kind cluster (see --help)
@@ -31,7 +33,8 @@ fn main() -> ExitCode {
   schema  write JSON schemas to schema/
   completions  shell completion scripts into target/dist-assets/completions/
   man     man pages into target/dist-assets/man/
-  licenses [--check]  write THIRD-PARTY-LICENSES.md"
+  licenses [--check]  write THIRD-PARTY-LICENSES.md
+  changelog --tag vX.Y.Z [--prepend CHANGELOG.md]  release notes from the commits"
             );
             ExitCode::from(2)
         }
