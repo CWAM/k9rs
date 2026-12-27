@@ -16,18 +16,21 @@ use std::fmt::Write as _;
 ///
 /// * bidi controls (UAX #9): U+061C, U+200E, U+200F, U+202A–U+202E,
 ///   U+2066–U+2069;
-/// * zero-width characters: U+200B–U+200D, U+2060, U+FEFF;
+/// * zero-width characters: U+200B, U+2060, U+FEFF;
 /// * invisible operators U+2061–U+2064, and the "tag" characters
 ///   U+E0000–U+E007F, which spell ASCII text nobody can see.
 ///
-/// The price: the joiners and tags also occur in some emoji sequences and
-/// scripts (U+200C in Persian, U+200D in family emoji), which show their parts.
+/// The zero-width joiner and non-joiner (U+200D, U+200C) are left alone:
+/// Persian, Indic scripts and emoji sequences need them, and they cannot
+/// reorder or hide text. Tags also occur in a few flag emoji (England,
+/// Scotland, Wales), which then show their parts.
 #[must_use]
 pub fn is_hidden_char(c: char) -> bool {
     matches!(
         c,
         '\u{61c}'
-            | '\u{200b}'..='\u{200f}'
+            | '\u{200b}'
+            | '\u{200e}'..='\u{200f}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}'
@@ -79,9 +82,9 @@ mod tests {
     #[test]
     fn controls_and_hidden_characters_become_visible() {
         let listed = [
-            0x00, 0x07, 0x0d, 0x1b, 0x7f, 0x80, 0x9b, 0x9f, 0x061c, 0x200b, 0x200c, 0x200d, 0x200e,
-            0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2064, 0x2066, 0x2067, 0x2068,
-            0x2069, 0xfeff, 0xe0000, 0xe0041, 0xe007f,
+            0x00, 0x07, 0x0d, 0x1b, 0x7f, 0x80, 0x9b, 0x9f, 0x061c, 0x200b, 0x200e, 0x200f, 0x202a,
+            0x202b, 0x202c, 0x202d, 0x202e, 0x2060, 0x2064, 0x2066, 0x2067, 0x2068, 0x2069, 0xfeff,
+            0xe0000, 0xe0041, 0xe007f,
         ];
         for code in listed {
             let c = char::from_u32(code).unwrap();
@@ -95,7 +98,14 @@ mod tests {
 
     #[test]
     fn clean_text_is_borrowed() {
-        for s in ["", "plain\ttext\n", "héllo — 日本語 🎉 <U+202E>"] {
+        // The joiners stay: "mi\u{200c}khâham" (Persian), a family emoji.
+        for s in [
+            "",
+            "plain\ttext\n",
+            "héllo — 日本語 🎉 <U+202E>",
+            "می\u{200c}خواهم",
+            "👩\u{200d}👩\u{200d}👧",
+        ] {
             assert!(matches!(escape_untrusted(s), Cow::Borrowed(b) if b == s));
         }
     }
