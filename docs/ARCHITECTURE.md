@@ -19,7 +19,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
   k9rs-config    ─► core
   k9rs-core, k9rs-filter ─► nothing in the workspace
 
-  test and tooling: k9rs-testkit, k9rs-fakeapi (filter, core), k9rs-e2e (k9rs, kube, core, fakeapi), xtask (k9rs, config)
+  test and tooling: k9rs-testkit, k9rs-fakeapi (filter, core), k9rs-e2e (kube, tui, core, fakeapi), xtask (k9rs, config)
 ```
 
 | Crate | What it owns | Rule |
