@@ -250,12 +250,21 @@ connection. Bound hot keys are listed in `:help`.
 `$NAME`, `$COL-…`, `$FILTER` and the other variables are pasted into plugin
 arguments as they are, as in k9s; k9rs does not quote them, because a quoted
 value would break the scripts that already quote the reference. Without a shell
-that is harmless. For a script (`bash -c …`, or `sh -c` among the arguments) a
-value from the cluster or the filter that holds anything but letters, digits and
-`._-:/@=+,%` could run as code, so k9rs shows the command and the value and asks
-first. It does not check `$INPUT_…` (you typed it; a warning says it is pasted
-unquoted), the context, cluster and user names of your kubeconfig, or scripts a
-program other than a shell runs.
+that is harmless. A plugin runs a script when its command or any argument is:
+
+- `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `mksh`, `yash`, `fish`, `csh` or
+  `tcsh`, followed by `-c` (also combined, as in `-ec`) or `--command`;
+- `pwsh` or `powershell`, with any flags or none;
+- `cmd`, followed by `/c` or `/k`.
+
+Directories, letter case and `.exe` do not matter in these names, and wrappers
+count (`env bash -c`, `kubectl exec … -- pwsh -c`). In such a script a value from
+the cluster or the filter that holds anything but letters, digits and
+`._-:/@=+,%` could run as code (`%` too, for PowerShell and `cmd`), so k9rs
+shows the command and the value and asks first. It does not check `$INPUT_…`
+(you typed it; a warning says it is pasted unquoted), the context, cluster and
+user names of your kubeconfig, or scripts run by `ssh`, `watch` or another
+program.
 
 ### When a plugin or hot key wants a built-in key
 
