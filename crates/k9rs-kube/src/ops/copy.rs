@@ -220,6 +220,8 @@ pub fn extract(
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent).map_err(local(parent))?;
+        // Only Unix sets anything on the builder.
+        #[cfg_attr(not(unix), expect(unused_mut))]
         let mut staged = tempfile::Builder::new();
         #[cfg(unix)]
         {

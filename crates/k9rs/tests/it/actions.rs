@@ -714,7 +714,10 @@ mod editor {
         // `sed -i.bak` works with both GNU and BSD sed.
         set_editor(
             &mut h,
-            script(dir.path(), "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\""),
+            script(
+                dir.path(),
+                "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\" && rm -f \"$1.bak\"",
+            ),
         );
         h.open("deploy", "web").await;
         h.press(Key::new(KeyCode::Char('e')));
@@ -824,7 +827,10 @@ fi"#
         let mut h = harness(false, &[], Box::new(changed_meanwhile)).await;
         set_editor(
             &mut h,
-            script(dir.path(), "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\""),
+            script(
+                dir.path(),
+                "sed -i.bak 's/replicas: 2/replicas: 4/' \"$1\" && rm -f \"$1.bak\"",
+            ),
         );
         h.open("deploy", "web").await;
         h.press(Key::new(KeyCode::Char('e')));

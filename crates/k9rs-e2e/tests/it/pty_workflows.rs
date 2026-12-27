@@ -284,7 +284,8 @@ fn editing_a_secret_keeps_the_hidden_last_applied_annotation() {
             home,
             &format!(
                 "cp \"$1\" {}\n\
-                 sed -i -e '/^  annotations:/,/owner:/d' -e 's/czNjcjN0/bmV3/' \"$1\"\n",
+                 sed -e '/^  annotations:/,/owner:/d' -e 's/czNjcjN0/bmV3/' \"$1\" > \"$1.new\" \
+                 && cat \"$1.new\" > \"$1\" && rm -f \"$1.new\"\n",
                 saved.display()
             ),
         );
@@ -339,7 +340,8 @@ fn a_second_edit_keeps_what_the_first_one_set() {
             home,
             &format!(
                 "if [ -e {0} ]; then k=two; else k=one; touch {0}; fi\n\
-                 sed -i \"s/^data:/data:\\n  $k: set/\" \"$1\"\n",
+                 awk -v k=\"$k\" '{{ print }} /^data:/ {{ print \"  \" k \": set\" }}' \"$1\" > \"$1.new\" \
+                 && cat \"$1.new\" > \"$1\" && rm -f \"$1.new\"\n",
                 home.join("first").display()
             ),
         );

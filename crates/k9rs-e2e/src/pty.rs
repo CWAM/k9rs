@@ -142,7 +142,7 @@ impl Term {
         args: &[impl AsRef<std::ffi::OsStr>],
         setup: impl FnOnce(&Path) -> Vec<(String, String)>,
     ) -> Self {
-        let home = tempfile::tempdir().expect("tempdir");
+        let home = short_tempdir();
         let extra_env = setup(home.path());
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -426,7 +426,7 @@ impl Session {
     ) -> Option<Self> {
         let bin = k9rs_binary()?;
         let api = FakeApi::start_blocking(opts).expect("start fake API");
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = short_tempdir();
         let kc = dir.path().join("kubeconfig");
         api.write_kubeconfig(&kc).expect("write kubeconfig");
         let term = Term::spawn_with(&bin, &kc, args, setup);
@@ -439,4 +439,16 @@ impl Session {
         s.term.expect("crashloop");
         Some(s)
     }
+}
+
+/// A temporary directory with a short path. Its paths reach the screen (the
+/// kubeconfig in a kubectl command line, the file a dump was saved to), and the
+/// per-user temp folder on macOS (`/var/folders/…/T/`) is long enough to wrap or
+/// cut them off at the terminal's width.
+fn short_tempdir() -> tempfile::TempDir {
+    #[cfg(unix)]
+    let dir = tempfile::Builder::new().prefix("k9rs-").tempdir_in("/tmp");
+    #[cfg(not(unix))]
+    let dir = tempfile::tempdir();
+    dir.expect("tempdir")
 }
