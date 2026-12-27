@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::future::{BoxFuture, join_all};
+use k9rs_core::json::str_at;
 use k9rs_core::{Action, Gvr, Key, ObjectKey};
 use k9rs_kube::ops::{self, DeleteOpts, DrainEvent, DrainOpts, OpOutcome, OpResult, Propagation};
 use k9rs_kube::{AccessCache, Discovery};
@@ -1077,6 +1078,9 @@ pub struct Target {
     pub ns: Option<String>,
     /// Name.
     pub name: String,
+    /// UID of the object the row showed when the action was chosen; deletes
+    /// are bound to it.
+    pub uid: Option<String>,
 }
 
 impl Target {
@@ -1084,7 +1088,21 @@ impl Target {
         Self {
             ns: k.namespace.clone(),
             name: k.name.clone(),
+            uid: None,
         }
+    }
+
+    /// Note the UID of the object `ctx` holds under this name. Called before
+    /// any dialog, during which the name may pass to another object.
+    fn with_uid(mut self, ctx: &ViewCtx) -> Self {
+        let found = ctx
+            .store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(self.ns.clone(), self.name.clone()))
+            .cloned();
+        self.uid = found.and_then(|o| str_at(&o.value(), "/metadata/uid").map(str::to_owned));
+        self
     }
 
     fn label(&self) -> String {
@@ -1137,7 +1155,8 @@ async fn groups<'a>(
     sel: &Selection,
 ) -> (Vec<Group<'a>>, Vec<String>) {
     if ctx.peers.is_empty() {
-        return (vec![(ctx, targets(sel, true))], Vec::new());
+        let ts = targets(sel, true).into_iter().map(|t| t.with_uid(ctx));
+        return (vec![(ctx, ts.collect())], Vec::new());
     }
     let keys: Vec<&ObjectKey> = if sel.marked.is_empty() {
         sel.key.iter().collect()
@@ -1165,6 +1184,7 @@ async fn groups<'a>(
             skipped.push(format!("skipped (not possible): {kind} {}", t.label()));
             continue;
         }
+        let t = t.with_uid(kind);
         match out.iter_mut().find(|(c, _)| c.gvr == kind.gvr) {
             Some((_, ts)) => ts.push(t),
             None => out.push((kind, vec![t])),
@@ -1335,6 +1355,7 @@ async fn delete(io: &Io, groups: &[Group<'_>], skipped: &[String]) {
         propagation: parse_propagation(v.field("propagation")),
         grace_period: None,
         force: v.field("force") == Some("true"),
+        uid: None,
     };
     if groups
         .iter()
@@ -1359,6 +1380,10 @@ async fn delete(io: &Io, groups: &[Group<'_>], skipped: &[String]) {
     let mut results = Vec::new();
     for (ctx, ts) in groups {
         for t in ts {
+            let opts = DeleteOpts {
+                uid: t.uid.clone(),
+                ..opts.clone()
+            };
             let r = ops::delete(&ctx.client, &ctx.gvr, t.ns.as_deref(), &t.name, opts).await;
             results.push((result_label(groups, ctx, t), r));
         }
@@ -1388,7 +1413,10 @@ async fn simple_confirm(
         for t in ts {
             let ns = t.ns.as_deref();
             let r = match def.id {
-                "kill" => ops::kill(&ctx.client, ns.unwrap_or_default(), &t.name).await,
+                "kill" => {
+                    let ns = ns.unwrap_or_default();
+                    ops::kill(&ctx.client, ns, &t.name, t.uid.as_deref()).await
+                }
                 "restart" => ops::restart(&ctx.client, &ctx.gvr, ns, &t.name).await,
                 "trigger" => {
                     ops::cronjob_trigger(&ctx.client, ns.unwrap_or_default(), &t.name).await

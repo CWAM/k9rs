@@ -485,6 +485,18 @@ impl Store {
 
     /// Remove an object (emits `DELETED`).
     pub fn delete(&self, res: &Res, ns: Option<&str>, name: &str) -> Result<Value, ApiError> {
+        self.delete_if(res, ns, name, None)
+    }
+
+    /// [`Store::delete`] with the `uid` precondition of `DeleteOptions`: 409
+    /// when the object under `name` has another UID.
+    pub fn delete_if(
+        &self,
+        res: &Res,
+        ns: Option<&str>,
+        name: &str,
+        uid: Option<&str>,
+    ) -> Result<Value, ApiError> {
         let key = Key {
             group: res.group.clone(),
             plural: res.plural.clone(),
@@ -492,10 +504,26 @@ impl Store {
             name: name.into(),
         };
         let mut g = self.lock();
-        let obj = g
-            .objects
-            .remove(&key)
-            .ok_or_else(|| ApiError::not_found(format!("{} \"{name}\"", res.plural)))?;
+        let missing = || ApiError::not_found(format!("{} \"{name}\"", res.plural));
+        if let Some(want) = uid {
+            let inner = &mut *g;
+            let current = inner.objects.get(&key).ok_or_else(missing)?;
+            let current = inner.synth.value(current);
+            let have = current.pointer("/metadata/uid").and_then(Value::as_str);
+            if have != Some(want) {
+                return Err(ApiError {
+                    code: 409,
+                    reason: "Conflict",
+                    message: format!(
+                        "Operation cannot be fulfilled on {} \"{name}\": Precondition failed: \
+                         UID in precondition: {want}, UID in object meta: {}",
+                        res.plural,
+                        have.unwrap_or_default()
+                    ),
+                });
+            }
+        }
+        let obj = g.objects.remove(&key).ok_or_else(missing)?;
         let obj = g.synth.value(&obj);
         Ok(commit(&mut g, &self.tx, EvKind::Deleted, key, obj))
     }

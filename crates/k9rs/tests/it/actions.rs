@@ -16,7 +16,7 @@ use k9rs_config::k9s::Plugins;
 use k9rs_core::{Action, Key, KeyCode};
 use k9rs_kube::{ClusterSession, Kubeconfigs};
 use k9rs_plugin::{CommandSpec, PluginSet};
-use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client};
+use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client, watch_event};
 use k9rs_testkit::render_to_string;
 use k9rs_tui::{Component, Theme};
 use serde_json::{Value, json};
@@ -27,7 +27,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 fn pod(name: &str) -> Value {
     json!({"apiVersion":"v1","kind":"Pod",
         "metadata":{"name":name,"namespace":"default","creationTimestamp":"2026-01-01T00:00:00Z",
-            "resourceVersion":"5"},
+            "resourceVersion":"5","uid":format!("uid-{name}")},
         "spec":{"nodeName":"n1","containers":[{"name":"main","image":"nginx:1"}]},
         "status":{"phase":"Running","containerStatuses":[{"name":"main","ready":true,"restartCount":0,
             "image":"nginx:1","imageID":"x","state":{"running":{"startedAt":"2026-01-01T00:00:00Z"}}}]}})
@@ -287,6 +287,10 @@ async fn ctrl_d_opens_a_dialog_and_only_an_explicit_confirm_deletes() {
     let del = &h.requests(Method::DELETE)[0];
     assert_eq!(del.path, "/api/v1/namespaces/default/pods/web-1");
     assert_eq!(del.json_body().unwrap()["propagationPolicy"], "Background");
+    assert_eq!(
+        del.json_body().unwrap()["preconditions"]["uid"],
+        "uid-web-1"
+    );
     h.settle("the flash", |h| {
         h.screen().contains("Deleted pods default/web-1")
     })
@@ -496,6 +500,57 @@ async fn marked_pods_are_deleted_together_after_typing_the_count() {
             "/api/v1/namespaces/default/pods/web-2"
         ]
     );
+    for r in h.requests(Method::DELETE) {
+        let name = r.path.rsplit('/').next().unwrap();
+        assert_eq!(
+            r.json_body().unwrap()["preconditions"]["uid"],
+            format!("uid-{name}")
+        );
+    }
+}
+
+/// `web-1` is recreated while the confirmation is open: the watch brings the
+/// new object, and the server refuses the delete meant for the old one.
+#[tokio::test]
+async fn a_delete_confirmed_after_the_object_was_recreated_spares_the_new_one() {
+    let deleted = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&deleted);
+    let mut watched = false;
+    let extra: Handler = Box::new(move |req| {
+        if req.method == Method::DELETE {
+            let uid = req.json_body().unwrap_or_default()["preconditions"]["uid"].clone();
+            if !uid.is_null() && uid != "uid-new" {
+                return Some(Reply::status(409, "Conflict", "Precondition failed"));
+            }
+            *seen.lock().unwrap() = true;
+        }
+        if req.is_watch() && req.path.ends_with("/pods") && !watched {
+            watched = true;
+            let mut new = pod("web-1");
+            new["metadata"]["uid"] = "uid-new".into();
+            new["metadata"]["resourceVersion"] = "11".into();
+            return Some(Reply::Delayed(
+                Duration::from_millis(300),
+                Box::new(Reply::Watch(vec![watch_event("MODIFIED", new)])),
+            ));
+        }
+        None
+    });
+    let mut h = harness(false, &[], extra).await;
+    h.open("po", "web-1").await;
+    h.press(Key::ctrl('d'));
+    h.settle("the delete dialog", |h| h.root.has_dialog()).await;
+    for _ in 0..60 {
+        h.pump().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    h.press(Key::new(KeyCode::Left)); // Cancel -> Delete
+    h.press(enter());
+    h.settle("the refusal", |h| {
+        h.screen().contains("changed since you selected it")
+    })
+    .await;
+    assert!(!*deleted.lock().unwrap(), "the new web-1 was deleted");
 }
 
 // ------------------------------------------------------------------- plugins

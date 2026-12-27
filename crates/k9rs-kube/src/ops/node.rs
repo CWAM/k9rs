@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use k9rs_core::Gvr;
 use kube::Client;
-use kube::api::{Api, DeleteParams, EvictParams, ListParams, Patch, PatchParams};
+use kube::api::{Api, DeleteParams, EvictParams, ListParams, Patch, PatchParams, Preconditions};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::Instant;
@@ -368,8 +368,14 @@ impl Drain<'_> {
         let key = format!("{ns}/{name}");
         let pods: Api<k8s_openapi::api::core::v1::Pod> = Api::namespaced(self.client.clone(), ns);
         let ep = EvictParams {
-            delete_options: self.opts.grace_period.map(|g| DeleteParams {
-                grace_period_seconds: Some(g),
+            // The UID keeps a retried eviction off a pod that has taken the
+            // name since the drain listed it.
+            delete_options: Some(DeleteParams {
+                grace_period_seconds: self.opts.grace_period,
+                preconditions: uid.map(|u| Preconditions {
+                    uid: Some(u.to_owned()),
+                    resource_version: None,
+                }),
                 ..DeleteParams::default()
             }),
             ..EvictParams::default()
@@ -400,6 +406,17 @@ impl Drain<'_> {
                 Err(kube::Error::Api(s)) if s.code == 404 => {
                     emit(self.events, DrainEvent::Gone(key));
                     return Ok(());
+                }
+                // Refused for the UID: the listed pod is gone if the name is
+                // now free or another pod's.
+                Err(kube::Error::Api(s)) if s.code == 409 && uid.is_some() => {
+                    match pods.get_opt(name).await {
+                        Ok(now) if now.as_ref().and_then(|p| p.metadata.uid.as_deref()) != uid => {
+                            emit(self.events, DrainEvent::Gone(key));
+                            return Ok(());
+                        }
+                        _ => return Err(Stop::Failed(OpError::from_status(&s, &key))),
+                    }
                 }
                 Err(e) if OpError::is_too_many_requests(&e) => {
                     if timed_out(self.deadline) {

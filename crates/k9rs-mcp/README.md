@@ -169,7 +169,7 @@ it; a port can be reached by others, so:
 | `can_i` | `verb`, `resource` (`pods`, `pods/exec`), `namespace?` |
 | `scale` ✎ | `kind`, `name`, `namespace`, `replicas`, `confirm` |
 | `restart` ✎ | `kind`, `name`, `namespace`, `confirm` |
-| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm_name?`, `confirm` |
+| `delete` ✎ | `kind`, `name`, `namespace?` (required if namespaced), `confirm_name?`, `uid?`, `confirm` |
 | `cordon` ✎ | `node`, `uncordon?`, `confirm` |
 
 ✎ only with `--allow-write`.
@@ -223,6 +223,9 @@ even with `--allow-secrets`, and `--max-response-bytes` applies.
 * **`confirm_name`** must repeat the object's name to delete a namespace, node,
   CRD, persistent volume, cluster role or cluster role binding. It is the same
   list the TUI asks a typed name for.
+* **`uid`** on `delete` (the object's `metadata.uid`, as `get_resource` shows
+  it) deletes only that object, not one recreated under the same name since.
+  Without it the delete goes by name.
 * **Audit:** each mutating call is written to stderr when requested and again
   with its outcome.
 * **Secrets:** values are shown as `<redacted>`. Seeing them takes both

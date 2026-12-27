@@ -38,6 +38,7 @@ pub(crate) struct DeleteArgs {
     name: String,
     namespace: Option<String>,
     confirm_name: Option<String>,
+    uid: Option<String>,
     #[serde(default)]
     confirm: bool,
 }
@@ -180,19 +181,20 @@ pub(crate) async fn delete(s: &McpServer, a: DeleteArgs) -> Result<String, ToolE
         )));
     }
     allowed(c, "delete", &kind.gvr, ns).await?;
-    let what = format!(
+    let mut what = format!(
         "delete {} ns={} name={}",
         kind.gvr,
         ns.unwrap_or("-"),
         a.name
     );
-    let op = ops::delete(
-        c.client(),
-        &kind.gvr,
-        ns,
-        &a.name,
-        ops::DeleteOpts::default(),
-    );
+    if let Some(uid) = &a.uid {
+        what = format!("{what} uid={uid:?}");
+    }
+    let opts = ops::DeleteOpts {
+        uid: a.uid,
+        ..ops::DeleteOpts::default()
+    };
+    let op = ops::delete(c.client(), &kind.gvr, ns, &a.name, opts);
     audited(s, what, op).await
 }
 
