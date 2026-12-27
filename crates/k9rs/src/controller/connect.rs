@@ -26,6 +26,9 @@ pub(super) struct Arrival {
     pub others: Vec<(PaneId, SavedPane)>,
     /// What to tell the user.
     pub note: Option<String>,
+    /// A command line typed while connecting, run once there, with that
+    /// context's aliases.
+    pub typed: Option<String>,
 }
 
 /// The kinds `session` serves, from the cache in `cache_dir` if it is fresh.
@@ -51,6 +54,7 @@ impl AppController {
             then: None,
             others: Vec::new(),
             note: None,
+            typed: None,
         });
     }
 
@@ -116,6 +120,9 @@ impl AppController {
         }
         if let Some(note) = arrival.note {
             self.act(Action::Status(note));
+        }
+        if let Some(line) = arrival.typed {
+            Box::pin(self.command(&line)).await;
         }
     }
 

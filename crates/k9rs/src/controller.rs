@@ -990,6 +990,18 @@ impl AppController {
         let Some(cmd) = command::parse(&expanded) else {
             return;
         };
+        // A resource typed while a context is still being reached (`:ctx prod`,
+        // then `:deploy` at once) waits for it, and is expanded with its
+        // aliases then. It once said "not connected" and was lost.
+        if let Command::Resource(r) = &cmd
+            && r.context.is_none()
+            && self.live.is_none()
+            && let Some(arrival) = &mut self.connecting
+        {
+            arrival.typed = Some(line.to_owned());
+            let status = format!(":{} opens once connected", line.trim());
+            return self.act(Action::Status(status));
+        }
         // Views without their own history target are reopened by their command.
         let again = cmd.opens() == command::Opens::Rerun;
         let depth = self.views.len();
@@ -1677,6 +1689,7 @@ impl AppController {
             then,
             others,
             note: None,
+            typed: None,
         });
     }
 

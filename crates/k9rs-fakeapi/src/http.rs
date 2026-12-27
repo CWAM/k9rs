@@ -51,6 +51,16 @@ pub struct Shared {
     pub minor: u32,
     /// How many list and watch requests were served.
     pub counts: CountLog,
+    /// Milliseconds to wait before answering a discovery request.
+    pub discovery_delay: Delay,
+}
+
+/// A delay in milliseconds that a test can change while the server runs.
+pub type Delay = Arc<std::sync::atomic::AtomicU64>;
+
+/// The requests a client makes before it can list anything.
+fn is_discovery(path: &str) -> bool {
+    matches!(path, "/version" | "/api" | "/apis")
 }
 
 type Query = HashMap<String, String>;
@@ -240,6 +250,12 @@ async fn stream_upgrade(sh: &Arc<Shared>, parts: &mut http::request::Parts) -> R
 /// The catch-all handler.
 pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
     let (mut parts, body) = req.into_parts();
+    let delay = sh
+        .discovery_delay
+        .load(std::sync::atomic::Ordering::Relaxed);
+    if delay > 0 && is_discovery(parts.uri.path()) {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
     if parts.headers.contains_key(header::UPGRADE) {
         return stream_upgrade(&sh, &mut parts).await;
     }

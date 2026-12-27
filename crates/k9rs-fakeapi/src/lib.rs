@@ -118,6 +118,7 @@ pub struct FakeApi {
     counts: http::CountLog,
     files: files::SharedFs,
     deny: http::DenyRules,
+    discovery_delay: http::Delay,
 }
 
 impl FakeApi {
@@ -131,7 +132,9 @@ impl FakeApi {
         let counts = http::CountLog::default();
         let files = files::SharedFs::default();
         let deny: http::DenyRules = Arc::new(std::sync::RwLock::new(opts.deny.clone()));
+        let discovery_delay = http::Delay::default();
         let shared = Arc::new(http::Shared {
+            discovery_delay: discovery_delay.clone(),
             files: files.clone(),
             counts: counts.clone(),
             streams: streams.clone(),
@@ -163,6 +166,7 @@ impl FakeApi {
                 counts,
                 files,
                 deny,
+                discovery_delay,
             },
         ))
     }
@@ -245,6 +249,14 @@ impl FakeApi {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *deny = rules.iter().map(|r| (*r).to_owned()).collect();
+    }
+
+    /// Answer `/version`, `/api` and `/apis` this much later from now on, so
+    /// that a test can act while a client is still connecting.
+    pub fn set_discovery_delay(&self, delay: Duration) {
+        let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        self.discovery_delay
+            .store(millis, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The object store, for mutating state while a test runs.

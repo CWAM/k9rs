@@ -96,11 +96,16 @@ fn the_files_of_a_context_apply_to_it_alone() {
     s.term.expect_gone("crashloop");
     s.term.send("2");
     s.term.expect("NS: kube-system");
-    // The other context has neither alias nor hot key.
+    // The other context has neither alias nor hot key. `:zz` is typed while
+    // that context is still being reached: it waits for it, and so is looked
+    // up with that context's aliases (it once said "not connected" and was lost).
+    s.api.set_discovery_delay(Duration::from_secs(1));
     s.term.send(":ctx k9rs-fake-system\r");
     s.term.expect("Context: k9rs-fake-system");
     s.term.send(":zz\r");
-    s.term.expect("unknown resource");
+    s.term.expect(":zz opens once connected");
+    s.term.expect("unknown resource \"zz\"");
+    s.api.set_discovery_delay(Duration::ZERO);
 }
 
 #[test]
