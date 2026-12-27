@@ -226,6 +226,7 @@ fn muted_sources_interactive_pipes_saved_lines_and_log_settings() {
     s.term.expect_gone("space mute/unmute");
 
     // Command, then tick "sh -c" and "interactive".
+    let entries = s.term.alt_screen_entries();
     s.term.send("|");
     s.term.expect("Pipe log lines to command");
     s.term.send(&format!("cat > '{}'", file.display()));
@@ -235,6 +236,10 @@ fn muted_sources_interactive_pipes_saved_lines_and_log_settings() {
     assert!(text.contains("nginx") != text.contains("sidecar"), "{text}");
     let state = read_when(&home.join("state/k9rs/state.yaml"), "pipe_history");
     assert!(state.contains("cat > "), "{state}");
+    // Keys typed before k9rs takes the terminal back are discarded with it.
+    wait_until("the TUI to be back", || {
+        s.term.alt_screen_entries() > entries
+    });
 
     // `json_pretty: false` shows JSON lines as they are.
     s.term.send(":logs /json-logger demo\r");

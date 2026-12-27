@@ -229,6 +229,14 @@ impl Term {
             .into_owned()
     }
 
+    /// How many times the program has entered the alternate screen: once at
+    /// start and once more each time it resumes after handing the terminal to
+    /// another program. Counted in the raw output, so unlike
+    /// [`Self::in_alt_screen`] it cannot miss a quick leave-and-return.
+    pub fn alt_screen_entries(&self) -> usize {
+        self.output().matches("\x1b[?1049h").count()
+    }
+
     /// Process id of the running program.
     pub fn pid(&self) -> Option<u32> {
         self.child.process_id()
