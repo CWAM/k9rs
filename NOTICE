@@ -1,0 +1,52 @@
+k9rs
+====
+
+k9rs is licensed Unlicense OR MIT (COPYING), except for the parts listed here.
+They were copied or derived from projects under the Apache License, Version 2.0
+(LICENSE-APACHE), stay under that licence, and cannot be taken under the
+Unlicense or MIT instead. "Changed" below means modified by the k9rs authors.
+
+None of k9s, kubectl, apimachinery, api or metrics-server carried a NOTICE file
+at the versions named here.
+
+In the binaries and published crates
+------------------------------------
+
+k9s, Copyright Authors of K9s
+https://github.com/derailed/k9s, commit 8aff312
+
+* crates/k9rs-resources/src/funcs/{pod,node,workload,util,net,storage,misc}.rs:
+  cell values, status text and health checks, translated from Go to Rust and
+  changed (internal/render/*.go, internal/dao/pod.go).
+* crates/k9rs-resources/descriptors/builtin.yaml: column names, order and wide
+  flags of internal/render/*.go, rewritten as data and changed.
+
+kubectl, Copyright The Kubernetes Authors
+https://github.com/kubernetes/kubectl, tag v0.35.0
+
+* crates/k9rs-resources/src/describe/: section order, labels and columns of
+  pkg/describe/describe.go, rewritten in Rust and changed.
+
+apimachinery, Copyright The Kubernetes Authors
+https://github.com/kubernetes/apimachinery, tag v0.35.0
+
+* crates/k9rs-core/src/value.rs, `format_age`: pkg/util/duration/duration.go
+  (HumanDuration), translated from Go to Rust.
+
+In the source repository only (tests and tooling)
+-------------------------------------------------
+
+* crates/k9rs-config/tests/fixtures/: configuration, skin and plugin files of
+  k9s (commit 8aff312), unchanged copies (see the README there).
+* tests/e2e/addons/metrics-server.yaml: the manifests of
+  https://github.com/kubernetes-sigs/metrics-server, tag v0.7.2, combined and
+  changed (--kubelet-insecure-tls). Copyright The Kubernetes Authors.
+* crates/k9rs-fakeapi/fixtures/openapi/: trimmed from the Kubernetes API's
+  OpenAPI documents (https://github.com/kubernetes/api), with its type and field
+  descriptions. Copyright The Kubernetes Authors.
+
+Dependencies
+------------
+
+The licences of the crates linked into the binaries, and of the syntax
+definitions bundled with syntect, are in THIRD-PARTY-LICENSES.md.

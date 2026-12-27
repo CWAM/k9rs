@@ -2,9 +2,8 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 
 You may use this code under the terms of either license.
 
-See UNLICENSE and LICENSE-MIT. Files copied from other projects keep their own
-license:
+See UNLICENSE and LICENSE-MIT.
 
-  crates/k9rs-config/tests/fixtures/  from k9s, Apache-2.0 (LICENSE-k9s there).
-      Test data only: not part of any binary or published crate.
-  tests/e2e/addons/metrics-server.yaml  modelled on metrics-server, Apache-2.0.
+Parts copied or derived from other projects (k9s, kubectl, apimachinery,
+metrics-server and the Kubernetes API, all Apache-2.0) keep their original
+licence, the Apache License 2.0 (LICENSE-APACHE). NOTICE lists each of them.

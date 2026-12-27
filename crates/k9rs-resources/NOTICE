@@ -1,0 +1,14 @@
+k9rs-resources is licensed Unlicense OR MIT, except for the parts listed here,
+which are derived from Apache-2.0 projects and stay under that licence
+(LICENSE-APACHE). Changed: translated to Rust or rewritten as data, and
+modified, by the k9rs authors.
+
+k9s, Copyright Authors of K9s
+https://github.com/derailed/k9s, commit 8aff312
+* src/funcs/{pod,node,workload,util,net,storage,misc}.rs (internal/render/*.go,
+  internal/dao/pod.go)
+* descriptors/builtin.yaml (column sets of internal/render/*.go)
+
+kubectl, Copyright The Kubernetes Authors
+https://github.com/kubernetes/kubectl, tag v0.35.0
+* src/describe/ (pkg/describe/describe.go)

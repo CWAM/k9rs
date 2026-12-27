@@ -1,0 +1,7 @@
+k9rs-core is licensed Unlicense OR MIT, except for the part listed here, which
+stays under the Apache License 2.0 (LICENSE-APACHE).
+
+apimachinery, Copyright The Kubernetes Authors
+https://github.com/kubernetes/apimachinery, tag v0.35.0
+* src/value.rs, `format_age`: pkg/util/duration/duration.go (HumanDuration),
+  translated from Go to Rust.

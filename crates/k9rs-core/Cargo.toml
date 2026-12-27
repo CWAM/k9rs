@@ -4,7 +4,8 @@ description = "Core domain types for k9rs: ids, rows, values, actions. No cluste
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# Parts are ported from Apache-2.0 projects; see NOTICE.
+license = "(Unlicense OR MIT) AND Apache-2.0"
 repository.workspace = true
 authors.workspace = true
 
