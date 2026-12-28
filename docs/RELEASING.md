@@ -53,9 +53,9 @@ To clone it: `git clone git@github.com:cwam/k9rs.git` (git detects the format).
 1. **Start from green `main`.** The `ci` workflow must pass, including the
    `packaging` job (`cargo xtask completions`, `cargo xtask man`, `dist plan`,
    `dist generate --mode ci --check`, `cargo xtask licenses --check`).
-2. **Pick the version and bump it everywhere.** The first one is `0.0.1`, which
-   the files already say; a release candidate needs `X.Y.Z-rc.N` here before its
-   tag. It lives in `[workspace.package] version` in the root `Cargo.toml` and in
+2. **Pick the version and bump it everywhere.** The first full release is `0.1.0`;
+   a release candidate needs `X.Y.Z-rc.N` here before its tag (dist releases nothing
+   when the tag and this version differ). It lives in `[workspace.package] version` in the root `Cargo.toml` and in
    the `version = "…"` of every internal crate in `[workspace.dependencies]`
    (`k9rs-*`); they must match. `packaging/` also carries the version
    (`aur/PKGBUILD` `pkgver`, `nix/flake.nix` `version`, `winget/*.yaml`; leave

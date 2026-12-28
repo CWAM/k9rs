@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-config"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "k9rs-core",
  "miette",
@@ -1978,7 +1978,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-core"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "jiff 1.1.1",
  "proptest",
@@ -1989,7 +1989,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-e2e"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "k8s-openapi",
  "k9rs",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-fakeapi"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "async-stream",
  "axum",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-filter"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "nucleo-matcher",
  "regex",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-helm"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2051,7 +2051,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-kube"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "bytes",
  "futures",
@@ -2082,7 +2082,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-mcp"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "axum",
  "clap",
@@ -2107,7 +2107,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-plugin"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "k9rs-config",
  "thiserror 2.0.21",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-resources"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "insta",
  "k9rs-core",
@@ -2129,7 +2129,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-testkit"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "http",
  "insta",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "k9rs-tui"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "crossterm",
  "futures",
@@ -4798,7 +4798,7 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.1.0-rc.1"
 dependencies = [
  "clap_complete",
  "clap_mangen",

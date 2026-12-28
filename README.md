@@ -4,7 +4,7 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 [k9s](https://github.com/derailed/k9s) that keeps its keys
 ([with differences](docs/KEYBINDINGS.md#differences-from-k9s)) and config formats.
 
-> Status: early (0.0.1, unreleased). The features below work, mostly tested
+> Status: early (0.1.0 release candidates, no full release yet). The features below work, mostly tested
 > against an in-memory fake API server. k9rs is not yet at k9s parity; see
 > [what is missing](docs/ROADMAP.md#current-status).
 
@@ -57,7 +57,7 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 
 ## Install
 
-k9rs has no release yet (`0.0.1` is the first planned version, see
+k9rs has no release yet (`0.1.0` is the first planned version, see
 [docs/RELEASING.md](docs/RELEASING.md)). **Today, build it
 [from source](#from-source).**
 

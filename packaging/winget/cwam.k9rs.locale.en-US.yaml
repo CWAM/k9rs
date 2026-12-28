@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
 PackageIdentifier: cwam.k9rs
-PackageVersion: 0.0.1
+PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: k9rs contributors
 PublisherUrl: https://github.com/cwam

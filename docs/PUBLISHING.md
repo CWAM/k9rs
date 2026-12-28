@@ -73,16 +73,16 @@ cargo install cargo-dist --version 0.34.0 --locked
 dist plan
 ```
 
-The first real release is the checklist in RELEASING.md, for version `0.0.1`
+The first real release is the checklist in RELEASING.md, for version `0.1.0`
 (what the workspace already says). Watch the *Actions*
 tab. When it is green, the *Releases* page has archives for Linux, macOS and
 Windows, checksums, `k9rs-installer.sh` and `k9rs-installer.ps1`.
 
-Tip: make the first tag a pre-release, `v0.0.1-rc.1`. cargo-dist marks it as a
+Tip: make the first tag a pre-release, `v0.1.0-rc.1`. cargo-dist marks it as a
 pre-release on GitHub and does not publish it to Homebrew, so you can check the
 archives safely. A tag must equal the workspace version, so **bump to
-`0.0.1-rc.1` before tagging** (the root `Cargo.toml`, both places of RELEASING.md
-step 2), and back to `0.0.1` for the real release.
+`0.1.0-rc.1` before tagging** (the root `Cargo.toml`, both places of RELEASING.md
+step 2), and back to `0.1.0` for the real release.
 
 ## 3. Homebrew (your own tap)
 
@@ -262,9 +262,9 @@ kubeconfig mounted), so this can wait until someone asks.
 ## Order for the very first release
 
 1. Section 0: repo home. Section 1: create the tap repo and `HOMEBREW_TAP_TOKEN`.
-2. Bump the version to `0.0.1-rc.1`, commit, tag `v0.0.1-rc.1`, push; check the
+2. Bump the version to `0.1.0-rc.1`, commit, tag `v0.1.0-rc.1`, push; check the
    GitHub release archives.
-3. Bump back to `0.0.1` and release `v0.0.1` (RELEASING.md). CI makes the release
+3. Bump back to `0.1.0` and release `v0.1.0` (RELEASING.md). CI makes the release
    and the Homebrew formula.
 4. crates.io (section 4). `cargo binstall` now works too.
 5. Nix flake hashes (section 7).

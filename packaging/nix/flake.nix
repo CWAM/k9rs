@@ -12,7 +12,7 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
-        version = "0.0.1";
+        version = "0.1.0";
         src = pkgs.fetchFromGitHub {
           owner = "k9rs";
           repo = "k9rs";

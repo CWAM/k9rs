@@ -4,7 +4,7 @@ members = ["crates/*", "xtask"]
 default-members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.0-rc.1"
 edition = "2024"
 rust-version = "1.95"
 license = "Unlicense OR MIT"
@@ -13,15 +13,15 @@ authors = ["k9rs contributors"]
 
 [workspace.dependencies]
 # internal crates
-k9rs-core = { path = "crates/k9rs-core", version = "0.0.1" }
-k9rs-filter = { path = "crates/k9rs-filter", version = "0.0.1" }
-k9rs-config = { path = "crates/k9rs-config", version = "0.0.1" }
-k9rs-resources = { path = "crates/k9rs-resources", version = "0.0.1" }
-k9rs-helm = { path = "crates/k9rs-helm", version = "0.0.1" }
-k9rs-kube = { path = "crates/k9rs-kube", version = "0.0.1" }
-k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.0.1" }
-k9rs-tui = { path = "crates/k9rs-tui", version = "0.0.1" }
-k9rs-fakeapi = { path = "crates/k9rs-fakeapi", version = "0.0.1" }
+k9rs-core = { path = "crates/k9rs-core", version = "0.1.0-rc.1" }
+k9rs-filter = { path = "crates/k9rs-filter", version = "0.1.0-rc.1" }
+k9rs-config = { path = "crates/k9rs-config", version = "0.1.0-rc.1" }
+k9rs-resources = { path = "crates/k9rs-resources", version = "0.1.0-rc.1" }
+k9rs-helm = { path = "crates/k9rs-helm", version = "0.1.0-rc.1" }
+k9rs-kube = { path = "crates/k9rs-kube", version = "0.1.0-rc.1" }
+k9rs-plugin = { path = "crates/k9rs-plugin", version = "0.1.0-rc.1" }
+k9rs-tui = { path = "crates/k9rs-tui", version = "0.1.0-rc.1" }
+k9rs-fakeapi = { path = "crates/k9rs-fakeapi", version = "0.1.0-rc.1" }
 
 # kubernetes
 kube = { version = "5.3", default-features = false, features = ["client", "runtime", "ws", "rustls-tls", "ring", "http-proxy", "oidc", "socks5"] }
