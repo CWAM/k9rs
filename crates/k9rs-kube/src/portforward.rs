@@ -19,7 +19,10 @@
 //! *service* port; it is mapped through the service's `targetPort` (numeric or named) to the
 //! pod's port, like `kubectl port-forward svc/x`.
 
-#![allow(clippy::doc_markdown)]
+#![expect(
+    clippy::doc_markdown,
+    reason = "module docs name Kubernetes terms in plain prose"
+)]
 
 use std::collections::BTreeMap;
 use std::fmt;

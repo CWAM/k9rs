@@ -1,5 +1,4 @@
 //! Log streaming tests against the fake API server.
-#![allow(clippy::pedantic)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

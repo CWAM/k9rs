@@ -1,6 +1,5 @@
 //! A slow API server or credential plugin does not hold up other messages, and
 //! what arrives for a context since left is dropped.
-#![allow(clippy::pedantic)]
 
 use std::path::PathBuf;
 use std::time::Duration;

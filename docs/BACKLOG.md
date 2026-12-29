@@ -54,7 +54,7 @@ Q3, Q5, T2. Open:
   stderr and API error messages in failed writes carry server text as is.
 - **Shell plugins, gaps:** a `cmd` switch glued to its script (`/cecho …`) and fish's `-C` /
   `--init-command` are not recognised.
-- **Module-level `#![allow]`s** (24) are still `allow`, not `expect`.
+- **Module-level `#![allow]`** (1) is still `allow`: `k9rs-resources/src/describe/mod.rs`, where `wildcard_imports` fires in the lib build but not in the lib test build.
 
 ## Release readiness
 

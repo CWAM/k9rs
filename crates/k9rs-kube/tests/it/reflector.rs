@@ -1,5 +1,9 @@
 //! Offline tests of the shared watch manager against the fake API server.
-#![allow(clippy::pedantic)]
+
+#![expect(
+    clippy::pedantic,
+    reason = "test code: pedantic lints don't fit fixtures and assertions"
+)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

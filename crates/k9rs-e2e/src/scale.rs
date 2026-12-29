@@ -5,8 +5,10 @@
 //! process in a pseudo-terminal, so its CPU time and RSS are read from
 //! `/proc/<pid>` (Linux only; zero elsewhere).
 
-// Measurements are small numbers; the float casts lose nothing that matters.
-#![allow(clippy::cast_precision_loss)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "measurements are small numbers; the float casts lose nothing that matters"
+)]
 
 use std::fmt::Write as _;
 use std::path::Path;

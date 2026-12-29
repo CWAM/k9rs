@@ -1,7 +1,11 @@
 //! Actions end to end: keys in the real `Root` → `AppController` → dialogs →
 //! requests observed on the fake API server. Nothing here talks to a cluster,
 //! a terminal or a real plugin process.
-#![allow(clippy::pedantic)]
+
+#![expect(
+    clippy::pedantic,
+    reason = "test code: pedantic lints don't fit fixtures and assertions"
+)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

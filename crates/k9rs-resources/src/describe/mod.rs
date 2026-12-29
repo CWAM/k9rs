@@ -10,7 +10,8 @@
 //! Kubernetes Authors, Apache-2.0. This applies to the files in `describe/`.
 //! See `NOTICE` in this crate.
 
-// The writer is the describers' shared vocabulary.
+// `wildcard_imports` fires in the lib build but not in the lib test build (the
+// writer is the describers' shared vocabulary), so `expect` would be unfulfilled in one.
 #![allow(clippy::wildcard_imports)]
 
 use k9rs_core::{Gvr, Related, Timestamp};

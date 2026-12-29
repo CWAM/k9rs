@@ -1,4 +1,7 @@
-#![allow(clippy::result_large_err)]
+#![expect(
+    clippy::result_large_err,
+    reason = "test code: config errors carry source text for miette snippets"
+)]
 //! Compatibility tests against k9s's own files (ADR-0005). Fixtures in
 //! `tests/fixtures/` are copied from k9s (Apache-2.0, see the README there).
 

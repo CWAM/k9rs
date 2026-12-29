@@ -1,6 +1,10 @@
 //! Wire-level tests of `k9rs_kube::ops` against the fake API server.
 
-#![allow(clippy::needless_pass_by_value, clippy::match_same_arms)]
+#![expect(
+    clippy::needless_pass_by_value,
+    clippy::match_same_arms,
+    reason = "test code: fixtures are passed by value and match arms are kept explicit"
+)]
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

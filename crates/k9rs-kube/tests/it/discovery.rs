@@ -1,5 +1,10 @@
 //! Discovery, resolver, cache and change-watch tests.
-#![allow(clippy::pedantic, clippy::too_many_arguments)]
+
+#![expect(
+    clippy::pedantic,
+    clippy::too_many_arguments,
+    reason = "test code: pedantic lints don't fit fixtures; setup helpers take many arguments"
+)]
 
 use std::sync::Mutex;
 use std::time::Duration;

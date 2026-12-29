@@ -18,7 +18,11 @@
 //! | [`debug`] | ephemeral debug containers |
 //! | [`copy`] | files to and from containers (tar over exec) |
 
-#![allow(clippy::doc_markdown, clippy::similar_names)]
+#![expect(
+    clippy::doc_markdown,
+    clippy::similar_names,
+    reason = "module docs name Kubernetes terms in plain prose; parallel op names read alike"
+)]
 
 pub mod apply;
 pub mod copy;

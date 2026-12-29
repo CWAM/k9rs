@@ -1,5 +1,4 @@
 //! Shared helpers for integration tests.
-#![allow(missing_docs)]
 
 use k9rs_kube::SharedSubscription;
 use std::time::Duration;

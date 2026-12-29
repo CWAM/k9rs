@@ -1,6 +1,5 @@
 //! The UI and the controller together, over a fake API server that can be slow:
 //! what the user sees and what keys act on stay the same view.
-#![allow(clippy::pedantic)]
 
 use std::time::Duration;
 

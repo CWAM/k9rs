@@ -1,4 +1,7 @@
-#![allow(clippy::format_push_string)]
+#![expect(
+    clippy::format_push_string,
+    reason = "test code: expected output is built by appending formatted lines"
+)]
 //! Snapshot tests: render hand-written `kubectl get -o json` fixtures through the
 //! built-in descriptors and snapshot the resulting tables.
 

@@ -1,5 +1,9 @@
 //! App-level test: `AppController` against the fake API server.
-#![allow(clippy::pedantic)]
+
+#![expect(
+    clippy::pedantic,
+    reason = "test code: pedantic lints don't fit fixtures and assertions"
+)]
 
 use std::time::Duration;
 

@@ -1,6 +1,5 @@
 //! `s` against a mocked API server with a fake `kubectl`: the legacy argument
 //! vector, the fallback when exec over WebSocket is refused, and the guards.
-#![allow(clippy::pedantic)]
 
 use std::io;
 use std::sync::{Arc, Mutex};

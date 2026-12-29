@@ -1,7 +1,9 @@
 //! Read-only tools.
 
-// `s` (server), `c` (cluster) and `a` (arguments) are used consistently.
-#![allow(clippy::many_single_char_names)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "`s` (server), `c` (cluster) and `a` (arguments) are used consistently"
+)]
 
 use std::borrow::Cow;
 use std::fmt::Write as _;

@@ -9,8 +9,11 @@
 //! - [`paths`]: the one owner of "where do files live".
 //! - [`state`]: `state.yaml`; [`migrate`]: moving files from older layouts.
 
-// Config structs mirror bool-heavy k9s files; errors carry the source text for miette snippets; they are cold-path.
-#![allow(clippy::result_large_err, clippy::struct_excessive_bools)]
+#![expect(
+    clippy::result_large_err,
+    clippy::struct_excessive_bools,
+    reason = "config structs mirror bool-heavy k9s files; errors carry source text for miette snippets (cold path)"
+)]
 
 pub mod import;
 pub mod k9rs;

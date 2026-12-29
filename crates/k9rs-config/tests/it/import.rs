@@ -1,4 +1,7 @@
-#![allow(clippy::similar_names)]
+#![expect(
+    clippy::similar_names,
+    reason = "test code: paired k9s and k9rs names read alike"
+)]
 //! Import tests on simulated Linux/macOS/legacy layouts in temp dirs.
 
 use std::fs;

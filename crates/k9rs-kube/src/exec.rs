@@ -23,8 +23,6 @@
 //! admission policies (k9s issue #1001). Taints are tolerated by default. The helper pod
 //! is removed again by [`delete_node_shell`].
 
-#![allow(clippy::doc_markdown)]
-
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;

@@ -1,5 +1,4 @@
 //! Logs, secret decoding and the failed-connect header, against the fake API.
-#![allow(clippy::pedantic)]
 
 use std::time::Duration;
 

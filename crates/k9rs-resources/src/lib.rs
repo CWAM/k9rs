@@ -16,14 +16,14 @@
 //!
 //! Adding a kind = one descriptor entry.
 
-#![allow(
+#![expect(
     clippy::doc_markdown,
     clippy::similar_names,
     clippy::match_same_arms,
     clippy::assigning_clones,
     clippy::format_push_string,
     clippy::map_unwrap_or,
-    clippy::single_match_else
+    reason = "descriptor tables repeat similar names and arms; render helpers append text"
 )]
 
 pub mod actions;

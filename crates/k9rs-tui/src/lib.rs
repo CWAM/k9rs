@@ -12,7 +12,11 @@
 //! This crate has **no kube dependency**: data arrives as
 //! [`k9rs_core::Action::TableDelta`].
 
-#![allow(clippy::return_self_not_must_use, clippy::many_single_char_names)]
+#![expect(
+    clippy::return_self_not_must_use,
+    clippy::many_single_char_names,
+    reason = "builder methods return self without must_use; rendering math uses short names"
+)]
 
 pub mod app;
 pub mod charts;

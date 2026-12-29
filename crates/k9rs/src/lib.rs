@@ -4,7 +4,7 @@
 //! Data flow: `Root` (UI) → [`msg::CtlMsg`] → [`controller::AppController`]
 //! → per-view [`live`] task → `Action::{SetColumns, TableDelta}` → `Root`.
 
-#![allow(
+#![expect(
     clippy::struct_excessive_bools,
     clippy::too_many_lines,
     clippy::needless_pass_by_value,
@@ -12,7 +12,8 @@
     clippy::unused_self,
     clippy::format_push_string,
     clippy::duration_suboptimal_units,
-    clippy::match_same_arms
+    clippy::match_same_arms,
+    reason = "app wiring: long dispatch functions and handler signatures are kept as they are"
 )]
 
 pub mod actions;
