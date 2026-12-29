@@ -5,16 +5,20 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use futures::FutureExt as _;
+use futures::future::join_all;
 use k9rs_core::{Action, ColumnSpec, Gvr, Scope};
 use k9rs_kube::{AccessCache, ConnectOptions, Kubeconfigs, TerminalGate};
 use k9rs_tui::ConfirmDialog;
 use k9rs_tui::chrome::Rbac;
 use serde_json::Value;
 
+use super::fetches::Slot;
 use super::nav::Restriction;
 use super::{AppController, PICKER_TOKENS, Special, ViewKind, ViewState, view_gvr};
 use crate::actions::ViewCtx;
 use crate::command::ReadOnlyArg;
+use crate::history::Target;
 use crate::live::{Store, TaskGuard};
 use crate::msg::{CtlMsg, UiCmd};
 use crate::multi::Namespaces;
@@ -332,23 +336,81 @@ impl AppController {
 
     // --------------------------------------------------------- limited RBAC
 
-    /// What can be shown of `gvr` when `listed` was asked for: the same, or the
-    /// namespaces RBAC allows, with an explanation.
-    pub(super) async fn restrict(&mut self, gvr: &Gvr, listed: Namespaces) -> Namespaces {
-        let Some(found) = self.restriction_of(gvr, listed.clone()).await else {
-            return listed;
+    /// Ask what RBAC lets `kinds` show when `asked` is asked for, then run
+    /// `then` with the answers: at once if they are cached, else when a task
+    /// has them, unless the user has moved on by then. What was set up for the
+    /// view to be opened goes with it.
+    pub(super) fn with_access(
+        &mut self,
+        kinds: &[Gvr],
+        asked: Namespaces,
+        then: impl FnOnce(&mut Self, Vec<Restriction>) + Send + 'static,
+    ) {
+        let restore = self.restore.take();
+        let restriction = self.restriction.take();
+        let replace = std::mem::take(&mut self.replacing_next);
+        let rerun = self.rerun.take();
+        let Some(probe) = self.access_probe() else {
+            return;
         };
+        let kinds: Vec<(Gvr, bool)> = kinds
+            .iter()
+            .map(|g| (g.clone(), self.namespaced(g)))
+            .collect();
+        let mut get = Box::pin(async move {
+            join_all(
+                kinds
+                    .iter()
+                    .map(|(g, namespaced)| probe.restriction(g, *namespaced, asked.clone())),
+            )
+            .await
+        });
+        let open = move |c: &mut Self, found| {
+            c.restore = restore;
+            c.restriction = restriction;
+            if replace {
+                c.replace_top();
+            }
+            let depth = c.views.len();
+            then(c, found);
+            c.restore = None;
+            if let Some(line) = rerun
+                && c.views.len() > depth
+            {
+                let scope = c.active();
+                c.record(Target::Command(line), scope);
+            }
+        };
+        match (&mut get).now_or_never() {
+            Some(found) => open(self, found),
+            None => self.fetch(get, move |c, found| Box::pin(async move { open(c, found) })),
+        }
+    }
+
+    /// Run `then` with what can be shown of `gvr` when `listed` was asked for:
+    /// the same, or the namespaces RBAC allows, with an explanation.
+    pub(super) fn restrict_then(
+        &mut self,
+        gvr: Gvr,
+        listed: Namespaces,
+        then: impl FnOnce(&mut Self, Namespaces) + Send + 'static,
+    ) {
+        self.with_access(std::slice::from_ref(&gvr), listed, move |c, found| {
+            if let Some(found) = found.into_iter().next() {
+                let listed = c.restricted(found);
+                then(c, listed);
+            }
+        });
+    }
+
+    /// Tell the user about `found` and keep it for the table about to open.
+    fn restricted(&mut self, found: Restriction) -> Namespaces {
         if let Some(message) = &found.message {
             self.err(message.clone());
         }
         let listed = found.listed.clone();
         self.restriction = Some(found);
         listed
-    }
-
-    async fn restriction_of(&self, gvr: &Gvr, asked: Namespaces) -> Option<Restriction> {
-        let probe = self.access_probe()?;
-        Some(probe.restriction(gvr, self.namespaced(gvr), asked).await)
     }
 
     /// What asking about permissions needs, so that a task can do it.
@@ -361,17 +423,25 @@ impl AppController {
         })
     }
 
-    /// What may be shown of `kinds` when `asked` was asked for, telling the
-    /// user what is left out.
-    pub(super) async fn limits(&self, kinds: &[Gvr], asked: Namespaces, reopen: Reopen) -> Limits {
-        let found =
-            futures::future::join_all(kinds.iter().map(|g| self.restriction_of(g, asked.clone())))
-                .await;
-        self.limits_from(kinds, found, asked, reopen)
+    /// Run `then` with what may be shown of `kinds` when `asked` was asked
+    /// for, telling the user what is left out.
+    pub(super) fn limits_then(
+        &mut self,
+        kinds: Vec<Gvr>,
+        asked: Namespaces,
+        reopen: Reopen,
+        then: impl FnOnce(&mut Self, Limits) + Send + 'static,
+    ) {
+        let wanted = kinds.clone();
+        self.with_access(&wanted, asked.clone(), move |c, found| {
+            let found = found.into_iter().map(Some).collect();
+            let limits = c.limits_from(&kinds, found, asked, reopen);
+            then(c, limits);
+        });
     }
 
-    /// [`Self::limits`] from what was found out about each kind.
-    fn limits_from(
+    /// [`Self::limits_then`] from what was found out about each kind.
+    pub(super) fn limits_from(
         &self,
         kinds: &[Gvr],
         found: Vec<Option<Restriction>>,
@@ -430,7 +500,7 @@ impl AppController {
             .collect();
         let asked = before.asked.clone();
         let get = async move {
-            futures::future::join_all(
+            join_all(
                 kinds
                     .iter()
                     .map(|(g, namespaced)| probe.restriction(g, *namespaced, asked.clone())),
@@ -438,28 +508,29 @@ impl AppController {
             .await
         };
         self.recheck(get, move |c, found| {
-            Box::pin(async move { c.apply_limits(before, found).await })
+            Box::pin(async move { c.apply_limits(before, found) })
         });
     }
 
-    async fn apply_limits(&mut self, before: Limits, found: Vec<Restriction>) {
+    fn apply_limits(&mut self, before: Limits, found: Vec<Restriction>) {
         let kinds: Vec<Gvr> = before.kinds.iter().map(|(g, _)| g.clone()).collect();
         let found = found.into_iter().map(Some).collect();
         let now = self.limits_from(&kinds, found, before.asked.clone(), before.reopen.clone());
         if now.kinds == before.kinds {
             return;
         }
-        self.replace_top();
+        // The answers are cached by now, so the view is swapped at once.
+        self.replacing_next = true;
         match before.reopen {
             Reopen::Mixed { title, kinds } => {
-                self.open_mixed_again(title, kinds, before.asked).await;
+                self.open_mixed_again(title, kinds, before.asked);
             }
-            Reopen::Xray { root, only } => self.push_xray(root, before.asked, only).await,
+            Reopen::Xray { root, only } => self.push_xray(root, before.asked, only),
             Reopen::Helm { page, data } => {
-                self.open_helm_table(page, before.asked, data).await;
+                self.open_helm_table(page, before.asked, data);
             }
-            Reopen::Pulses => self.open_pulses_in(before.asked).await,
-            Reopen::Capacity => self.open_capacity_in(before.asked).await,
+            Reopen::Pulses => self.open_pulses_in(before.asked),
+            Reopen::Capacity => self.open_capacity_in(before.asked),
         }
         self.act(Action::Status("your permissions changed".into()));
     }
@@ -492,14 +563,14 @@ impl AppController {
             let (asked, kind) = (before.asked.clone(), gvr.clone());
             let get = async move { probe.restriction(&kind, namespaced, asked).await };
             self.recheck(get, move |c, now| {
-                Box::pin(async move { c.apply_restriction(view, gvr, before, now, ctx).await })
+                Box::pin(async move { c.apply_restriction(view, gvr, before, now, ctx) })
             });
             return;
         }
         self.refresh_badge(&gvr, ctx);
     }
 
-    async fn apply_restriction(
+    fn apply_restriction(
         &mut self,
         view: Gvr,
         gvr: Gvr,
@@ -514,8 +585,7 @@ impl AppController {
         let filter = self.row_filter(&view);
         self.restrictions.remove(&view);
         self.replace_top();
-        // The answers are cached by now.
-        let listed = self.restrict(&gvr, before.asked).await;
+        let listed = self.restricted(now);
         self.open_table(gvr, listed, filter, None, None);
         self.act(Action::Status("your permissions changed".into()));
     }
@@ -581,15 +651,15 @@ impl AppController {
     }
 
     /// Read the kubeconfigs again and act on what changed.
-    pub(super) async fn reload_kubeconfigs(&mut self) {
+    pub(super) fn reload_kubeconfigs(&mut self) {
         match self.cfg.kubeconfigs.reload() {
-            Ok(new) => self.adopt_kubeconfigs(new).await,
+            Ok(new) => self.adopt_kubeconfigs(new),
             Err(e) => self.err(format!("kubeconfig changed but cannot be read: {e}")),
         }
     }
 
     /// `k9rs.kubeconfigs` names other files now: read and watch those.
-    pub(super) async fn load_kubeconfig_list(&mut self) {
+    pub(super) fn load_kubeconfig_list(&mut self) {
         let from_cli = self
             .cfg
             .source
@@ -598,7 +668,7 @@ impl AppController {
         let new = crate::startup::load_kubeconfigs(&self.cfg.kubeconfig_files, from_cli);
         match new {
             Ok(new) if !new.is_empty() => {
-                self.adopt_kubeconfigs(new).await;
+                self.adopt_kubeconfigs(new);
                 if let Some(tx) = self.watch_tx.clone() {
                     self.watch_kubeconfigs(tx.clone());
                     self.watch_config(tx);
@@ -610,7 +680,7 @@ impl AppController {
     }
 
     /// Put `new` in the place of the loaded kubeconfigs and act on what differs.
-    async fn adopt_kubeconfigs(&mut self, new: Kubeconfigs) {
+    fn adopt_kubeconfigs(&mut self, new: Kubeconfigs) {
         let old = self.cfg.kubeconfigs.clone();
         self.forget_peers();
         // A file caught between truncation and writing reads as empty.
@@ -669,40 +739,58 @@ impl AppController {
                     arrival.note = Some(format!("{context} now points elsewhere: reconnected"));
                 }
             }
-            (b, a) if b != a => self.reload_credentials().await,
+            (b, a) if b != a => self.reload_credentials(false),
             _ => {}
         }
     }
 
     /// Put new credentials under the running session; views stay as they are.
-    async fn reload_credentials(&mut self) {
+    /// A task does it, as a credential plugin takes what time it takes (and the
+    /// terminal, if it asks for input). `reauth`: a request failed for lack of
+    /// credentials.
+    fn reload_credentials(&mut self, reauth: bool) {
+        if self.session_busy(Slot::Credentials) {
+            // The one running may have read the files of before.
+            self.reload_again |= !reauth;
+            return;
+        }
         let context = self.live.as_ref().map(|l| l.context.clone());
         let opts = match self.connect_options(context.as_deref()) {
             Ok(o) => o,
             Err(e) => return self.err(e),
         };
         let Some(live) = &self.live else { return };
-        match live
-            .session
-            .reload_credentials(&self.cfg.kubeconfigs, &opts)
-            .await
-        {
-            Ok(()) => {
-                live.access.invalidate_all();
-                self.act(Action::Status("credentials reloaded".into()));
-            }
-            Err(e) => self.err(format!("cannot use the new credentials: {e}")),
-        }
+        let session = live.session.clone();
+        let kubeconfigs = Arc::clone(&self.cfg.kubeconfigs);
+        let get = async move { session.reload_credentials(&kubeconfigs, &opts).await };
+        self.fetch_session(Slot::Credentials, get, move |c, done| {
+            Box::pin(async move {
+                match done {
+                    Ok(()) => {
+                        if let Some(live) = &c.live {
+                            live.access.invalidate_all();
+                        }
+                        c.act(Action::Status("credentials reloaded".into()));
+                    }
+                    Err(e) => c.err(format!("cannot use the new credentials: {e}")),
+                }
+                if reauth {
+                    c.last_reauth = Some(Instant::now());
+                }
+                if std::mem::take(&mut c.reload_again) {
+                    c.reload_credentials(false);
+                }
+            })
+        });
     }
 
     /// A request could not get credentials: run the plugin again, with the
     /// terminal if it wants one.
-    pub(super) async fn reauthenticate(&mut self) {
+    pub(super) fn reauthenticate(&mut self) {
         if self.last_reauth.is_some_and(|t| t.elapsed() < REAUTH_PAUSE) {
             return;
         }
-        self.reload_credentials().await;
-        self.last_reauth = Some(Instant::now());
+        self.reload_credentials(true);
     }
 
     /// Say which API groups are missing from discovery.

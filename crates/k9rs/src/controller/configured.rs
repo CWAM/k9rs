@@ -55,7 +55,7 @@ impl AppController {
 
     /// Run a hot key's command. Without `keepHistory` the views below are
     /// closed first, as in k9s.
-    pub(super) async fn run_hotkey(&mut self, line: &str, keep_history: bool) {
+    pub(super) fn run_hotkey(&mut self, line: &str, keep_history: bool) {
         if !keep_history && self.live.is_some() && self.opens_view(line) {
             self.svc.reset();
             self.pick = None;
@@ -63,9 +63,9 @@ impl AppController {
             self.cancel_compare();
             self.reset_views();
         }
-        self.command(line).await;
-        if self.views.is_empty() && self.live.is_some() {
-            self.command("pods").await;
+        self.command(line);
+        if self.views.is_empty() && self.live.is_some() && !self.opening() {
+            self.command("pods");
         }
     }
 
@@ -92,7 +92,7 @@ impl AppController {
     }
 
     /// Enter on a kind with a `jumps.yaml` rule.
-    pub(super) async fn jump(&mut self, rule: &Jump, source: &Value) {
+    pub(super) fn jump(&mut self, rule: &Jump, source: &Value) {
         let target = match jumps::resolve(rule, source) {
             Ok(t) => t,
             Err(e) => {
@@ -105,8 +105,7 @@ impl AppController {
             fields: target.fields,
         };
         let ns = target.namespace.map_or(NsArg::All, NsArg::Named);
-        self.open_alias(&target.resource, Some(ns), Some(filter), None, None)
-            .await;
+        self.open_alias(&target.resource, Some(ns), Some(filter), None, None);
     }
 
     /// Take over the files as just written, so that the kubeconfig watch sees

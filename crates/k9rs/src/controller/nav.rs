@@ -13,7 +13,7 @@ use k9rs_tui::palette::PaletteDialog;
 use k9rs_tui::{DialogValue, KeyHint};
 use kube::api::{Api, ListParams};
 
-use super::gaps::Reopen;
+use super::gaps::{Limits, Reopen};
 use super::{AppController, Live, PICKER_TOKENS, Special, ViewKind, view_gvr};
 use crate::command;
 use crate::drill::RowFilter;
@@ -175,7 +175,7 @@ impl AppController {
         }
     }
 
-    pub(super) async fn history_back(&mut self) {
+    pub(super) fn history_back(&mut self) {
         let on_place = self.views.last().is_some_and(|v| v.loc.is_some());
         let Some(h) = self.history() else { return };
         // From a view that is not in the history (YAML, logs) go to the
@@ -186,13 +186,13 @@ impl AppController {
             h.current().cloned()
         };
         match loc {
-            Some(loc) => self.go(loc).await,
+            Some(loc) => self.go(loc),
             None => self.act(Action::Status("no earlier view".into())),
         }
     }
 
     /// `-`: the view shown before this one (k9s "last view").
-    pub(super) async fn history_last(&mut self) {
+    pub(super) fn history_last(&mut self) {
         let on_place = self.views.last().is_some_and(|v| v.loc.is_some());
         let Some(h) = self.history() else { return };
         let loc = if on_place {
@@ -201,27 +201,27 @@ impl AppController {
             h.current().cloned()
         };
         match loc {
-            Some(loc) => self.go(loc).await,
+            Some(loc) => self.go(loc),
             None => self.act(Action::Status("no previous view".into())),
         }
     }
 
-    pub(super) async fn history_forward(&mut self) {
+    pub(super) fn history_forward(&mut self) {
         match self.history().and_then(History::forward) {
-            Some(loc) => self.go(loc).await,
+            Some(loc) => self.go(loc),
             None => self.act(Action::Status("no later view".into())),
         }
     }
 
-    pub(super) async fn history_jump(&mut self, place: Location) {
+    pub(super) fn history_jump(&mut self, place: Location) {
         if let Some(loc) = self.history().map(|h| h.revisit(place)) {
-            self.go(loc).await;
+            self.go(loc);
         }
     }
 
     /// Show `loc`: close the views above it if it is on the stack (keeping its
     /// cursor), else open it again.
-    pub(super) async fn go(&mut self, loc: Location) {
+    pub(super) fn go(&mut self, loc: Location) {
         if self.live.is_none() {
             return;
         }
@@ -251,9 +251,9 @@ impl AppController {
             }
             Target::Mixed { title, kinds } => {
                 self.restore = Some((loc.filter.clone(), loc.selected.clone()));
-                self.open_mixed_again(title, kinds, loc.scope.clone()).await;
+                self.open_mixed_again(title, kinds, loc.scope.clone());
             }
-            Target::Command(c) => Box::pin(self.command(&c)).await,
+            Target::Command(c) => self.command(&c),
             Target::Object {
                 gvr,
                 namespace,
@@ -262,8 +262,7 @@ impl AppController {
             } => self.reopen_object(gvr, namespace, name, view),
             Target::HelmHistory(id) => {
                 let scope = Scope::Namespace(id.namespace.clone());
-                self.open_helm_table(Page::History(id), scope, SharedHelm::default())
-                    .await;
+                self.open_helm_table(Page::History(id), scope, SharedHelm::default());
             }
             Target::HelmPage { meta, page } => {
                 self.show_helm_page(SharedHelm::default(), meta, page);
@@ -436,7 +435,7 @@ impl AppController {
     }
 
     /// Is `resource` a list or a view name? Then open it and return `true`.
-    pub(super) async fn open_kinds(
+    pub(super) fn open_kinds(
         &mut self,
         resource: &str,
         ns: Option<crate::command::NsArg>,
@@ -472,31 +471,42 @@ impl AppController {
             }
         }
         let scope = ns.map_or_else(|| self.active(), Namespaces::from);
-        self.open_mixed(title, kinds, scope, text_filter).await;
+        self.open_mixed(title, kinds, scope, text_filter, |_| {});
         true
     }
 
-    pub(super) async fn open_mixed_again(
-        &mut self,
-        title: String,
-        kinds: Vec<Gvr>,
-        scope: Namespaces,
-    ) {
-        self.open_mixed(title, kinds, scope, None).await;
+    pub(super) fn open_mixed_again(&mut self, title: String, kinds: Vec<Gvr>, scope: Namespaces) {
+        self.open_mixed(title, kinds, scope, None, |_| {});
     }
 
-    async fn open_mixed(
+    /// Open a view of several kinds, then run `then`.
+    pub(super) fn open_mixed(
         &mut self,
         title: String,
         kinds: Vec<Gvr>,
         scope: Namespaces,
         text_filter: Option<String>,
+        then: impl FnOnce(&mut Self) + Send + 'static,
     ) {
         let reopen = Reopen::Mixed {
             title: title.clone(),
             kinds: kinds.clone(),
         };
-        let mut limits = self.limits(&kinds, scope.clone(), reopen).await;
+        let wanted = kinds.clone();
+        self.limits_then(wanted, scope.clone(), reopen, move |c, limits| {
+            c.push_mixed(title, kinds, scope, text_filter, limits);
+            then(c);
+        });
+    }
+
+    fn push_mixed(
+        &mut self,
+        title: String,
+        kinds: Vec<Gvr>,
+        scope: Namespaces,
+        text_filter: Option<String>,
+        mut limits: Limits,
+    ) {
         limits.marked = self.marks_events();
         if self.live.is_none() {
             self.restore = None;
@@ -580,7 +590,7 @@ impl AppController {
     }
 
     /// `ctrl-p`: `hints` are the footer keys of the current view.
-    pub(super) async fn open_palette(&mut self, hints: &[KeyHint]) {
+    pub(super) fn open_palette(&mut self, hints: &[KeyHint]) {
         let namespaces = self.namespace_names();
         let mut p = Palette::default();
         let recent = &self.recent;
@@ -661,11 +671,7 @@ impl AppController {
         });
     }
 
-    pub(super) async fn palette_answer(
-        &mut self,
-        palette: OpenPalette,
-        value: Option<DialogValue>,
-    ) {
+    pub(super) fn palette_answer(&mut self, palette: OpenPalette, value: Option<DialogValue>) {
         let Some(DialogValue::Picked(i)) = value else {
             return;
         };
@@ -676,18 +682,18 @@ impl AppController {
             self.recent.used(run.clone());
         }
         match run {
-            Run::Command(c) => self.command(&c).await,
+            Run::Command(c) => self.command(&c),
             Run::Key(k) => self.ui(UiCmd::Replay(k)),
             Run::Prompt(text) => self.ui(UiCmd::OpenPrompt(text)),
-            Run::History(place) => self.history_jump(*place).await,
+            Run::History(place) => self.history_jump(*place),
         }
     }
 
     /// Several rows of the namespaces table were marked: list all of them.
-    pub(super) async fn pick_namespaces(&mut self, names: Vec<String>) {
+    pub(super) fn pick_namespaces(&mut self, names: Vec<String>) {
         self.use_active(crate::command::NsArg::parse(&names.join(",")).into());
         self.reset_views();
-        self.open_alias("pods", None, None, None, None).await;
+        self.open_alias("pods", None, None, None, None);
     }
 
     /// The `RowFilter` a view was opened with.

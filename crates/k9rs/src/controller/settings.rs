@@ -231,7 +231,7 @@ impl AppController {
     }
 
     /// Read `config.yaml`, the companion files and the skin again.
-    pub(super) async fn reload_config(&mut self) {
+    pub(super) fn reload_config(&mut self) {
         let Some(source) = self.cfg.source.clone() else {
             return;
         };
@@ -276,7 +276,7 @@ impl AppController {
         }
         let Some(live) = &self.live else {
             if files != self.cfg.kubeconfig_files {
-                self.load_kubeconfig_list().await;
+                self.load_kubeconfig_list();
             }
             return;
         };
@@ -309,7 +309,7 @@ impl AppController {
         }
         // Last: it may reconnect, closing the views just brought up to date.
         if files != self.cfg.kubeconfig_files {
-            self.load_kubeconfig_list().await;
+            self.load_kubeconfig_list();
         }
     }
 }

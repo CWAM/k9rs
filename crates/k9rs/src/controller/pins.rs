@@ -56,7 +56,7 @@ impl AppController {
     }
 
     /// Switch to the context pinned in `slot` (from 0).
-    pub(super) async fn switch_pinned(&mut self, slot: usize) {
+    pub(super) fn switch_pinned(&mut self, slot: usize) {
         let Some(name) = self.pinned_contexts().into_iter().nth(slot) else {
             return self.act(Action::Status(format!(
                 "no context pinned to alt-{}; :pin adds one",
