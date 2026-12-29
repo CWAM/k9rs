@@ -47,11 +47,6 @@ Q3, Q5, T2. Open:
 - **Q2, large modules:** `root.rs` (about 2,000 lines) is left; `controller.rs`,
   `actions.rs`, `log_view.rs` and `table_view.rs` were split by concern on 2026-12-29,
   moving code without editing it.
-- **T1 on newer clippy:** the three `list_*` handlers in `k9rs-mcp/src/server.rs` are async
-  trait methods that await nothing (`unused_async_trait_impl`); return `std::future::ready(..)`
-  when CI's toolchain moves past 1.97. Run the new clippy then; the rest was fixed by pattern.
-- **Not escaped yet:** table save (`ctrl-s`) writes cell text unfiltered; MCP audit lines on
-  stderr and API error messages in failed writes carry server text as is.
 - **Module-level `#![allow]`** (1) is still `allow`: `k9rs-resources/src/describe/mod.rs`, where `wildcard_imports` fires in the lib build but not in the lib test build.
 
 ## Release readiness
