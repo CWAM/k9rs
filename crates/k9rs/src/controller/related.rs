@@ -54,14 +54,13 @@ fn named(name: &str) -> RowFilter {
 
 impl AppController {
     /// `o` on a pod: the node it runs on.
-    pub(super) async fn show_node(&mut self, pod: &Value) {
+    pub(super) fn show_node(&mut self, pod: &Value) {
         let Some(node) = str_at(pod, "/spec/nodeName") else {
             self.err("no node assigned");
             return;
         };
         let filter = named(node);
-        self.open_alias("nodes", None, Some(filter), None, None)
-            .await;
+        self.open_alias("nodes", None, Some(filter), None, None);
     }
 
     /// `shift-j`: the object's owner, by name in its own table; a picker when
@@ -122,7 +121,7 @@ impl AppController {
     }
 
     /// `z` on a deployment: the replica sets its selector matches.
-    pub(super) async fn show_replica_sets(&mut self, deployment: &Value) {
+    pub(super) fn show_replica_sets(&mut self, deployment: &Value) {
         let selector = deployment
             .pointer("/spec/selector")
             .and_then(selector_string);
@@ -132,7 +131,7 @@ impl AppController {
         };
         let ns = str_at(deployment, "/metadata/namespace").map(|n| NsArg::Named(n.to_owned()));
         let filter = Some(RowFilter::Labels(selector));
-        self.open_alias("replicasets", ns, filter, None, None).await;
+        self.open_alias("replicasets", ns, filter, None, None);
     }
 
     /// `f`: the `:pf` view, when the row has a forward (`container` in a

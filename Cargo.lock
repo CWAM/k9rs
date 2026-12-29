@@ -1937,6 +1937,7 @@ dependencies = [
  "k8s-openapi",
  "k9rs-config",
  "k9rs-core",
+ "k9rs-fakeapi",
  "k9rs-filter",
  "k9rs-helm",
  "k9rs-kube",

@@ -60,6 +60,7 @@ rustix.workspace = true
 # Path-only on purpose: cargo strips a path-only dev-dependency from the published
 # manifest, so `k9rs-testkit` (publish = false) never has to exist on crates.io.
 [dev-dependencies]
+k9rs-fakeapi = { path = "../k9rs-fakeapi" }
 k9rs-testkit = { path = "../k9rs-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
 

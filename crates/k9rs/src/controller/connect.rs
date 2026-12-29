@@ -65,6 +65,9 @@ impl AppController {
         // It would be applied to the wrong cluster.
         self.cancel_session(Slot::Discovery);
         self.stale_groups.clear();
+        // It is for the session being replaced.
+        self.cancel_session(Slot::Credentials);
+        self.reload_again = false;
         let options = match self.connect_options(arrival.context.as_deref()) {
             Ok(o) => o,
             Err(e) => {
@@ -85,11 +88,11 @@ impl AppController {
             Ok((session, discovery))
         };
         self.fetch_session(Slot::Connect, get, |c, got| {
-            Box::pin(async move { c.arrive(got).await })
+            Box::pin(async move { c.arrive(got) })
         });
     }
 
-    async fn arrive(&mut self, got: Result<(ClusterSession, Discovery), String>) {
+    fn arrive(&mut self, got: Result<(ClusterSession, Discovery), String>) {
         let Some(arrival) = self.connecting.take() else {
             return;
         };
@@ -105,13 +108,13 @@ impl AppController {
         self.install(session, discovery, true);
         let restored = match arrival.then {
             Some(r) => {
-                self.open_resource_cmd(r).await;
+                self.open_resource_cmd(r);
                 false
             }
-            None => Box::pin(self.open_initial()).await,
+            None => self.open_initial(),
         };
         if !restored {
-            Box::pin(self.reopen_others(arrival.others)).await;
+            self.reopen_others(arrival.others);
         }
         if arrival.switched
             && let Some(context) = &arrival.context
@@ -122,7 +125,13 @@ impl AppController {
             self.act(Action::Status(note));
         }
         if let Some(line) = arrival.typed {
-            Box::pin(self.command(&line)).await;
+            // On top of what the context starts with, which may still be on its
+            // way.
+            if self.opening() {
+                self.typed_next = Some((self.current_pane(), line));
+            } else {
+                self.command(&line);
+            }
         }
     }
 

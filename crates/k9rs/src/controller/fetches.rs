@@ -45,6 +45,8 @@ pub(super) enum Slot {
     Connect,
     /// Discovery being read again.
     Discovery,
+    /// The client being built again with new credentials.
+    Credentials,
 }
 
 /// An answer on its way back.
@@ -172,8 +174,24 @@ impl AppController {
         self.fetches.session.contains_key(&slot)
     }
 
+    /// Has the pane on top something the user asked for on its way?
+    pub(super) fn opening(&self) -> bool {
+        self.fetches.asked.contains_key(&self.current_pane())
+    }
+
+    /// Is anything the user asked for on its way, in any pane?
+    pub(super) fn any_opening(&self) -> bool {
+        !self.fetches.asked.is_empty()
+    }
+
+    /// Forget what the user asked for: it was asked of a session now gone.
+    pub(super) fn drop_requests(&mut self) {
+        self.fetches.asked.clear();
+    }
+
     /// Act on an answer that has arrived.
     pub(super) async fn deliver(&mut self, fetched: Fetched) {
+        let asked = matches!(fetched.route, Route::Latest { .. });
         let (pane, origin) = match fetched.route {
             Route::Latest { pane, origin, seq } => {
                 if self.fetches.asked.get(&pane).is_none_or(|a| a.0 != seq) {
@@ -216,6 +234,9 @@ impl AppController {
         if self.top_id() == origin {
             (fetched.then)(self).await;
             self.flush_replacing();
+        }
+        if asked && !self.opening() {
+            self.opened();
         }
         if pane != home {
             self.switch_pane(home);

@@ -8,7 +8,7 @@ use k9rs_tui::charts::PulseView;
 use k9rs_tui::{DialogValue, FieldKind, FieldSpec, InputDialog};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::gaps::Reopen;
+use super::gaps::{Limits, Reopen};
 use super::{AppController, ViewKind, ViewState};
 use crate::actions::suspended;
 use crate::capacity_view::{self, CapacityArgs, SharedCapacity};
@@ -78,22 +78,33 @@ fn panel(kind: ViewKind, name: &str, task: Option<TaskGuard>) -> ViewState {
 
 impl AppController {
     /// `:pulses [ns]`.
-    pub(super) async fn open_pulses(&mut self, ns: Option<NsArg>) {
+    pub(super) fn open_pulses(&mut self, ns: Option<NsArg>) {
         if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
         }
         let scope = self.scope_for(&Gvr::pods(), ns);
-        self.open_pulses_in(scope).await;
+        self.open_pulses_in(scope);
     }
 
-    pub(super) async fn open_pulses_in(&mut self, scope: Namespaces) {
+    pub(super) fn open_pulses_in(&mut self, scope: Namespaces) {
+        let kinds = [Gvr::pods(), Gvr::deployments(), Gvr::core("v1", "events")];
+        // Nodes too, but what may not be listed of them is left out quietly.
+        let mut wanted = kinds.to_vec();
+        wanted.push(Gvr::nodes());
+        self.with_access(&wanted, scope.clone(), move |c, mut found| {
+            let nodes_listable = found.pop().is_some_and(|r| r.permitted);
+            let found = found.into_iter().map(Some).collect();
+            let limits = c.limits_from(&kinds, found, scope, Reopen::Pulses);
+            c.push_pulses(limits, nodes_listable);
+        });
+    }
+
+    fn push_pulses(&mut self, limits: Limits, nodes_listable: bool) {
         let task_actions = self.task_actions();
         let kinds = [Gvr::pods(), Gvr::deployments(), Gvr::core("v1", "events")];
-        let scope_label = scope.label();
-        let limits = self.limits(&kinds, scope, Reopen::Pulses).await;
+        let scope_label = limits.asked.label();
         let Some(live) = &self.live else { return };
-        let nodes_listable = crate::degraded::may_list(&live.access, &Gvr::nodes(), None).await;
         let mgr = live.session.reflectors();
         let label = Some(scope_label).filter(|l| l != "all");
         let view = SharedPulses::new(self.cfg.theme.clone()).with_scope(label);
@@ -132,21 +143,27 @@ impl AppController {
     }
 
     /// `:capacity [ns|all]`: the pods of the current namespaces, or of `ns`.
-    pub(super) async fn open_capacity(&mut self, ns: Option<NsArg>) {
+    pub(super) fn open_capacity(&mut self, ns: Option<NsArg>) {
         if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
         }
         let scope = self.scope_for(&Gvr::pods(), ns);
-        self.open_capacity_in(scope).await;
+        self.open_capacity_in(scope);
     }
 
-    pub(super) async fn open_capacity_in(&mut self, scope: Namespaces) {
-        let task_actions = self.task_actions();
+    pub(super) fn open_capacity_in(&mut self, scope: Namespaces) {
         // Usage is asked for in the chosen namespaces if not cluster-wide.
         self.metrics_fallback(&scope);
         let kinds = [Gvr::pods(), Gvr::nodes()];
-        let limits = self.limits(&kinds, scope, Reopen::Capacity).await;
+        self.limits_then(kinds.to_vec(), scope, Reopen::Capacity, |c, limits| {
+            c.push_capacity(limits);
+        });
+    }
+
+    fn push_capacity(&mut self, limits: Limits) {
+        let task_actions = self.task_actions();
+        let kinds = [Gvr::pods(), Gvr::nodes()];
         let Some(live) = &self.live else { return };
         let [pods, nodes] = &kinds;
         // Without the right to list pods there is no narrower list to show.

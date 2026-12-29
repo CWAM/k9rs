@@ -53,6 +53,8 @@ pub struct Shared {
     pub counts: CountLog,
     /// Milliseconds to wait before answering a discovery request.
     pub discovery_delay: Delay,
+    /// Milliseconds to wait before answering an access review.
+    pub review_delay: Delay,
 }
 
 /// A delay in milliseconds that a test can change while the server runs.
@@ -254,6 +256,10 @@ pub async fn handle(State(sh): State<Arc<Shared>>, req: Request) -> Response {
         .discovery_delay
         .load(std::sync::atomic::Ordering::Relaxed);
     if delay > 0 && is_discovery(parts.uri.path()) {
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+    }
+    let delay = sh.review_delay.load(std::sync::atomic::Ordering::Relaxed);
+    if delay > 0 && parts.uri.path().ends_with("accessreviews") {
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
     if parts.headers.contains_key(header::UPGRADE) {

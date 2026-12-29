@@ -119,6 +119,7 @@ pub struct FakeApi {
     files: files::SharedFs,
     deny: http::DenyRules,
     discovery_delay: http::Delay,
+    review_delay: http::Delay,
 }
 
 impl FakeApi {
@@ -133,8 +134,10 @@ impl FakeApi {
         let files = files::SharedFs::default();
         let deny: http::DenyRules = Arc::new(std::sync::RwLock::new(opts.deny.clone()));
         let discovery_delay = http::Delay::default();
+        let review_delay = http::Delay::default();
         let shared = Arc::new(http::Shared {
             discovery_delay: discovery_delay.clone(),
+            review_delay: review_delay.clone(),
             files: files.clone(),
             counts: counts.clone(),
             streams: streams.clone(),
@@ -167,6 +170,7 @@ impl FakeApi {
                 files,
                 deny,
                 discovery_delay,
+                review_delay,
             },
         ))
     }
@@ -256,6 +260,13 @@ impl FakeApi {
     pub fn set_discovery_delay(&self, delay: Duration) {
         let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
         self.discovery_delay
+            .store(millis, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Answer access reviews this much later from now on.
+    pub fn set_access_review_delay(&self, delay: Duration) {
+        let millis = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX);
+        self.review_delay
             .store(millis, std::sync::atomic::Ordering::Relaxed);
     }
 

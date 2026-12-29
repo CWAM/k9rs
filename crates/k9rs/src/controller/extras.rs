@@ -16,7 +16,7 @@ use k9rs_kube::{ClusterSession, ConnectOptions, Discovery, Kubeconfigs};
 use k9rs_tui::{DetailFeed, ProgressDialog, ProgressLines, Selection, TreeView};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::gaps::Reopen;
+use super::gaps::{Limits, Reopen};
 use super::{AppController, DISCOVERY_TTL, Special, ViewKind, ViewState, view_gvr};
 use crate::command::{DiffCmd, DiffSide, NsArg, ResourceCmd};
 use crate::helm_view::{self, Content, Page, SharedHelm};
@@ -72,34 +72,60 @@ impl AppController {
     // -------------------------------------------------------------- helm
 
     /// `:helm [ns] [/filter]`.
-    pub(super) async fn open_helm(&mut self, r: ResourceCmd) {
+    pub(super) fn open_helm(&mut self, r: ResourceCmd) {
         if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
         }
         let scope = r.namespace.map_or_else(|| self.active(), Namespaces::from);
-        self.open_helm_table(Page::Releases, scope, SharedHelm::default())
-            .await;
-        if let Some(f) = r.filter {
-            self.ui(UiCmd::SetFilter(f));
-        }
+        let filter = r.filter;
+        let then = move |c: &mut Self| {
+            if let Some(f) = filter {
+                c.ui(UiCmd::SetFilter(f));
+            }
+        };
+        self.open_helm_table_then(Page::Releases, scope, SharedHelm::default(), then);
     }
 
-    pub(super) async fn open_helm_table(
+    pub(super) fn open_helm_table(
         &mut self,
         page: Page,
         listed: impl Into<Namespaces>,
         data: SharedHelm,
     ) {
-        let task_actions = self.task_actions();
+        self.open_helm_table_then(page, listed, data, |_| {});
+    }
+
+    /// [`Self::open_helm_table`], then `then`.
+    pub(super) fn open_helm_table_then(
+        &mut self,
+        page: Page,
+        listed: impl Into<Namespaces>,
+        data: SharedHelm,
+        then: impl FnOnce(&mut Self) + Send + 'static,
+    ) {
         let listed: Namespaces = listed.into();
-        let scope = listed.covering();
         let stores = [Driver::Secret, Driver::ConfigMap].map(helm_view::storage_gvr);
         let reopen = Reopen::Helm {
             page: page.clone(),
             data: data.clone(),
         };
-        let limits = self.limits(&stores, listed.clone(), reopen).await;
+        self.limits_then(stores.to_vec(), listed.clone(), reopen, move |c, limits| {
+            c.push_helm_table(page, listed, data, &limits);
+            then(c);
+        });
+    }
+
+    fn push_helm_table(
+        &mut self,
+        page: Page,
+        listed: Namespaces,
+        data: SharedHelm,
+        limits: &Limits,
+    ) {
+        let task_actions = self.task_actions();
+        let scope = listed.covering();
+        let stores = [Driver::Secret, Driver::ConfigMap].map(helm_view::storage_gvr);
         let Some(live) = &self.live else { return };
         let id = self.next_id;
         self.next_id += 1;
@@ -186,7 +212,7 @@ impl AppController {
     }
 
     /// Enter / `y` / `d` on a helm row.
-    pub(super) async fn helm_select(&mut self, key: &str, intent: Intent) {
+    pub(super) fn helm_select(&mut self, key: &str, intent: Intent) {
         match intent {
             Intent::Drill => {
                 let Some((page, data, meta)) = self.helm_row(key) else {
@@ -194,8 +220,7 @@ impl AppController {
                 };
                 if page == Page::Releases {
                     let scope = Scope::Namespace(meta.id.namespace.clone());
-                    self.open_helm_table(Page::History(meta.id), scope, data)
-                        .await;
+                    self.open_helm_table(Page::History(meta.id), scope, data);
                 } else {
                     self.helm_detail(key, HelmPage::Values);
                 }
@@ -327,7 +352,7 @@ impl AppController {
     }
 
     /// Keys of helm tables and `shift-x`. `true` when consumed.
-    pub(super) async fn extra_key(&mut self, press: &Press, sel: &Selection) -> bool {
+    pub(super) fn extra_key(&mut self, press: &Press, sel: &Selection) -> bool {
         let key = press.key;
         let Some(top) = self.views.last() else {
             return false;
@@ -369,7 +394,7 @@ impl AppController {
                 let gvr = top.gvr.clone();
                 let scope = k.namespace.clone().map_or(Scope::Cluster, Scope::Namespace);
                 let only = Some((k.namespace.clone(), k.name.clone()));
-                self.push_xray(gvr, scope.into(), only).await;
+                self.push_xray(gvr, scope.into(), only);
             }
             return true;
         }
@@ -380,7 +405,7 @@ impl AppController {
             && key.code == KeyCode::Char('W')
             && matches!(top.kind, ViewKind::Table)
         {
-            self.toggle_event_marks(sel).await;
+            self.toggle_event_marks(sel);
             return true;
         }
         false
@@ -394,7 +419,7 @@ impl AppController {
 
     /// `shift-w`: show or hide the `EV` column, by opening the table again with
     /// the same filter and cursor.
-    async fn toggle_event_marks(&mut self, sel: &Selection) {
+    fn toggle_event_marks(&mut self, sel: &Selection) {
         let Some(top) = self.views.last() else { return };
         let Some(loc) = top.loc.clone() else { return };
         let table = match loc.target {
@@ -414,10 +439,16 @@ impl AppController {
             .as_ref()
             .map(|k| (k.namespace.clone(), k.name.clone()));
         self.restore = Some((sel.filter.clone(), selected));
-        self.replace_top();
         match table {
-            Ok((gvr, rows)) => self.open_table(gvr, loc.scope, rows, None, None),
-            Err((title, kinds)) => self.open_mixed_again(title, kinds, loc.scope).await,
+            Ok((gvr, rows)) => {
+                self.replace_top();
+                self.open_table(gvr, loc.scope, rows, None, None);
+            }
+            // May wait for access reviews: the old view stays meanwhile.
+            Err((title, kinds)) => {
+                self.replacing_next = true;
+                self.open_mixed_again(title, kinds, loc.scope);
+            }
         }
         self.act(k9rs_core::Action::Status(
             if on {
@@ -432,7 +463,7 @@ impl AppController {
     // -------------------------------------------------------------- xray
 
     /// `:xray <kind> [ns]`.
-    pub(super) async fn open_xray(&mut self, kind: &str, ns: Option<NsArg>) {
+    pub(super) fn open_xray(&mut self, kind: &str, ns: Option<NsArg>) {
         if self.live.is_none() {
             self.err("not connected; use :ctx to pick a context");
             return;
@@ -441,20 +472,29 @@ impl AppController {
             self.err(format!("unknown resource {kind:?} (try :aliases)"));
             return;
         };
-        if let Some(ns) = ns {
-            self.set_namespace(ns).await;
-        }
-        let scope = self.scope_for(&gvr, None);
-        self.push_xray(gvr, scope, None).await;
+        let Some(ns) = ns else {
+            let scope = self.scope_for(&gvr, None);
+            return self.push_xray(gvr, scope, None);
+        };
+        // The tree goes on top of the table reopened there.
+        let rerun = self.rerun.take();
+        self.use_active(ns.into());
+        self.send_header(k9rs_tui::chrome::Rbac::Unknown);
+        let status = format!("namespace: {}", self.ns_label());
+        self.act(k9rs_core::Action::Status(status));
+        self.reopen_top(move |c| {
+            c.rerun = rerun;
+            let scope = c.scope_for(&gvr, None);
+            c.push_xray(gvr, scope, None);
+        });
     }
 
-    pub(super) async fn push_xray(
+    pub(super) fn push_xray(
         &mut self,
         gvr: Gvr,
         scope: Namespaces,
         only: Option<(Option<String>, String)>,
     ) {
-        let task_actions = self.task_actions();
         let Some(live) = &self.live else { return };
         let kinds: Vec<Gvr> = Xray::kinds(&live.discovery, &gvr)
             .into_iter()
@@ -464,7 +504,13 @@ impl AppController {
             root: gvr.clone(),
             only: only.clone(),
         };
-        let limits = self.limits(&kinds, scope, reopen).await;
+        self.limits_then(kinds, scope, reopen, move |c, limits| {
+            c.push_tree(gvr, only, limits);
+        });
+    }
+
+    fn push_tree(&mut self, gvr: Gvr, only: Option<(Option<String>, String)>, limits: Limits) {
+        let task_actions = self.task_actions();
         let Some(live) = &self.live else { return };
         let xray = Xray::subscribe(
             live.session.reflectors(),

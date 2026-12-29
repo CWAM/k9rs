@@ -374,6 +374,14 @@ pub struct AppController {
     pipe: panels::PipeState,
     /// The `:diff` in progress.
     compare: extras::CompareState,
+    /// The next view opened after an access review takes the top one's place.
+    replacing_next: bool,
+    /// The command line to record in the history once its view is open.
+    rerun: Option<String>,
+    /// A line typed while connecting, run once its pane has opened.
+    typed_next: Option<(k9rs_tui::PaneId, String)>,
+    /// The kubeconfig changed while credentials were being reloaded.
+    reload_again: bool,
     /// Mutation guard.
     pub state: AppState,
     /// Runs actions and plugins.
@@ -469,6 +477,10 @@ impl AppController {
             read_only_confirm: None,
             restriction: None,
             restrictions: std::collections::HashMap::new(),
+            replacing_next: false,
+            rerun: None,
+            typed_next: None,
+            reload_again: false,
             kubeconfig_watcher: None,
             last_reauth: None,
             started: false,
@@ -539,7 +551,7 @@ impl AppController {
             };
             tokio::select! {
                 () = refresh => self.refresh_live_detail(),
-                () = auth_failed => self.reauthenticate().await,
+                () = auth_failed => self.reauthenticate(),
                 () = permitted => self.on_permissions_changed(),
                 m = rx.recv() => match m {
                     Some(m) => self.apply(m).await,
@@ -572,48 +584,48 @@ impl AppController {
 
     async fn dispatch(&mut self, msg: CtlMsg) {
         match msg {
-            CtlMsg::Layout { layout, open } => self.apply_layout(layout, open).await,
+            CtlMsg::Layout { layout, open } => self.apply_layout(layout, open),
             CtlMsg::Start => {
                 // First, so that connection errors are not overwritten.
                 self.flash_problems();
                 self.start();
             }
-            CtlMsg::KubeconfigChanged => self.reload_kubeconfigs().await,
-            CtlMsg::ConfigChanged => self.reload_config().await,
+            CtlMsg::KubeconfigChanged => self.reload_kubeconfigs(),
+            CtlMsg::ConfigChanged => self.reload_config(),
             CtlMsg::Command(c) => {
                 self.recent.used(crate::palette::Run::Command(c.clone()));
-                self.command(&c).await;
+                self.command(&c);
                 self.remember_view(&c);
             }
             CtlMsg::Hotkey {
                 command,
                 keep_history,
-            } => self.run_hotkey(&command, keep_history).await,
+            } => self.run_hotkey(&command, keep_history),
             CtlMsg::Select { key, intent } => self.select(&key, intent).await,
-            CtlMsg::Closed(views) => self.views_closed(&views).await,
+            CtlMsg::Closed(views) => self.views_closed(&views),
             CtlMsg::On { view, msg } => self.on_view(view, *msg).await,
             CtlMsg::Snapshot { filter, selected } => {
                 if let Some(view) = self.top_id() {
                     self.snapshot(view, filter, selected);
                 }
             }
-            CtlMsg::Back => self.history_back().await,
-            CtlMsg::Forward => self.history_forward().await,
-            CtlMsg::Palette { hints } => self.open_palette(&hints).await,
+            CtlMsg::Back => self.history_back(),
+            CtlMsg::Forward => self.history_forward(),
+            CtlMsg::Palette { hints } => self.open_palette(&hints),
             CtlMsg::SaveFilter(text) => self.save_filter(&text),
             CtlMsg::HideCompleted { resource, hide } => self.save_hide_completed(resource, hide),
             CtlMsg::SaveColumns { resource, layout } => self.save_columns(resource, layout),
-            CtlMsg::Namespaces(names) => self.pick_namespaces(names).await,
+            CtlMsg::Namespaces(names) => self.pick_namespaces(names),
             CtlMsg::Node(key) => self.open_node(key).await,
             CtlMsg::ToggleDiff => self.toggle_diff(),
             CtlMsg::Explain(row) => self.explain_view(row.as_deref()),
             CtlMsg::ToggleValues => self.toggle_values(),
             CtlMsg::Key { press, selection } => self.key(press, selection).await,
-            CtlMsg::LastView => self.history_last().await,
-            CtlMsg::PinnedContext(slot) => self.switch_pinned(slot).await,
+            CtlMsg::LastView => self.history_last(),
+            CtlMsg::PinnedContext(slot) => self.switch_pinned(slot),
             CtlMsg::Dialog { token, value } => {
                 if let Some(p) = self.palette.take_if(|p| p.token == token) {
-                    self.palette_answer(p, value).await;
+                    self.palette_answer(p, value);
                 } else if let Some(pick) = self.pick.take_if(|p| p.token == token) {
                     self.picked(pick, value).await;
                 } else if self.read_only_confirm.take_if(|t| *t == token).is_some() {
@@ -676,7 +688,7 @@ impl AppController {
     /// it only reaches plugins.
     async fn key(&mut self, press: Press, selection: Selection) {
         let key = press.key;
-        if press.builtin && self.extra_key(&press, &selection).await {
+        if press.builtin && self.extra_key(&press, &selection) {
             return;
         }
         if self
@@ -712,7 +724,7 @@ impl AppController {
                 None
             };
             match namespace {
-                Some(ns) => self.set_namespace(ns).await,
+                Some(ns) => self.set_namespace(ns),
                 None => self.svc.on_key(ctx, press, selection),
             }
         }
@@ -721,20 +733,20 @@ impl AppController {
     // ------------------------------------------------------------ connecting
 
     /// Open what a context starts with; `true` when that was its saved tabs.
-    async fn open_initial(&mut self) -> bool {
+    fn open_initial(&mut self) -> bool {
         // As k9s: `-c` wins the first time, then each context returns to the
         // view it was left in.
         let asked = !std::mem::replace(&mut self.started, true) && self.cfg.initial_explicit;
-        if !asked && self.restore_tabs().await {
+        if !asked && self.restore_tabs() {
             return true;
         }
         let first = (!asked)
             .then(|| self.last_view())
             .flatten()
             .unwrap_or_else(|| self.cfg.initial_command.clone());
-        self.command(&first).await;
-        if self.views.is_empty() {
-            self.command("pods").await;
+        self.command(&first);
+        if self.views.is_empty() && !self.opening() {
+            self.command("pods");
         }
         false
     }
@@ -981,7 +993,7 @@ impl AppController {
 
     // -------------------------------------------------------------- commands
 
-    async fn command(&mut self, line: &str) {
+    fn command(&mut self, line: &str) {
         let expanded = match command::expand_aliases(line, &self.cfg.aliases) {
             Ok(expanded) => expanded,
             Err(e) => return self.err(e),
@@ -1002,8 +1014,8 @@ impl AppController {
             return self.act(Action::Status(status));
         }
         // Views without their own history target are reopened by their command.
-        let again = cmd.opens() == command::Opens::Rerun;
         let depth = self.views.len();
+        self.rerun = (cmd.opens() == command::Opens::Rerun).then(|| line.to_owned());
         match cmd {
             Command::Quit => self.act(Action::Quit),
             Command::Layout { op, then } => self.ui(UiCmd::Layout { op, then }),
@@ -1012,35 +1024,37 @@ impl AppController {
             Command::Help => self.push_help(),
             Command::Aliases => self.push_aliases(),
             Command::PortForwards => self.push_forwards(),
-            Command::Pulses(ns) => self.open_pulses(ns).await,
-            Command::Capacity(ns) => self.open_capacity(ns).await,
+            Command::Pulses(ns) => self.open_pulses(ns),
+            Command::Capacity(ns) => self.open_capacity(ns),
             Command::Pipe => self.ask_pipe(),
             Command::Jaq => self.ask_jaq(),
             Command::AllContainers => self.toggle_all_containers(),
             Command::Logs(logs) => self.open_matching_logs(logs),
             Command::Crd => {
-                self.open_alias("customresourcedefinitions", None, None, None, None)
-                    .await;
+                self.open_alias("customresourcedefinitions", None, None, None, None);
             }
             Command::Ctx(None) => self.push_contexts(),
             Command::Ctx(Some(name)) => self.switch_context(&name, None),
             Command::Pin(name) => self.pin_context(name),
             Command::Unpin(name) => self.unpin_context(name),
             Command::Ns(None) => {
-                self.open_alias("namespaces", None, None, None, None).await;
+                self.open_alias("namespaces", None, None, None, None);
             }
-            Command::Ns(Some(ns)) => self.set_namespace(ns).await,
-            Command::Resource(r) => self.resource_command(r).await,
-            Command::Xray { kind, namespace } => self.open_xray(&kind, namespace).await,
+            Command::Ns(Some(ns)) => self.set_namespace(ns),
+            Command::Resource(r) => self.resource_command(r),
+            Command::Xray { kind, namespace } => self.open_xray(&kind, namespace),
             Command::Diff(d) => self.open_diff(d),
             Command::Explain(target) => self.explain_command(target.as_deref()),
             Command::History => self.push_history(),
             Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),
         }
-        if again && self.views.len() > depth {
+        // Unless the view waits for an access review, which then records it.
+        if let Some(line) = self.rerun.take()
+            && self.views.len() > depth
+        {
             let scope = self.active();
-            self.record(Target::Command(line.to_owned()), scope);
+            self.record(Target::Command(line), scope);
         }
     }
 
@@ -1067,26 +1081,23 @@ impl AppController {
         crate::create::command(env, rt, io, verb, args);
     }
 
-    async fn resource_command(&mut self, r: ResourceCmd) {
+    fn resource_command(&mut self, r: ResourceCmd) {
         if let Some(ctx) = r.context.clone() {
             let mut again = r;
             again.context = None;
             self.switch_context(&ctx, Some(again));
             return;
         }
-        self.open_resource_cmd(r).await;
+        self.open_resource_cmd(r);
     }
 
-    async fn open_resource_cmd(&mut self, r: ResourceCmd) {
+    fn open_resource_cmd(&mut self, r: ResourceCmd) {
         if crate::helm_view::is_helm_alias(&r.resource) {
-            self.open_helm(r).await;
+            self.open_helm(r);
             return;
         }
         let ns = r.namespace.clone();
-        if self
-            .open_kinds(&r.resource, ns.clone(), r.filter.clone())
-            .await
-        {
+        if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
             return;
         }
         let filter = match r.fields.clone() {
@@ -1099,8 +1110,7 @@ impl AppController {
                 .clone()
                 .map_or(RowFilter::None, RowFilter::Labels),
         };
-        self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone())
-            .await;
+        self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone());
     }
 
     fn resolve(&self, input: &str) -> Option<Gvr> {
@@ -1113,7 +1123,7 @@ impl AppController {
             .or_else(|| live.discovery.resolve(input))
     }
 
-    async fn open_alias(
+    fn open_alias(
         &mut self,
         alias: &str,
         ns: Option<NsArg>,
@@ -1130,14 +1140,10 @@ impl AppController {
             return;
         };
         let scope = self.scope_for(&gvr, ns);
-        let scope = self.restrict(&gvr, scope).await;
-        self.open_table(
-            gvr,
-            scope,
-            filter.unwrap_or_default(),
-            containers_of,
-            text_filter,
-        );
+        self.restrict_then(gvr.clone(), scope, move |c, scope| {
+            let filter = filter.unwrap_or_default();
+            c.open_table(gvr, scope, filter, containers_of, text_filter);
+        });
     }
 
     fn namespaced(&self, gvr: &Gvr) -> bool {
@@ -1666,6 +1672,9 @@ impl AppController {
         self.replacing = None;
         self.filters.clear();
         self.restrictions.clear();
+        // Asked of the context being left.
+        self.drop_requests();
+        self.typed_next = None;
         self.pick = None;
         self.pipe.forget();
         self.cancel_compare();
@@ -1749,11 +1758,11 @@ impl AppController {
         self.open_table(gvr, scope, RowFilter::None, None, None);
     }
 
-    async fn set_namespace(&mut self, ns: NsArg) {
+    fn set_namespace(&mut self, ns: NsArg) {
         self.use_active(ns.into());
         self.send_header(Rbac::Unknown);
         self.act(Action::Status(format!("namespace: {}", self.ns_label())));
-        self.reopen_top().await;
+        self.reopen_top(|_| {});
     }
 
     /// Is `key` one of the namespace keys (`0` all, `1`..`9` favourites) on a
@@ -1791,9 +1800,12 @@ impl AppController {
         }
     }
 
-    /// Replace the top namespaced table by the same kind in the (new) namespace.
-    async fn reopen_top(&mut self) {
-        let Some(top) = self.views.last() else { return };
+    /// Replace the top namespaced table by the same kind in the (new)
+    /// namespace, then run `then`, which may wait for an access review.
+    fn reopen_top(&mut self, then: impl FnOnce(&mut Self) + Send + 'static) {
+        let Some(top) = self.views.last() else {
+            return then(self);
+        };
         if matches!(
             top.extra,
             Extra::Helm {
@@ -1801,34 +1813,36 @@ impl AppController {
                 ..
             }
         ) {
-            self.replace_top();
             let scope = self.active();
-            self.open_helm_table(
+            self.replacing_next = true;
+            self.open_helm_table_then(
                 crate::helm_view::Page::Releases,
                 scope,
                 crate::helm_view::SharedHelm::default(),
-            )
-            .await;
+                then,
+            );
             return;
         }
         if let Some(Target::Mixed { title, kinds }) = top.loc.as_ref().map(|l| l.target.clone()) {
-            self.replace_top();
             let scope = self.active();
-            self.open_mixed_again(title, kinds, scope).await;
+            self.replacing_next = true;
+            self.open_mixed(title, kinds, scope, None, then);
             return;
         }
         if !matches!(top.kind, ViewKind::Table) || top.special != Special::None {
-            return;
+            return then(self);
         }
         let (gvr, containers) = (top.gvr.clone(), top.containers_of.clone());
         if containers.is_some() || !self.namespaced(&gvr) {
-            return;
+            return then(self);
         }
         let filter = self.row_filter(&top.view_gvr);
-        self.replace_top();
         let scope = self.active();
-        let scope = self.restrict(&gvr, scope).await;
-        self.open_table(gvr, scope, filter, None, None);
+        self.replacing_next = true;
+        self.restrict_then(gvr.clone(), scope, move |c, scope| {
+            c.open_table(gvr, scope, filter, None, None);
+            then(c);
+        });
     }
 
     /// Close the top view, to open another in its place. The UI swaps them
@@ -1906,7 +1920,7 @@ impl AppController {
     }
 
     /// The user closed `closed`: they go, with whatever was put on them since.
-    async fn views_closed(&mut self, closed: &[ViewId]) {
+    fn views_closed(&mut self, closed: &[ViewId]) {
         if let Some(at) = self.views.iter().position(|v| closed.contains(&v.id)) {
             for v in self.views.split_off(at.max(1)) {
                 self.forget_view(&v);
@@ -1941,12 +1955,12 @@ impl AppController {
             }
             Special::Aliases => {
                 if intent == Intent::Drill {
-                    self.open_alias(&name_part, None, None, None, None).await;
+                    self.open_alias(&name_part, None, None, None, None);
                 }
                 return;
             }
             Special::Helm => {
-                self.helm_select(key, intent).await;
+                self.helm_select(key, intent);
                 return;
             }
             Special::Forwards => return,
@@ -1963,7 +1977,7 @@ impl AppController {
                     && let Some(place) = key.parse().ok().and_then(|i: usize| top.listed.get(i))
                 {
                     let place = place.clone();
-                    Box::pin(self.history_jump(place)).await;
+                    self.history_jump(place);
                 }
                 return;
             }
@@ -2139,19 +2153,19 @@ impl AppController {
                 }
             }
             Intent::Drill => match self.cfg.jumps.get(&gvr.to_string()).cloned() {
-                Some(rule) if !in_containers => self.jump(&rule, &obj).await,
-                _ => self.do_drill(&gvr, &obj, ns).await,
+                Some(rule) if !in_containers => self.jump(&rule, &obj),
+                _ => self.do_drill(&gvr, &obj, ns),
             },
             Intent::Events => self.open_events(&gvr, &obj),
             // Copying needs only the clipboard; the root does it.
             Intent::Copy => {}
-            Intent::ShowNode => self.show_node(&obj).await,
+            Intent::ShowNode => self.show_node(&obj),
             Intent::ShowForwards => {
                 self.show_forwards(&gvr, &obj, in_containers.then_some(name.as_str()));
             }
             Intent::JumpOwner => self.jump_owner(&obj),
             Intent::UsedBy => self.used_by(&gvr, &obj),
-            Intent::ReplicaSets => self.show_replica_sets(&obj).await,
+            Intent::ReplicaSets => self.show_replica_sets(&obj),
         }
     }
 
@@ -2361,7 +2375,7 @@ impl AppController {
         }
     }
 
-    async fn do_drill(&mut self, gvr: &Gvr, obj: &Value, _ns: Option<String>) {
+    fn do_drill(&mut self, gvr: &Gvr, obj: &Value, _ns: Option<String>) {
         match drill::drill(gvr, obj) {
             Some(Drill::Containers { namespace, name }) => {
                 self.open_table(
@@ -2378,12 +2392,12 @@ impl AppController {
                 filter,
             }) => {
                 let ns = namespace.map(NsArg::Named).or(Some(NsArg::All));
-                self.open_alias(&show, ns, Some(filter), None, None).await;
+                self.open_alias(&show, ns, Some(filter), None, None);
             }
             Some(Drill::Namespace(n)) => {
                 self.use_namespace(Scope::Namespace(n));
                 self.reset_views();
-                self.open_alias("pods", None, None, None, None).await;
+                self.open_alias("pods", None, None, None, None);
             }
             Some(Drill::CustomResources(g)) => {
                 let scope = self.scope_for(&g, None);

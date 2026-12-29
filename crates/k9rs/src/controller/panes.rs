@@ -179,11 +179,7 @@ impl AppController {
     }
 
     /// The UI changed its tabs or panes.
-    pub(super) async fn apply_layout(
-        &mut self,
-        layout: Layout,
-        open: Option<(PaneId, Option<String>)>,
-    ) {
+    pub(super) fn apply_layout(&mut self, layout: Layout, open: Option<(PaneId, Option<String>)>) {
         if let Some((id, then)) = open {
             let origin = self.views.iter().rev().find_map(|v| v.loc.clone());
             let pane = self.blank_pane();
@@ -192,20 +188,17 @@ impl AppController {
             self.switch_pane(id);
             self.mark_shown();
             match then {
-                Some(line) => Box::pin(self.command(&line)).await,
+                Some(line) => self.command(&line),
                 None => {
                     if let Some(loc) = origin {
-                        self.go(loc).await;
-                        // What is shown may have to be read first.
-                        if self.views.is_empty() {
-                            self.settle().await;
-                        }
+                        self.go(loc);
                     }
                 }
             }
-            // A command may have rearranged the panes meanwhile.
-            if self.views.is_empty() {
-                self.open_fallback().await;
+            // A command may have rearranged the panes meanwhile. What is still
+            // being read is seen to when it arrives.
+            if self.views.is_empty() && !self.opening() {
+                self.open_fallback();
             }
         } else {
             let focus = layout.focused();
@@ -217,9 +210,22 @@ impl AppController {
         self.focus_header();
     }
 
-    async fn open_fallback(&mut self) {
+    /// Nothing the pane asked for is still on its way: see to what waited for
+    /// that.
+    pub(super) fn opened(&mut self) {
+        // What was to be opened could not be: a pane is not left empty.
+        if self.views.is_empty() && self.live.is_some() {
+            self.open_fallback();
+        }
+        let pane = self.current_pane();
+        if let Some((_, line)) = self.typed_next.take_if(|(p, _)| *p == pane) {
+            self.command(&line);
+        }
+    }
+
+    fn open_fallback(&mut self) {
         if self.live.is_some() {
-            Box::pin(self.command("pods")).await;
+            self.command("pods");
         } else {
             self.push_contexts();
         }
@@ -277,23 +283,23 @@ impl AppController {
     }
 
     /// Open `spec` in the current pane.
-    async fn open_spec(&mut self, spec: &SavedPane, with_namespace: bool) {
+    fn open_spec(&mut self, spec: &SavedPane, with_namespace: bool) {
         if with_namespace && !spec.namespace.is_empty() {
             self.set_active(NsArg::parse(&spec.namespace).into());
         }
         if !spec.filter.is_empty() {
             self.restore = Some((spec.filter.clone(), None));
         }
-        Box::pin(self.command(&spec.view)).await;
+        self.command(&spec.view);
         self.restore = None;
-        if self.views.is_empty() {
-            self.open_fallback().await;
+        if self.views.is_empty() && !self.opening() {
+            self.open_fallback();
         }
     }
 
     /// After a context switch: the other panes show the same kinds, in the
     /// namespace of the new context.
-    pub(super) async fn reopen_others(&mut self, specs: Vec<(PaneId, SavedPane)>) {
+    pub(super) fn reopen_others(&mut self, specs: Vec<(PaneId, SavedPane)>) {
         let home = self.current_pane();
         for (id, spec) in specs {
             if let Some(p) = self.panes.parked.get_mut(&id) {
@@ -301,7 +307,7 @@ impl AppController {
                 p.multi.clone_from(&self.multi);
             }
             if self.switch_pane(id) {
-                self.open_spec(&spec, false).await;
+                self.open_spec(&spec, false);
             }
         }
         self.switch_pane(home);
@@ -310,7 +316,7 @@ impl AppController {
 
     /// Open the tabs remembered for the context (`k9rs.restore_tabs`);
     /// `false` when there are none.
-    pub(super) async fn restore_tabs(&mut self) -> bool {
+    pub(super) fn restore_tabs(&mut self) -> bool {
         if !self.cfg.restore_tabs {
             return false;
         }
@@ -360,7 +366,7 @@ impl AppController {
         let with_namespace = self.cfg.namespace.is_none();
         for (id, spec) in specs {
             if self.switch_pane(id) {
-                self.open_spec(&spec, with_namespace).await;
+                self.open_spec(&spec, with_namespace);
             }
         }
         self.switch_pane(focus);
@@ -370,7 +376,8 @@ impl AppController {
 
     /// Remember the tabs, when they changed (`k9rs.restore_tabs`).
     pub(super) fn save_tabs(&mut self) {
-        if !self.cfg.restore_tabs {
+        // A pane still being opened would be saved as what it is not.
+        if !self.cfg.restore_tabs || self.any_opening() {
             return;
         }
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
