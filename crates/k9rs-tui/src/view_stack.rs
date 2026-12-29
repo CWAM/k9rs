@@ -96,6 +96,12 @@ impl Component for ViewStack {
         }
     }
 
+    fn refresh(&mut self) {
+        if let Some(v) = self.views.last_mut() {
+            v.refresh();
+        }
+    }
+
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         if let Some(v) = self.views.last_mut() {
             v.draw(frame, area);

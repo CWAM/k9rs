@@ -99,6 +99,10 @@ impl Component for TableView {
         }
     }
 
+    fn refresh(&mut self) {
+        self.poll_jobs();
+    }
+
     fn draw(&mut self, frame: &mut Frame, area: Rect) {
         self.body = area;
         self.poll_jobs();

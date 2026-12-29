@@ -565,6 +565,8 @@ impl Shell {
                 draw_crumbs(frame, crumbs, &pane.stack.titles(), &self.theme);
                 area = rest;
             }
+            // Or a result taken while drawing leaves the title a frame behind.
+            pane.stack.refresh();
             let mut block = match pane.stack.frame_title(&self.theme) {
                 Some(title) => titled_block(title, &self.theme),
                 None => frame_block(&pane.stack.title(), &self.theme),
