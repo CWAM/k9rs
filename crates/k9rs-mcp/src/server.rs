@@ -182,6 +182,12 @@ impl McpServer {
             .or_else(|| self.kubeconfigs.current_context())
     }
 
+    /// Hand `line` to the audit sink. It carries server text (API messages,
+    /// names), so it is made safe to print first.
+    pub(crate) fn audit(&self, line: &str) {
+        (self.opts.audit)(&audit_line(line));
+    }
+
     /// Make `text` fit to return: control, bidi and zero-width characters
     /// visible (see [`k9rs_core::text`]), then cut to the response limit on a
     /// character boundary. Every result and error passes through here.
@@ -251,7 +257,7 @@ impl McpServer {
                 Ok(Approval::Granted) => write::writable(self)?,
                 Ok(Approval::Ask(input)) => return Ok(input.into()),
                 Err(e) => {
-                    (self.opts.audit)(&format!("refused {}: {e}", planned.what));
+                    self.audit(&format!("refused {}: {e}", planned.what));
                     return Err(e);
                 }
             }
@@ -263,6 +269,12 @@ impl McpServer {
     fn success(&self, text: String) -> CallToolResult {
         CallToolResult::success(vec![ContentBlock::text(self.cap(text))])
     }
+}
+
+/// [`escape_untrusted`], and newlines too: one event is one line, so no
+/// message can pass itself off as a second entry.
+fn audit_line(line: &str) -> String {
+    escape_untrusted(line).replace('\n', "<U+000A>")
 }
 
 impl ServerHandler for McpServer {
@@ -359,5 +371,18 @@ impl ServerHandler for McpServer {
         Ok(result.unwrap_or_else(|e| {
             CallToolResult::error(vec![ContentBlock::text(self.cap(e.to_string()))]).into()
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit_line;
+
+    #[test]
+    fn audit_lines_are_one_visible_line() {
+        assert_eq!(
+            audit_line("failed x: \u{1b}[2J\u{202e}\r\nk9rs-mcp audit: succeeded"),
+            "failed x: <U+001B>[2J<U+202E><U+000D><U+000A>k9rs-mcp audit: succeeded"
+        );
     }
 }

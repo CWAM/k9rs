@@ -166,10 +166,10 @@ fn object(kind: &Gvr, namespace: Option<&str>, name: &str) -> String {
 /// audit sink.
 pub(crate) async fn run(s: &McpServer, planned: Planned<'_>) -> Result<String, ToolError> {
     let Planned { what, op, .. } = planned;
-    (s.opts.audit)(&format!("requested {what}"));
+    s.audit(&format!("requested {what}"));
     match op.await {
         Ok(out) => {
-            (s.opts.audit)(&format!("succeeded {what}"));
+            s.audit(&format!("succeeded {what}"));
             let mut text = out.message;
             for w in out.warnings {
                 text.push_str("\nwarning: ");
@@ -178,7 +178,7 @@ pub(crate) async fn run(s: &McpServer, planned: Planned<'_>) -> Result<String, T
             Ok(text)
         }
         Err(e) => {
-            (s.opts.audit)(&format!("failed {what}: {e}"));
+            s.audit(&format!("failed {what}: {e}"));
             Err(e.into())
         }
     }
