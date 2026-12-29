@@ -1,6 +1,10 @@
 {
-  "path": ["crates"],
-  "format": ["rust"],
+  "path": [
+    "crates"
+  ],
+  "format": [
+    "rust"
+  ],
   "minTokens": 70,
   "minLines": 8,
   "ignore": [
@@ -9,6 +13,10 @@
     "**/*.snap",
     "**/target/**"
   ],
-  "reporters": ["console"],
-  "gitignore": true
+  "reporters": [
+    "console"
+  ],
+  "gitignore": true,
+  "maxLines": 100000,
+  "maxSize": "10mb"
 }

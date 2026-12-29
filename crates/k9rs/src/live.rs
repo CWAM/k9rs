@@ -949,19 +949,20 @@ mod tests {
         json!({"metadata": {"name": name, "namespace": "ns"}, "spec": {"nodeName": node}})
     }
 
-    #[tokio::test]
-    async fn only_the_first_sync_of_a_large_list_is_partial() {
-        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
-        let registry = Registry::builtin();
-        let desc = registry.get(&Gvr::pods()).expect("pods");
-        let task = TaskGuard(tokio::spawn(run(LiveArgs {
+    /// A live table of all pods, fed by `rx`, reporting to `tx`.
+    fn pods_args(
+        rx: tokio::sync::mpsc::UnboundedReceiver<SharedEvent>,
+        tx: tokio::sync::mpsc::UnboundedSender<Action>,
+        forwards: Option<watch::Receiver<Arc<pf::Marks>>>,
+    ) -> LiveArgs {
+        let desc = Registry::builtin().get(&Gvr::pods()).expect("pods").clone();
+        LiveArgs {
             view_gvr: Gvr::pods(),
             data_gvr: Gvr::pods(),
             scope: Scope::AllNamespaces,
             list: vec![Scope::AllNamespaces],
             namespaced: true,
-            desc: Some(Arc::new(desc.clone())),
+            desc: Some(Arc::new(desc)),
             filter: RowFilter::None,
             containers_of: None,
             sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
@@ -969,14 +970,21 @@ mod tests {
             metrics: Vec::new(),
             pods: None,
             warnings: None,
-            forwards: None,
+            forwards,
             store: Arc::default(),
             tx,
             client: k9rs_testkit::fake_api::mock_client().0,
             tables: Arc::default(),
             sort: SortProbe::default(),
             sparklines: false,
-        })));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_first_sync_of_a_large_list_is_partial() {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
+        let task = TaskGuard(tokio::spawn(run(pods_args(rx, tx, None))));
         let list = || {
             let objs = (0..PARALLEL_MIN).map(|i| shared_pod(&format!("p{i:05}"), "ns"));
             std::iter::once(SharedEvent::Init)
@@ -1006,30 +1014,7 @@ mod tests {
         let (tx_events, rx) = tokio::sync::mpsc::unbounded_channel();
         let (tx, mut actions) = tokio::sync::mpsc::unbounded_channel();
         let (marks, marks_rx) = watch::channel(Arc::new(pf::Marks::default()));
-        let registry = Registry::builtin();
-        let desc = registry.get(&Gvr::pods()).expect("pods");
-        let _task = TaskGuard(tokio::spawn(run(LiveArgs {
-            view_gvr: Gvr::pods(),
-            data_gvr: Gvr::pods(),
-            scope: Scope::AllNamespaces,
-            list: vec![Scope::AllNamespaces],
-            namespaced: true,
-            desc: Some(Arc::new(desc.clone())),
-            filter: RowFilter::None,
-            containers_of: None,
-            sub: Watch::Merged(rx, TaskGuard(tokio::spawn(async {}))),
-            custom: None,
-            metrics: Vec::new(),
-            pods: None,
-            warnings: None,
-            forwards: Some(marks_rx),
-            store: Arc::default(),
-            tx,
-            client: k9rs_testkit::fake_api::mock_client().0,
-            tables: Arc::default(),
-            sort: SortProbe::default(),
-            sparklines: false,
-        })));
+        let _task = TaskGuard(tokio::spawn(run(pods_args(rx, tx, Some(marks_rx)))));
         let send = |e| tx_events.send(e).expect("running");
         send(SharedEvent::Init);
         send(SharedEvent::InitApply(shared_pod("web", "ns")));
