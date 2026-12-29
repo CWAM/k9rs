@@ -1428,7 +1428,8 @@ impl Root {
 }
 
 /// Write `<resource>[-<namespace>]-<nanos>.csv` in `dir`, readable by the
-/// user only.
+/// user only. Cell text comes from the cluster, so control and hidden
+/// characters are written as `<U+XXXX>`.
 fn write_dump(
     dir: &Path,
     resource: &str,
@@ -1446,7 +1447,7 @@ fn write_dump(
         "{}.csv",
         paths::sanitize_name(&stem).to_lowercase()
     ));
-    write_new_private(&path, csv.as_bytes())?;
+    write_new_private(&path, escape_untrusted(csv).as_bytes())?;
     Ok(path)
 }
 
@@ -1568,6 +1569,17 @@ mod tests {
     use super::*;
     use k9rs_core::{CellValue, ColumnSpec, Delta, Gvr, Health, ObjectKey, Row};
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+    #[test]
+    fn saved_tables_show_control_and_hidden_characters() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let csv = "NAME,NOTE\nweb,\"a\u{1b}[2J\u{202e}b\u{200b}\r\nc\td\"\n";
+        let path = write_dump(dir.path(), "pods", Some("ns"), csv).expect("saved");
+        assert_eq!(
+            std::fs::read_to_string(path).expect("read"),
+            "NAME,NOTE\nweb,\"a<U+001B>[2J<U+202E>b<U+200B><U+000D>\nc\td\"\n"
+        );
+    }
 
     fn key(c: char) -> Action {
         Action::Key(Key::new(KeyCode::Char(c)))
