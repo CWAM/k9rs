@@ -4,7 +4,7 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 [k9s](https://github.com/derailed/k9s) that keeps its keys
 ([with differences](docs/KEYBINDINGS.md#differences-from-k9s)) and config formats.
 
-> Status: early (0.1.0 release candidates, no full release yet). The features below work, mostly tested
+> Status: early (0.1.0, the first release). The features below work, mostly tested
 > against an in-memory fake API server. k9rs is not yet at k9s parity; see
 > [what is missing](docs/ROADMAP.md#current-status).
 
@@ -57,17 +57,12 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 
 ## Install
 
-k9rs has no release yet (`0.1.0` is the first planned version, see
-[docs/RELEASING.md](docs/RELEASING.md)). **Today, build it
-[from source](#from-source).**
+Releases come from the [`cwam`](https://github.com/cwam) GitHub organization
+([release page](https://github.com/cwam/k9rs/releases)). The packaging recipes
+live in [packaging/](packaging/README.md); AUR, winget and Nix follow each release
+and may lag behind it.
 
-The commands below are for after the first release, published from the
-[`cwam`](https://github.com/cwam) GitHub organization. The crates.io, winget and
-AUR names are not claimed yet: until the first release is out, whatever answers to
-those names is not from this project. The packaging recipes live in
-[packaging/](packaging/README.md).
-
-| Method | Command (after the first release) |
+| Method | Command |
 | --- | --- |
 | Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
 | PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |

@@ -56,7 +56,7 @@ Open:
   Create the repository and push before publishing anything, and claim the crates.io,
   winget (`cwam.k9rs`) and AUR (`k9rs-bin`) names ([PUBLISHING.md](PUBLISHING.md) section 0).
 - **Unfilled placeholders:**
-  - the Homebrew tap repo `cwam/homebrew-tap` and the `HOMEBREW_TAP_TOKEN` secret;
+  - the `HOMEBREW_TAP_TOKEN` secret (the tap repository `cwam/homebrew-tap` exists);
   - the Nix `fakeHash`;
   - AUR `SKIP` sums;
   - winget `InstallerSha256`.
@@ -65,9 +65,9 @@ Open:
 - **`k9rs-mcp` ships in the release** with its own archives and Homebrew formula (decided 2026-12-23).
 - **Trusted Publishing for crates.io** (no stored token): needs a publish job in CI after the first manual publish.
 - **Unverified:**
-  - the musl builds, which need `rustup target add`, blocked in the sandbox (and the C build of `ring` under musl is a risk);
-  - Docker, Nix, makepkg, winget, `cargo binstall`;
-  - the CI `packaging` job's `cargo-dist@0.34.0` install.
+  - Docker, Nix, makepkg, winget, `cargo binstall`.
+  The release workflow itself is verified: `v0.1.0-rc.1` (2026-12-28) built and
+  published every archive, musl included, the installers and both formulae.
 - **Test-suite audit:** done; see [test-audit.md](test-audit.md).
 
 ## Test and infrastructure
