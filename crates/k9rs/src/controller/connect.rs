@@ -6,13 +6,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use k9rs_config::state::SavedPane;
-use k9rs_core::{Action, ConnState};
-use k9rs_kube::{ClusterSession, Discovery, Kubeconfigs};
+use k9rs_core::{Action, ConnState, Scope};
+use k9rs_kube::{
+    AccessCache, ClusterSession, Discovery, Kubeconfigs, MetricsClient, MetricsConfig,
+};
 use k9rs_tui::PaneId;
+use k9rs_tui::chrome::{HeaderInfo, Rbac};
 
 use super::fetches::Slot;
-use super::{AppController, DISCOVERY_TTL};
+use super::{AppController, DISCOVERY_TTL, Live, connect, nav};
 use crate::command::ResourceCmd;
+use crate::favorites::Favorites;
+use crate::msg::UiCmd;
+use crate::pf;
+use crate::pf::PfSession;
 
 /// What to do once a context has been reached.
 pub(super) struct Arrival {
@@ -181,6 +188,243 @@ impl AppController {
                 c.refresh_discovery();
             })
         });
+    }
+}
+
+impl AppController {
+    // ------------------------------------------------------------ connecting
+
+    /// Open what a context starts with; `true` when that was its saved tabs.
+    fn open_initial(&mut self) -> bool {
+        // As k9s: `-c` wins the first time, then each context returns to the
+        // view it was left in.
+        let asked = !std::mem::replace(&mut self.started, true) && self.cfg.initial_explicit;
+        if !asked && self.restore_tabs() {
+            return true;
+        }
+        let first = (!asked)
+            .then(|| self.last_view())
+            .flatten()
+            .unwrap_or_else(|| self.cfg.initial_command.clone());
+        self.command(&first);
+        if self.views.is_empty() && !self.opening() {
+            self.command("pods");
+        }
+        false
+    }
+
+    /// Use an existing session (tests pass a mock client). Runs discovery.
+    pub async fn attach(&mut self, session: ClusterSession, watch: bool) -> Result<(), String> {
+        let discovery = connect::discover(&session, self.cfg.cache_dir.clone()).await?;
+        self.install(session, discovery, watch);
+        Ok(())
+    }
+
+    /// Make `session`, whose kinds are `discovery`, the one in use.
+    fn install(&mut self, session: ClusterSession, discovery: Discovery, watch: bool) {
+        let client = session.client().clone();
+        let context = session.context_name().unwrap_or("default").to_owned();
+        let key = self
+            .cfg
+            .kubeconfigs
+            .context(&context)
+            .map_or_else(|| context.clone(), |c| c.cluster);
+        let watcher = watch.then(|| Discovery::watch_changes(session.reflectors()));
+        let metrics = MetricsClient::new(
+            client.clone(),
+            MetricsConfig {
+                interval: self.cfg.metrics_interval,
+            },
+        );
+        let client_for_forwards = client.clone();
+        let access = Arc::new(AccessCache::new(client));
+        let permissions = watch.then(|| {
+            k9rs_kube::watch_permissions(
+                session.reflectors(),
+                access.clone(),
+                k9rs_kube::rbac::UNWATCHED_TTL,
+            )
+        });
+        // Active namespace: CLI > persisted > context default.
+        if self.cfg.namespace.is_none() {
+            let ns = self
+                .persisted_namespace(&key, &context)
+                .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()).into());
+            self.set_active(ns);
+        }
+        let saved = self
+            .cfg
+            .exec
+            .forwards_path
+            .clone()
+            .map(|path| pf::Saved::new(path, self.state_key(&key, &context)));
+        let forwards = PfSession::new(
+            client_for_forwards,
+            saved,
+            self.marks.clone(),
+            self.actions.clone(),
+        );
+        if self.cfg.exec.restore_port_forwards {
+            self.restore_forwards(forwards.forwards());
+        }
+        let loaded =
+            self.cfg.config_dir.as_deref().map(|d| {
+                k9rs_config::load_context_config(d, &key, &context).map_err(|e| e.summary())
+            });
+        let (context_config, context_read_only) = match loaded {
+            Some(Ok(c)) => {
+                let read_only = c.as_ref().and_then(|c| c.read_only);
+                (c, read_only)
+            }
+            // Do not guess that an unreadable file allows changes.
+            Some(Err(e)) => {
+                self.err(format!("context config, staying read-only: {e}"));
+                (None, Some(true))
+            }
+            None => (None, None),
+        };
+        let context_config = context_config.unwrap_or_default();
+        self.context_view = context_config.view.active;
+        self.context_logo = context_config.logo;
+        let configured = context_config.namespace;
+        self.load_user_files(&key, &context);
+        self.favorites = Favorites::open(
+            self.cfg.state_path.as_deref(),
+            self.state_key(&key, &context),
+            configured.favorites,
+            configured.lock_favorites,
+        );
+        if let Scope::Namespace(n) = &self.namespace {
+            self.favorites.visit(n);
+        }
+        let auth = session.auth_failures();
+        self.live = Some(Live {
+            tables: Arc::default(),
+            auth,
+            forwards,
+            session,
+            discovery: Arc::new(discovery),
+            metrics,
+            access,
+            permissions,
+            context,
+            cluster: key,
+            watcher,
+            namespaces: nav::NamespaceCache::default(),
+        });
+        self.metrics_fallback(&Scope::AllNamespaces.into());
+        self.apply_context_read_only(context_read_only);
+        self.send_prefs();
+        self.refresh_namespaces();
+        self.send_completions();
+        self.act(Action::ConnState(ConnState::Live));
+        self.send_header(Rbac::Unknown);
+        self.report_partial_discovery();
+        self.warn_unsupported_version();
+    }
+
+    fn restore_forwards(&self, forwards: pf::Forwards) {
+        let actions = self.actions.clone();
+        tokio::spawn(async move {
+            let (ok, failed) = forwards.restore().await;
+            if !failed.is_empty() {
+                let _ = actions.send(Action::Error(format!(
+                    "cannot restore port-forward {}",
+                    failed.join("; ")
+                )));
+            } else if ok > 0 {
+                let _ = actions.send(Action::Status(format!("restored {ok} port-forward(s)")));
+            }
+        });
+    }
+
+    /// `attempted`: the context that could not be reached (`None`: the kubeconfig default).
+    fn connect_failed(&mut self, attempted: Option<&str>, error: &str) {
+        self.act(Action::ConnState(ConnState::Failed(error.to_owned())));
+        self.err(format!("cannot connect: {error}"));
+        self.live = None;
+        self.reset_views();
+        self.collapse_panes();
+        // The header keeps saying where we tried to go, not "-".
+        let ctx = attempted
+            .map(str::to_owned)
+            .or_else(|| self.cfg.kubeconfigs.current_context().map(str::to_owned))
+            .unwrap_or_default();
+        let info = self.cfg.kubeconfigs.context(&ctx);
+        self.ui(UiCmd::Header(HeaderInfo {
+            cluster: info.as_ref().map(|c| c.cluster.clone()).unwrap_or_default(),
+            namespace: info
+                .and_then(|c| c.namespace)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| self.ns_label()),
+            context: ctx,
+            ..HeaderInfo::default()
+        }));
+        self.push_contexts();
+    }
+
+    // ------------------------------------------------------- ctx / ns switch
+
+    pub(super) fn switch_context(&mut self, name: &str, then: Option<ResourceCmd>) {
+        if self.cfg.kubeconfigs.context(name).is_none() {
+            self.err(format!("context {name:?} not found"));
+            return;
+        }
+        // Drop the old session cleanly: views (and their watches) first.
+        let mut others = self.other_specs();
+        // A switch that had not arrived yet: its panes are still wanted.
+        if let Some(superseded) = self.connecting.take()
+            && others.is_empty()
+        {
+            others = superseded.others;
+        }
+        self.drop_other_views();
+        self.svc.reset();
+        self.views.clear();
+        self.replacing = None;
+        self.filters.clear();
+        self.restrictions.clear();
+        // Asked of the context being left.
+        self.drop_requests();
+        self.typed_next = None;
+        self.pick = None;
+        self.pipe.forget();
+        self.cancel_compare();
+        self.live = None;
+        self.cfg.namespace = None;
+        self.ui(UiCmd::ResetAll);
+        self.apply_skin(name);
+        self.ui(UiCmd::Header(HeaderInfo {
+            context: name.to_owned(),
+            ..HeaderInfo::default()
+        }));
+        self.push_text(
+            "connecting",
+            format!("Connecting to {name}…\n\n`:ctx` picks another context, `:q` quits."),
+        );
+        self.act(Action::Status(format!("connecting to {name}…")));
+        self.begin_connect(connect::Arrival {
+            context: Some(name.to_owned()),
+            switched: true,
+            then,
+            others,
+            note: None,
+            typed: None,
+        });
+    }
+
+    /// Pick the skin of context `name` (its own, else `ui.skin`).
+    pub(super) fn apply_skin(&mut self, name: &str) {
+        let (Some(themes), Some(info)) = (&self.cfg.themes, self.cfg.kubeconfigs.context(name))
+        else {
+            return;
+        };
+        let choice = themes.for_context(&info.cluster, name);
+        if let Some(w) = choice.warning {
+            self.err(w);
+        }
+        self.cfg.theme = choice.theme.clone();
+        self.ui(UiCmd::Theme(Box::new(choice.theme)));
     }
 }
 

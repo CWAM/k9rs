@@ -44,8 +44,8 @@ kills and evictions bound to the object's UID), S4 (MCP writes confirmed by the 
 elicitation where the client can ask), S5 (read-only CI token, actions pinned to commits),
 Q3, Q5, T2. Open:
 
-- **Q2, large modules:** `controller.rs`, `log_view.rs`, `root.rs`, `actions.rs`,
-  `table_view.rs` (1,700 to 2,400 lines). Split one at a time, moving code without editing it,
+- **Q2, large modules:** `log_view.rs`, `root.rs`, `table_view.rs`
+  (1,700 to 2,400 lines). Split one at a time, moving code without editing it,
   when next working in one of them; no behaviour depends on it.
 - **T1 on newer clippy:** the three `list_*` handlers in `k9rs-mcp/src/server.rs` are async
   trait methods that await nothing (`unused_async_trait_impl`); return `std::future::ready(..)`
