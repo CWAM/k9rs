@@ -148,7 +148,10 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   (cached on disk, refreshed per group when CRDs/APIServices change),
   `MetricsClient`, `AccessCache`, `Registry`, user aliases and the active
   namespace (persisted per context in `state.yaml`). Metrics are subscribed only
-  when the descriptor `uses_metrics()`.
+  when the descriptor `uses_metrics()`. Its state and message loop are in
+  `controller.rs`; each concern is an `impl` block in a module under
+  `controller/` (`commands`, `tables`, `pages`, `select`, `detail`,
+  `log_views`, `namespaces`, `header`, `stack`, …).
 * **Views** get a unique GVR (`k9rs.view/<id>/<resource>`) so two pod tables on the
   stack never receive each other's deltas. The controller keeps a parallel
   stack and the two name views by `ViewId`: `UiCmd::Tag` precedes every push,
@@ -167,7 +170,9 @@ answers with `UiCmd` (push table/detail, header, completions) plus data actions.
   namespace, CRD → its resources. `y`/`d` open YAML / describe (`resources::describe`).
 * Keys a view does not bind come back to `Root`, which handles view keys
   (`y d l p x c q`) and sends the rest to the controller, where the action
-  table (`resources::actions`) and plugins decide.
+  table (`resources::actions`) and plugins decide. The flows are in
+  `bin::actions`: `service` and `dispatch` take the key, then one module per
+  action family (`delete`, `scale`, `drain`, `rollout`, …).
 * **Read-only** (`--readonly`, `k9s.readOnly`, per context; precedence in
   `k9rs_config::read_only_mode`, shared with the MCP server) removes mutating
   actions in `available_actions`. Every flow that changes the cluster, those
