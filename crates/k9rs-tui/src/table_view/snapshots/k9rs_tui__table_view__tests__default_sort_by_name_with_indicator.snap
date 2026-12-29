@@ -1,5 +1,5 @@
 ---
-source: crates/k9rs-tui/src/table_view.rs
+source: crates/k9rs-tui/src/table_view/tests.rs
 expression: "snapshot(&mut v, 60, 6)"
 ---
 NAMESPACE    NAME↑   STATUS              RESTARTS
