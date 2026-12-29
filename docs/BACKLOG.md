@@ -29,7 +29,6 @@ may have been fixed in passing; check before working on it.
 ## App correctness (left from the final audit)
 
 - **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
-- **`:cp` and `~` on Windows** *(unverified)*: `cp.rs` reads only `HOME`, the other two home lookups differ (ARC-8).
 
 ## Safety (left over from the final audit)
 
