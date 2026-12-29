@@ -52,7 +52,6 @@ Open:
 
 ## Release readiness
 
-- **Check the Sublime Packages notice word for word** in `xtask/src/licenses.rs` against <https://github.com/sublimehq/Packages/blob/master/LICENSE> (corrected on 2026-12-26 from two secondary sources; the file itself could not be fetched verbatim), then run `cargo xtask licenses`.
 - **Repository home:** `github.com/cwam/k9rs` (decided 2026-12-26; every URL uses it).
   Create the repository and push before publishing anything, and claim the crates.io,
   winget (`cwam.k9rs`) and AUR (`k9rs-bin`) names ([PUBLISHING.md](PUBLISHING.md) section 0).

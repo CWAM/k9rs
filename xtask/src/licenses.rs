@@ -20,15 +20,18 @@ const EXTRA: &str = "\
 
 The binaries embed the default syntax definitions that the `syntect` crate
 builds from the Sublime Text packages (<https://github.com/sublimehq/Packages>).
-The authoritative licence is that repository's `LICENSE` file
-(<https://github.com/sublimehq/Packages/blob/master/LICENSE>). If not otherwise
-specified there (a file's own licence header, or a `<name>-license` file beside it),
-its files are under this notice:
+That repository's `LICENSE` file
+(<https://github.com/sublimehq/Packages/blob/master/LICENSE>), verbatim:
 
 ```text
-Permission to copy, use, modify, sell and distribute this software is granted.
-This software is provided \"as is\" without express or implied warranty, and
-with no claim as to its suitability for any purpose.
+If not otherwise specified (see below), files in this repository fall under the following license:
+
+    Permission to copy, use, modify, sell and distribute this
+    software is granted. This software is provided \"as is\" without
+    express or implied warranty, and with no claim as to its
+    suitability for any purpose.
+
+An exception is made for files in readable text which contain their own license information, or files where an accompanying file exists (in the same directory) with a “-license” suffix added to the base-name name of the original file, and an extension of txt, html, or similar. For example “tidy” is accompanied by “tidy-license.txt”.
 ```
 ";
 
