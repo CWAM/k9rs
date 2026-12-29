@@ -42,7 +42,8 @@ Fixed from that review: S1 and Q1 (one interpreter classifier), S2 and Q4 (contr
 zero-width characters shown as `<U+XXXX>` in saved, piped, copied and MCP text), S3 (deletes,
 kills and evictions bound to the object's UID), S4 (MCP writes confirmed by the user through
 elicitation where the client can ask), S5 (read-only CI token, actions pinned to commits),
-Q3, Q5, T2. Open:
+Q3, Q5, T1 (by pattern; unconfirmed on a newer clippy), T2, the remaining escaping (table save,
+MCP audit lines) and the two shell-plugin gaps. Open:
 
 - **Q2, large modules:** `root.rs` (about 2,000 lines) is left; `controller.rs`,
   `actions.rs`, `log_view.rs` and `table_view.rs` were split by concern on 2026-12-29,
