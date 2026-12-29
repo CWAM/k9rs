@@ -34,7 +34,7 @@ may have been fixed in passing; check before working on it.
 
 - **Node pods after a crash:** a panic or SIGKILL leaves a node shell or debug pod until its deadline (4 h) or the next node shell. Where there is no machine id (macOS, Windows) the sweep still tells machines apart by host name alone.
 - **ctrl-c sweep without `/proc`** (macOS, BSD): every child left in the process group of k9rs is interrupted along with a stuck foreground child (background plugins and the jaq worker have groups of their own, so they are spared).
-- **Shell plugins:** the warning covers POSIX shells, `fish` and `csh` given `-c`, PowerShell and `cmd /c` (also nested, as in `kubectl exec … -- sh -c`), not scripts run by `ssh`, `watch` or another interpreter; `$INPUT_*` is pasted unquoted with only a flash warning.
+- **Shell plugins:** the warning covers POSIX shells, `fish` and `csh` given `-c` (`fish` also `-C` / `--init-command`), PowerShell and `cmd /c` (also nested, as in `kubectl exec … -- sh -c`), not scripts run by `ssh`, `watch` or another interpreter; `$INPUT_*` is pasted unquoted with only a flash warning.
 
 ## Left from the security and code review of 2026-12-27
 
@@ -52,8 +52,6 @@ Q3, Q5, T2. Open:
   when CI's toolchain moves past 1.97. Run the new clippy then; the rest was fixed by pattern.
 - **Not escaped yet:** table save (`ctrl-s`) writes cell text unfiltered; MCP audit lines on
   stderr and API error messages in failed writes carry server text as is.
-- **Shell plugins, gaps:** a `cmd` switch glued to its script (`/cecho …`) and fish's `-C` /
-  `--init-command` are not recognised.
 - **Module-level `#![allow]`** (1) is still `allow`: `k9rs-resources/src/describe/mod.rs`, where `wildcard_imports` fires in the lib build but not in the lib test build.
 
 ## Release readiness

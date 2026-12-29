@@ -254,8 +254,9 @@ that is harmless. A plugin runs a script when its command or any argument is:
 
 - `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `mksh`, `yash`, `fish`, `csh` or
   `tcsh`, followed by `-c` (also combined, as in `-ec`) or `--command`;
+  `fish` also followed by `-C` or `--init-command`;
 - `pwsh` or `powershell`, with any flags or none;
-- `cmd`, followed by `/c` or `/k`.
+- `cmd`, followed by `/c` or `/k`, alone or joined to the script (`/cecho …`).
 
 Directories, letter case and `.exe` do not matter in these names, and wrappers
 count (`env bash -c`, `kubectl exec … -- pwsh -c`). In such a script a value from

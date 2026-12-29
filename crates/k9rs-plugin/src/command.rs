@@ -147,7 +147,8 @@ pub fn build_command(entry: &PluginEntry, vars: &Vars) -> CommandSpec {
 /// The family of a program that runs its arguments as a script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
-    /// `sh` and its relatives, `fish` and the C shells: a script with `-c`.
+    /// `sh` and its relatives, `fish` and the C shells: a script with `-c`
+    /// (`fish` also with `-C` and `--init-command`).
     Posix,
     /// Windows PowerShell and `pwsh`, which run positional arguments too.
     PowerShell,
@@ -155,16 +156,21 @@ pub enum Interp {
     Cmd,
 }
 
-/// Which interpreter `program` names, if any. The directory (`/` or `\\`), the
-/// case and a trailing `.exe` do not matter.
-#[must_use]
-pub fn interpreter(program: &str) -> Option<Interp> {
+/// The file name of `program`, lower-cased, without `.exe`.
+fn program_name(program: &str) -> String {
     let base = program
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    match base.strip_suffix(".exe").unwrap_or(&base) {
+    base.strip_suffix(".exe").unwrap_or(&base).to_owned()
+}
+
+/// Which interpreter `program` names, if any. The directory (`/` or `\\`), the
+/// case and a trailing `.exe` do not matter.
+#[must_use]
+pub fn interpreter(program: &str) -> Option<Interp> {
+    match program_name(program).as_str() {
         "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "yash" | "fish" | "csh"
         | "tcsh" => Some(Interp::Posix),
         "pwsh" | "powershell" => Some(Interp::PowerShell),
@@ -184,12 +190,26 @@ fn script_interpreters(entry: &PluginEntry) -> impl Iterator<Item = Interp> {
             || w == "--command"
             || w.starts_with("--command=")
     };
-    let slash_c = |w: &str| w.eq_ignore_ascii_case("/c") || w.eq_ignore_ascii_case("/k");
+    // `fish` runs a script before anything else with `-C` as well. Other
+    // shells read `-C` as `noclobber`.
+    let init_command = |w: &str| {
+        (w.starts_with('-') && !w.starts_with("--") && w.contains('C'))
+            || w == "--init-command"
+            || w.starts_with("--init-command=")
+    };
+    // `cmd` also takes the script glued to the switch (`/cecho`, `/kdir`).
+    let slash_c = |w: &str| {
+        w.get(..2)
+            .is_some_and(|s| s.eq_ignore_ascii_case("/c") || s.eq_ignore_ascii_case("/k"))
+    };
     (0..words.len()).filter_map(move |i| {
         let kind = interpreter(words[i])?;
         let rest = &words[i + 1..];
         let script = match kind {
-            Interp::Posix => rest.iter().any(|w| dash_c(w)),
+            Interp::Posix => {
+                let fish = program_name(words[i]) == "fish";
+                rest.iter().any(|w| dash_c(w) || (fish && init_command(w)))
+            }
             Interp::PowerShell => true,
             Interp::Cmd => rest.iter().any(|w| slash_c(w)),
         };
@@ -322,6 +342,11 @@ mod tests {
             &["mksh", "-c", "echo $COL-IMAGE"],
             &["fish", "--command", "echo $COL-IMAGE"],
             &["fish", "--command=echo $COL-IMAGE"],
+            &["fish", "-C", "echo $COL-IMAGE"],
+            &["/usr/bin/fish", "--init-command", "echo $COL-IMAGE"],
+            &["fish.exe", "--init-command=echo $COL-IMAGE"],
+            &["cmd", "/cecho $COL-IMAGE"],
+            &["cmd.exe", "/Kecho $COL-IMAGE"],
             &[
                 "kubectl",
                 "exec",
@@ -341,6 +366,9 @@ mod tests {
             &["kubectl", "describe", "pod", "$COL-IMAGE"],
             &["bash", "script.sh", "$COL-IMAGE"],
             &["cmd", "$COL-IMAGE"],
+            &["cmd", "/q", "$COL-IMAGE"],
+            &["bash", "-C", "script.sh", "$COL-IMAGE"],
+            &["bash", "--init-command", "$COL-IMAGE"],
         ];
         for words in others {
             assert!(!runs_shell_script(&plugin(words)), "{words:?}");
