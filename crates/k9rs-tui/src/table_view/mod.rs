@@ -38,9 +38,8 @@ pub const ASYNC_THRESHOLD: usize = 5_000;
 /// Above this many rows, filtering and sorting on user request (and the first
 /// fill) also run on a background job. Below it they take under 100 ms and are
 /// done inline, so the result is on the very next frame: at this size a
-/// keystroke of a filter costs about 35 ms (regex) to 65 ms (fuzzy) on two
-/// cores, at 50 000 rows 80 to 140 ms (`cargo test --release -p k9rs-tui --lib
-/// filter_latency -- --ignored --nocapture`).
+/// keystroke of a filter costs a few tens of milliseconds on two cores (see
+/// `docs/performance.md`).
 pub const INTERACTIVE_THRESHOLD: usize = 20_000;
 
 /// How a table is sorted (column name, descending), shared with whoever feeds

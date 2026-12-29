@@ -235,7 +235,12 @@ impl Quantity {
 
     /// k9s MEM column: whole MiB (truncated), no suffix, `0` for zero (`toMi`).
     pub fn format_mem_k9s(self) -> String {
-        (self.as_bytes() / MI).to_string()
+        self.as_mem_mib().to_string()
+    }
+
+    /// The number [`Self::format_mem_k9s`] prints.
+    pub(crate) fn as_mem_mib(self) -> i128 {
+        self.as_bytes() / MI
     }
 
     /// Human CPU: `250m` below one core, otherwise cores with up to 3 decimals

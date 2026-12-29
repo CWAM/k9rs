@@ -136,7 +136,62 @@ whose `jsonPath` is not supported still use the server's `Table`.
   run.
 * Everything that needs an object's fields parses it: the first render,
   drill-down filters and mixed views (but not metrics polls).
-* At 100 000 pods a filter keystroke takes about 120–200 ms.
+* At 100 000 pods a filter keystroke that has to look at every row takes about
+  110 ms to compute (the first letters, `Backspace`, fuzzy and regex filters);
+  one that only adds to a plain word takes under 25 ms to reach the screen.
+* At 100 000 pods every metrics poll (10 s) changes nearly all rows, and the
+  view sorts and filters them all again: 170–220 ms on both cores, in the
+  background.
+
+## Filter keystrokes (2026-12-29)
+
+Where a keystroke went: the rows' text is built for each one, and printing a
+percentage through `{:.0}` was the largest part of that in the micro-benchmark.
+Every keystroke also filtered every row. Now:
+
+* a character that extends a plain word (no regex syntax, not fuzzy, not
+  inverted) filters only the rows already shown. A word that could match inside
+  an age (only `0-9smhdy` and the letters of `<unknown>`) is not narrowed once
+  the clock has moved;
+* cells are written into the text without allocating or formatting floats;
+* a background job shares the row lists with the view instead of copying them.
+
+The filter alone (`filter_latency`, median of 5 alternated runs, ms; rows next
+to each other in memory, so the app is several times slower):
+
+| Rows | Regex, all rows | Fuzzy, all rows | One more letter, 10 % of rows shown |
+|---|--:|--:|--:|
+| 50 000 before → after | 26.9 → 11.8 | 36.4 → 23.0 | 28.5 → 2.7 |
+| 100 000 before → after | 52.4 → 24.6 | 75.6 → 45.6 | 54.9 → 3.0 |
+
+End to end (`cargo xtask bench --fake`'s scenario, runs alternated between the
+two binaries; median and range; 3 runs at 100 000, 5 at 50 000):
+
+| Keystroke → screen, ms | 50k before | 50k after | 100k before | 100k after |
+|---|--:|--:|--:|--:|
+| Adding to a word, mean | 46 (44–60) | 13 (13–17) | 339 (216–586) | 14 (14–20) |
+| Adding to a word, slowest | 49 (46–64) | 15 (15–31) | 702 (254–1217) | 17 (16–37) |
+| `Backspace` (all rows), mean | 57 (43–78) | 46 (45–69) | 172 (97–325) | 175 (156–264) |
+
+`Backspace` did not measurably change: in the app, reading the rows from memory
+costs far more than what was saved, and a metrics poll may be recomputing at the
+same time. So **the target of well under 100 ms at 100 000 pods is met only for
+keystrokes that narrow**. Resident memory did not change beyond the run-to-run
+spread (50 000 after loading lands near 350 or 450 MiB with either binary).
+
+**First screen under a sort.** Picking the first 500 rows (release, 7 repeats,
+synthetic pods of 370 bytes; real ones are larger):
+
+| Sorted by | 50 000 | 100 000 |
+|---|--:|--:|
+| Name | 1 ms | 2 ms |
+| Age | 186 ms | 375 ms |
+| Restarts | 200 ms | 404 ms |
+| Status | 226 ms | 456 ms |
+
+It is significant, and nearly half of rendering every row (480 and 950 ms). It
+is left as it is: each object is parsed to compute one column, and avoiding that
+needs every column to say which fields it reads.
 
 ## Method
 

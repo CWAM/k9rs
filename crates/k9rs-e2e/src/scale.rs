@@ -47,6 +47,9 @@ pub struct Report {
     pub filter_max_ms: f64,
     /// Mean keystroke-to-screen time while typing a filter.
     pub filter_mean_ms: f64,
+    /// Mean keystroke-to-screen time while deleting it again, when every row
+    /// has to be looked at.
+    pub filter_back_mean_ms: f64,
     /// Median time from `j` to the screen changing.
     pub step_p50_ms: f64,
     /// 95th percentile of the same.
@@ -95,6 +98,7 @@ impl Report {
             "rss_second_view_mib": r(self.rss_second_view_mib),
             "filter_mean_ms": r(self.filter_mean_ms),
             "filter_max_ms": r(self.filter_max_ms),
+            "filter_back_mean_ms": r(self.filter_back_mean_ms),
             "step_p50_ms": r(self.step_p50_ms),
             "step_p95_ms": r(self.step_p95_ms),
             "scroll_fps": r(self.scroll_fps),
@@ -339,6 +343,17 @@ pub fn measure(bin: &Path, pods: usize, churn: Duration) -> Report {
     }
     report.filter_max_ms = filter.iter().copied().fold(0.0, f64::max);
     report.filter_mean_ms = filter.iter().sum::<f64>() / filter.len() as f64;
+    let mut back = Vec::new();
+    // Two only: after that the wider results all fill the screen alike.
+    for _ in 0..2 {
+        let before = pod_lines(&term.screen()).count();
+        term.send("\x7f");
+        back.push(ms(time_until("wider filter result", &term, |t| {
+            pod_lines(&t.screen()).count() > before
+        })));
+        settle(&term, Duration::from_millis(300));
+    }
+    report.filter_back_mean_ms = back.iter().sum::<f64>() / back.len() as f64;
     term.send("\x1b");
     settle(&term, Duration::from_millis(700));
 

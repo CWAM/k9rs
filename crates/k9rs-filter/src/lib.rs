@@ -176,6 +176,29 @@ impl FilterSpec {
         self.labels.as_ref()
     }
 
+    /// If every row this filter accepts is also accepted by `previous`, and
+    /// that can be told from the two alone, the literal this filter looks for.
+    /// A table can then filter the rows `previous` left instead of all rows, as
+    /// when a letter is typed after a word.
+    ///
+    /// `None` whenever in doubt: only two plain words (no regex syntax, not
+    /// inverted, not fuzzy) under the same label selector qualify, where the
+    /// new one contains the old one.
+    pub fn narrows(&self, previous: &Self) -> Option<&str> {
+        let new = self.literal()?;
+        // With smart case a new capital only makes the match stricter.
+        (self.labels == previous.labels && new.contains(previous.literal()?)).then_some(new)
+    }
+
+    /// The text clause of a non-inverse regex without any regex syntax.
+    fn literal(&self) -> Option<&str> {
+        let Text::Regex(re) = &self.text else {
+            return None;
+        };
+        let meta = |c| r"\.+*?()|[]{}^$".contains(c);
+        (!self.inverse && !re.as_str().contains(meta)).then(|| re.as_str())
+    }
+
     /// Does `text` pass the **text clause**? Labels are ignored, so this is
     /// useful only for filters without `-l`. Use [`matches_row`](Self::matches_row)
     /// otherwise.
@@ -640,6 +663,63 @@ mod tests {
             assert_eq!(s.to_string(), filter, "echoed as typed");
         }
         assert!(FilterSpec::default().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_longer_plain_word_narrows() {
+        for (previous, next, narrows) in [
+            ("web", "webs", true),
+            ("web", "a-web", true),
+            ("web", "web", true),
+            ("web", "Web-1", false),
+            ("web", "webS", true),
+            ("Web", "Webs", true),
+            ("webs", "web", false),
+            ("web", "wes", false),
+            ("é", "né", true),
+            ("-l a=b web", "-l a=b webs", true),
+            ("web", "-l a=b webs", false),
+            ("-l a=b web", "webs", false),
+            ("web", "web|db", false),
+            ("web|db", "web|dbx", false),
+            ("web", "web?", false),
+            ("web", "web.", false),
+            ("we(", "we(b", false),
+            ("!web", "!webs", false),
+            ("~web", "~webs", false),
+            ("", "web", false),
+            ("app", "app=web", false),
+        ] {
+            let (p, n) = (FilterSpec::compile(previous), FilterSpec::compile(next));
+            assert_eq!(n.narrows(&p).is_some(), narrows, "{previous:?} → {next:?}");
+        }
+    }
+
+    /// Whatever is said to narrow must not let in a row the previous filter
+    /// kept out.
+    #[test]
+    fn a_narrower_filter_accepts_a_subset() {
+        let words = [
+            "", "a", "A", "ab", "aB", "b a", "-a", "a-", "s", "ſ", "k", "é", "É", "a.", "!a",
+        ];
+        let texts = [
+            "a", "A", "ab", "AB", "aB", "xb a-", "-a", "ſ", "S", "\u{212a}", "é É",
+        ];
+        for p in words {
+            for n in words {
+                let (p_spec, n_spec) = (FilterSpec::compile(p), FilterSpec::compile(n));
+                if n_spec.narrows(&p_spec).is_some() {
+                    for t in texts {
+                        assert!(!n_spec.matches(t) || p_spec.matches(t), "{p:?} {n:?} {t:?}");
+                    }
+                }
+            }
+        }
     }
 }
 
