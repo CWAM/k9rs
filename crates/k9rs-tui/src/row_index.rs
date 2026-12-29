@@ -89,23 +89,42 @@ impl Spec {
         self.filter.rank_row(buf, &row.labels)
     }
 
-    /// The rows of `rows` that pass, in the same order. Large tables are split
+    /// Whether every row shown with `self` is among those shown with
+    /// `previous`, so that only those need to be looked at.
+    fn narrows(&self, previous: &Self) -> bool {
+        (self.column, self.desc, self.hidden_status, self.faults_only)
+            == (
+                previous.column,
+                previous.desc,
+                previous.hidden_status,
+                previous.faults_only,
+            )
+            && self
+                .filter
+                .narrows(&previous.filter)
+                // Ages change with the clock, and may start to match.
+                .is_some_and(|word| self.now == previous.now || never_in_an_age(word))
+    }
+
+    /// The rows of `items` that pass, in the same order. Large tables are split
     /// over the cores: at 50 000 rows a keystroke costs over 100 ms on one.
-    fn shown(&self, rows: &[Arc<Row>]) -> Shown {
-        let part = |rows: &[Arc<Row>]| {
+    fn shown<T: Sync>(&self, items: &[T], row: impl Fn(&T) -> &Arc<Row> + Sync) -> Shown {
+        let part = |items: &[T]| {
             let mut buf = String::new();
-            rows.iter()
+            items
+                .iter()
+                .map(&row)
                 .filter_map(|r| self.score(&mut buf, r).map(|s| (s, Arc::clone(r))))
                 .collect::<Shown>()
         };
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        if threads < 2 || rows.len() < PARALLEL_MIN || self.is_trivial() {
-            return part(rows);
+        if threads < 2 || items.len() < PARALLEL_MIN || self.is_trivial() {
+            return part(items);
         }
         std::thread::scope(|s| {
-            let parts: Vec<_> = rows
-                .chunks(rows.len().div_ceil(threads))
-                .map(|rows| s.spawn(move || part(rows)))
+            let parts: Vec<_> = items
+                .chunks(items.len().div_ceil(threads))
+                .map(|items| s.spawn(move || part(items)))
                 .collect();
             let mut shown = Vec::new();
             for p in parts {
@@ -138,17 +157,28 @@ impl Spec {
     }
 }
 
-/// A full recomputation, runnable on any thread.
+/// Can `word` never match inside an age, whatever the time? A word without a
+/// space lies within one cell, and an age (also `<unknown>` and `<invalid>`) is
+/// spelled with these characters only.
+fn never_in_an_age(word: &str) -> bool {
+    let age = |c: char| "0123456789smhdy<unknown><invalid>".contains(c.to_ascii_lowercase());
+    // ASCII, because `ſ` matches `s` when case is ignored.
+    !word.contains(' ') && word.chars().any(|c| c.is_ascii() && !age(c))
+}
+
+/// A recomputation, runnable on any thread.
 pub(crate) struct Task {
-    rows: Rows,
+    rows: Arc<Rows>,
     sorted: bool,
     spec: Spec,
+    /// The shown rows to filter instead of `rows` (see [`Spec::narrows`]).
+    within: Option<Arc<Shown>>,
 }
 
 /// The result of a [`Task`].
 pub(crate) struct Computed {
-    sorted: Rows,
-    shown: Shown,
+    sorted: Arc<Rows>,
+    shown: Arc<Shown>,
     spec: Spec,
 }
 
@@ -158,18 +188,22 @@ impl Task {
             mut rows,
             sorted,
             spec,
+            within,
         } = self;
         if !sorted {
-            rows.sort_unstable_by(|a, b| spec.cmp(a, b));
+            Arc::make_mut(&mut rows).sort_unstable_by(|a, b| spec.cmp(a, b));
         }
-        let mut shown = spec.shown(&rows);
+        let mut shown = match within {
+            Some(within) => spec.shown(&within, |(_, r)| r),
+            None => spec.shown(&rows, |r| r),
+        };
         if spec.filter.ranks_by_score() {
             // Stable: the sort order breaks ties.
             shown.sort_by_key(|h| Reverse(h.0));
         }
         Computed {
             sorted: rows,
-            shown,
+            shown: Arc::new(shown),
             spec,
         }
     }
@@ -188,8 +222,9 @@ pub(crate) enum Applied {
 #[derive(Default)]
 pub(crate) struct Index {
     rows: HashMap<ObjectKey, Arc<Row>>,
-    sorted: Rows,
-    shown: Shown,
+    /// Shared with a running task, and copied if it changes meanwhile.
+    sorted: Arc<Rows>,
+    shown: Arc<Shown>,
     /// What `sorted` and `shown` were computed with.
     spec: Spec,
     /// `sorted` no longer mirrors `rows` (a bulk change is being computed).
@@ -245,17 +280,23 @@ impl Index {
     /// task runs while further deltas arrive.
     pub fn task(&mut self, spec: Spec, background: bool) -> Task {
         let sorted = !self.behind && (spec.column, spec.desc) == (self.spec.column, self.spec.desc);
+        let within = (!self.behind && spec.narrows(&self.spec)).then(|| Arc::clone(&self.shown));
         let rows = if sorted {
-            self.sorted.clone()
+            Arc::clone(&self.sorted)
         } else {
-            self.rows.values().cloned().collect()
+            Arc::new(self.rows.values().cloned().collect())
         };
         self.touched.clear();
         self.outdated = false;
         if !background {
             self.behind = false;
         }
-        Task { rows, sorted, spec }
+        Task {
+            rows,
+            sorted,
+            spec,
+            within,
+        }
     }
 
     /// Take over a task's result and replay what changed meanwhile. Returns
@@ -347,15 +388,16 @@ impl Index {
         let to = |v: &Rows, n: &Row| v.binary_search_by(|e| spec.cmp(e, n)).unwrap_or_else(|i| i);
         match (from, new) {
             (Some(i), Some(n)) if spec.cmp(&self.sorted[i], n) == Ordering::Equal => {
-                self.sorted[i] = Arc::clone(n);
+                Arc::make_mut(&mut self.sorted)[i] = Arc::clone(n);
             }
             (from, new) => {
+                let sorted = Arc::make_mut(&mut self.sorted);
                 if let Some(i) = from {
-                    self.sorted.remove(i);
+                    sorted.remove(i);
                 }
                 if let Some(n) = new {
-                    let i = to(&self.sorted, n);
-                    self.sorted.insert(i, Arc::clone(n));
+                    let i = to(sorted, n);
+                    sorted.insert(i, Arc::clone(n));
                 }
             }
         }
@@ -369,18 +411,20 @@ impl Index {
         let new = new.and_then(|n| spec.score(&mut buf, n).map(|s| (s, n)));
         match (from, new) {
             (Some(i), Some((s, n))) if spec.cmp_shown(s, n, &self.shown[i]) == Ordering::Equal => {
-                self.shown[i] = (s, Arc::clone(n));
+                Arc::make_mut(&mut self.shown)[i] = (s, Arc::clone(n));
             }
+            // A hidden row that stays hidden must not copy a shared list.
+            (None, None) => {}
             (from, new) => {
+                let shown = Arc::make_mut(&mut self.shown);
                 if let Some(i) = from {
-                    self.shown.remove(i);
+                    shown.remove(i);
                 }
                 if let Some((s, n)) = new {
-                    let i = self
-                        .shown
+                    let i = shown
                         .binary_search_by(|e| spec.cmp_shown(s, n, e))
                         .unwrap_or_else(|i| i);
-                    self.shown.insert(i, (s, Arc::clone(n)));
+                    shown.insert(i, (s, Arc::clone(n)));
                 }
             }
         }
@@ -528,6 +572,75 @@ mod tests {
         assert_eq!(names(&index), ["a", "b", "c"]);
         assert_eq!(index.position(&row("c", CellValue::Missing).key), Some(2));
     }
+    fn run(index: &mut Index, s: &Spec) {
+        let task = index.task(s.clone(), false);
+        index.install(task.run());
+    }
+
+    /// Typing, deleting and data arriving while a narrowing task runs: always
+    /// what a fresh computation shows.
+    #[test]
+    fn narrowed_results_match_a_full_recomputation() {
+        let typed = [
+            "", "r", "ru", "run", "ru", "rur", "run", "B", "B1", "B", "a", "ab", "a|b", "a", "~a",
+            "~a1", "a1", "!a1", "!a12", "Err", "Er", "",
+        ];
+        let mut seed = 11;
+        for (column, desc) in [(0, false), (1, true)] {
+            let mut index = Index::default();
+            let initial: Vec<Row> = (0..150).map(|_| random_row(&mut seed)).collect();
+            index.apply(&Delta::reset(initial), false);
+            let mut narrowed = 0;
+            for (step, filter) in typed.iter().cycle().take(200).enumerate() {
+                let s = spec(column, desc, filter);
+                let task = index.task(s.clone(), true);
+                narrowed += usize::from(task.within.is_some());
+                for _ in 0..next(&mut seed) % 4 {
+                    let row = random_row(&mut seed);
+                    let delta = if next(&mut seed).is_multiple_of(3) {
+                        Delta::Delete(vec![row.key])
+                    } else {
+                        Delta::upsert([row])
+                    };
+                    index.apply(&delta, true);
+                }
+                index.install(task.run());
+                assert_eq!(names(&index), expected(&index, &s), "step {step} {filter}");
+            }
+            assert!(narrowed > 20, "{narrowed}");
+        }
+    }
+
+    /// An age that starts to match as the clock moves must show up.
+    #[test]
+    fn a_word_that_can_match_an_age_is_not_narrowed_across_a_tick() {
+        let at = |secs, filter: &str| Spec {
+            now: Timestamp::from_second(secs).expect("time"),
+            ..spec(0, false, filter)
+        };
+        let born = CellValue::Timestamp(Timestamp::from_second(100).expect("time"));
+        let mut index = Index::default();
+        index.apply(&Delta::reset([row("web", born)]), false);
+        run(&mut index, &at(150, "3"));
+        assert_eq!(index.len(), 0, "50s old");
+        assert!(
+            index.task(at(150, "3m"), false).within.is_some(),
+            "same time"
+        );
+        assert!(index.task(at(280, "3m"), false).within.is_none());
+        assert!(index.task(at(280, "web 3"), false).within.is_none());
+        run(&mut index, &at(280, "3m"));
+        assert_eq!(names(&index), ["web"]);
+        run(&mut index, &at(280, "we"));
+        assert!(index.task(at(400, "web"), false).within.is_some(), "no age");
+        for (word, never) in [("web", true), ("10.", true), ("15", false), ("2d4h", false)] {
+            assert_eq!(never_in_an_age(word), never, "{word}");
+        }
+        for word in ["unknown", "<invalid>", "ſ", "a b"] {
+            assert!(!never_in_an_age(word), "{word}");
+        }
+    }
+
     /// `cargo test --release -p k9rs-tui --lib filter_latency -- --ignored --nocapture`:
     /// what one keystroke of a filter costs on a pods table.
     #[test]
@@ -551,6 +664,15 @@ mod tests {
                 };
                 let mut times: Vec<f64> = (0..7)
                     .map(|_| {
+                        // From the whole table: nothing to narrow.
+                        let all = index.task(
+                            Spec {
+                                now,
+                                ..Spec::default()
+                            },
+                            false,
+                        );
+                        index.install(all.run());
                         let start = std::time::Instant::now();
                         let done = index.task(spec.clone(), false).run();
                         index.install(done);
@@ -565,6 +687,24 @@ mod tests {
                     times[6]
                 );
             }
+            // One more character typed after a word that left a tenth.
+            let typed = |f| Spec {
+                filter: FilterSpec::compile(f),
+                ..spec.clone()
+            };
+            let mut times: Vec<f64> = (0..7)
+                .map(|_| {
+                    run(&mut index, &typed("synthetic-0"));
+                    let start = std::time::Instant::now();
+                    run(&mut index, &typed("synthetic-04"));
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!(
+                "rows={n} \"synthetic-04\" typed after \"synthetic-0\" median={:.1}ms max={:.1}ms",
+                times[3], times[6]
+            );
         }
     }
 

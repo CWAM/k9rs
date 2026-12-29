@@ -7,10 +7,11 @@ may have been fixed in passing; check before working on it.
 
 ## Performance (see `docs/performance.md`)
 
-- **Partial first screen under a sort:** on the first load of a list over 4 000 rows sorted by a column other than name, every object is parsed once to pick the first 500 (not measured at 50k).
+- **Partial first screen under a sort:** picking the first 500 rows of a list sorted by a column other than name parses every object: about 0.2 s at 50k and 0.4 s at 100k.
 - **Memory:** about 9 KiB of RSS per pod at 50k. Real pods carry `managedFields`, which are kept packed; compressing or dropping them has not been measured.
 - **Server tables:** kinds without a descriptor and without a readable `CustomResourceDefinition` (built-ins, aggregated APIs) are still listed again in full on changes; so is `k9rs-mcp`'s listing of any such kind.
-- **Filter latency:** at 100k pods a keystroke takes 120–200 ms on two idle cores (50k: at most about 65 ms).
+- **Filter latency:** at 100k pods a keystroke that looks at every row (first letters, `Backspace`, fuzzy, regex) still takes about 110 ms or more. Keeping each row's text in one buffer is the likely next step; it costs memory and must follow ages.
+- **Recompute on metrics polls:** at 100k pods each poll sorts and filters every row again (about 0.2 s of both cores every 10 s), also when neither depends on usage.
 - **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
 
 ## Not yet built

@@ -391,6 +391,17 @@ fn large_tables_filter_in_the_background_latest_wins() {
     assert_eq!(v.visible_names(), ["e"]);
 }
 
+/// The frame's title is read before the view is drawn.
+#[test]
+fn a_finished_job_shows_in_the_title_of_the_same_frame() {
+    let exec = Arc::new(Manual::new());
+    let mut v = big_view(exec.clone());
+    exec.run_all();
+    v.refresh();
+    let title = v.frame_title(&Theme::default()).expect("title");
+    assert!(title.to_string().contains("[5]"), "{title}");
+}
+
 #[test]
 fn shrinking_below_threshold_goes_synchronous_and_cancels_jobs() {
     let exec = Arc::new(Manual::new());

@@ -91,6 +91,10 @@ pub trait Component {
         String::new()
     }
 
+    /// Take in what arrived since the last frame, before the title and the
+    /// contents of the next one are read.
+    fn refresh(&mut self) {}
+
     /// The title of the view's frame, in the theme's title styles; `None` to
     /// draw [`title`](Self::title) plainly.
     fn frame_title(&self, _theme: &Theme) -> Option<Line<'static>> {

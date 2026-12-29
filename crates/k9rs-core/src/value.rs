@@ -101,21 +101,25 @@ impl CellValue {
         parsed.unwrap_or_else(|| Self::Text(raw.to_owned()))
     }
 
-    /// Append [`display`](Self::display) to `out`, without a temporary string
-    /// for the common variants.
+    /// Append [`display`](Self::display) to `out`, without a temporary string.
+    /// Table filters run this for every cell of every row on each keystroke.
     pub fn write_display(&self, out: &mut String, now: Timestamp) {
         use std::fmt::Write as _;
         match self {
             Self::Text(s) => out.push_str(s),
+            Self::Int(i) => push_int(out, i128::from(*i)),
+            Self::Cpu(q) => push_int(out, q.as_milli()),
+            Self::Memory(q) => push_int(out, q.as_mem_mib()),
+            Self::Timestamp(t) if t.as_second() == 0 => out.push_str(UNKNOWN),
+            Self::Timestamp(t) => write_age(out, now.duration_since(*t)),
+            Self::Duration(d) => write_age(out, *d),
+            Self::Percent(p) => write_percent(out, *p),
             // Writing to a `String` cannot fail.
-            Self::Int(i) => {
-                let _ = write!(out, "{i}");
+            Self::Quantity(q) => {
+                let _ = write!(out, "{q}");
             }
-            Self::Percent(p) => {
-                let _ = write!(out, "{p:.0}%");
-            }
+            Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
             Self::Missing => {}
-            other => out.push_str(&other.display(now)),
         }
     }
 
@@ -163,53 +167,90 @@ pub const UNKNOWN: &str = "<unknown>";
 /// `45s`, `5m30s`, `19m`, `3h5m`, `30h`, `3d4h`, `20d`, `2y10d`, `9y`.
 /// Durations below -1s render `<invalid>`; between -1s and 0 render `0s`.
 pub fn format_age(d: SignedDuration) -> String {
+    let mut out = String::new();
+    write_age(&mut out, d);
+    out
+}
+
+/// Append [`format_age`] of `d` to `out`.
+fn write_age(out: &mut String, d: SignedDuration) {
     let secs = d.as_secs();
     if secs < -1 {
-        return "<invalid>".into();
+        return out.push_str("<invalid>");
     }
     if secs < 0 {
-        return "0s".into();
+        return out.push_str("0s");
     }
+    // `major` with its unit and, unless it is zero, `minor` with its own.
+    let mut put = |major: i64, unit: char, minor: i64, minor_unit: char| {
+        push_int(out, i128::from(major));
+        out.push(unit);
+        if minor != 0 {
+            push_int(out, i128::from(minor));
+            out.push(minor_unit);
+        }
+    };
+    let (minutes, hours) = (secs / 60, secs / 3600);
+    let days = hours / 24;
     if secs < 120 {
-        return format!("{secs}s");
+        put(secs, 's', 0, 's');
+    } else if minutes < 10 {
+        put(minutes, 'm', secs % 60, 's');
+    } else if minutes < 180 {
+        put(minutes, 'm', 0, 's');
+    } else if hours < 8 {
+        put(hours, 'h', minutes % 60, 'm');
+    } else if hours < 48 {
+        put(hours, 'h', 0, 'm');
+    } else if hours < 24 * 8 {
+        put(days, 'd', hours % 24, 'h');
+    } else if hours < 24 * 365 * 2 {
+        put(days, 'd', 0, 'h');
+    } else if hours < 24 * 365 * 8 {
+        put(days / 365, 'y', days % 365, 'd');
+    } else {
+        put(days / 365, 'y', 0, 'd');
     }
-    let minutes = secs / 60;
-    if minutes < 10 {
-        return match secs % 60 {
-            0 => format!("{minutes}m"),
-            s => format!("{minutes}m{s}s"),
-        };
+}
+
+/// Append `p` as `{p:.0}%`. Formatting a float is slow, and a percentage is
+/// nearly always one that an integer can print.
+fn write_percent(out: &mut String, p: f64) {
+    if p.is_sign_positive() && p < 1e15 {
+        // `{:.0}` rounds ties to even. The cast is exact: whole and below 1e15.
+        #[expect(clippy::cast_possible_truncation, reason = "below 1e15")]
+        push_int(out, i128::from(p.round_ties_even() as i64));
+        out.push('%');
+    } else {
+        use std::fmt::Write as _;
+        // Writing to a `String` cannot fail.
+        let _ = write!(out, "{p:.0}%");
     }
-    if minutes < 180 {
-        return format!("{minutes}m");
+}
+
+/// Append `n` in decimal, without the formatting machinery of `write!`.
+fn push_int(out: &mut String, n: i128) {
+    let Ok(mut rest) = u64::try_from(n.unsigned_abs()) else {
+        use std::fmt::Write as _;
+        // Writing to a `String` cannot fail.
+        let _ = write!(out, "{n}");
+        return;
+    };
+    if n < 0 {
+        out.push('-');
     }
-    let hours = secs / 3600;
-    if hours < 8 {
-        return match minutes % 60 {
-            0 => format!("{hours}h"),
-            m => format!("{hours}h{m}m"),
-        };
+    let mut digits = [0_u8; 20];
+    let mut at = digits.len();
+    loop {
+        at -= 1;
+        // A remainder of ten always fits.
+        digits[at] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
     }
-    if hours < 48 {
-        return format!("{hours}h");
-    }
-    if hours < 24 * 8 {
-        return match hours % 24 {
-            0 => format!("{}d", hours / 24),
-            h => format!("{}d{h}h", hours / 24),
-        };
-    }
-    if hours < 24 * 365 * 2 {
-        return format!("{}d", hours / 24);
-    }
-    if hours < 24 * 365 * 8 {
-        let years = hours / 24 / 365;
-        return match hours / 24 % 365 {
-            0 => format!("{years}y"),
-            d => format!("{years}y{d}d"),
-        };
-    }
-    format!("{}y", hours / 24 / 365)
+    out.extend(digits[at..].iter().map(|&d| char::from(d)));
 }
 
 #[cfg(test)]
@@ -234,6 +275,49 @@ mod tests {
         assert_eq!(t("Abc", "abc"), Ordering::Less);
         assert_eq!(t("ÄB", "äa"), Ordering::Greater);
         assert_eq!(t("é", "É"), Ordering::Greater);
+    }
+
+    /// Filters match `write_display`; the screen shows `display`.
+    #[test]
+    fn write_display_appends_what_display_returns() {
+        let now: Timestamp = "2026-01-01T00:00:00Z".parse().expect("time");
+        let ago = |s: i64| CellValue::Timestamp(now - SignedDuration::from_secs(s));
+        let ages = [
+            -5, -1, 0, 59, 120, 150, 599, 600, 10_800, 29_000, 180_000, 700_000,
+        ];
+        let older = [3_000_000, 90_000_000, 300_000_000, i64::from(i32::MAX)];
+        let mut cells: Vec<CellValue> = ages.iter().chain(&older).map(|&s| ago(s)).collect();
+        for n in [0, 7, -7, 1234, i64::MAX, i64::MIN] {
+            cells.push(CellValue::Int(n));
+            cells.push(CellValue::Duration(SignedDuration::from_secs(n / 1000)));
+        }
+        for m in [0, 12, -12, 1500, 64 << 30, i128::from(i64::MAX) * 10] {
+            let q = Quantity::from_milli(m);
+            cells.extend([
+                CellValue::Cpu(q),
+                CellValue::Memory(q),
+                CellValue::Quantity(q),
+            ]);
+        }
+        cells.extend([
+            CellValue::Timestamp(Timestamp::UNIX_EPOCH),
+            CellValue::Percent(12.5),
+            CellValue::Percent(13.5),
+            CellValue::Percent(0.4),
+            CellValue::Percent(-0.0),
+            CellValue::Percent(-3.5),
+            CellValue::Percent(2e15),
+            CellValue::Percent(f64::INFINITY),
+            CellValue::Percent(f64::NAN),
+            CellValue::Bool(true),
+            CellValue::Text("é x".into()),
+            CellValue::Missing,
+        ]);
+        for cell in cells {
+            let mut out = "x ".to_owned();
+            cell.write_display(&mut out, now);
+            assert_eq!(out, format!("x {}", cell.display(now)), "{cell:?}");
+        }
     }
 
     #[test]
