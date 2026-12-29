@@ -311,3 +311,21 @@ fn filters_are_saved_recalled_defaulted_and_checked() {
     s.term.expect_gone("expected a label selector");
     s.term.expect_gone("crashloop");
 }
+
+#[test]
+fn a_flash_that_has_vanished_is_still_in_the_recent_messages() {
+    let Some(mut s) = Session::start_ready() else {
+        return;
+    };
+    s.term.send(":nosuchthing\r");
+    s.term.expect("unknown resource");
+    // The flash goes away on its own; the history must keep it.
+    s.term.expect_gone("unknown resource");
+    let recent = s.term.recent_lines();
+    assert!(
+        recent
+            .iter()
+            .any(|(_, text)| text.contains("unknown resource \"nosuchthing\"")),
+        "flash missing from recent messages: {recent:?}"
+    );
+}

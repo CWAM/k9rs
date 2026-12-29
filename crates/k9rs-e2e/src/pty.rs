@@ -9,6 +9,8 @@
 //! `K9RS_PTY_NO_BUILD=1` to skip the build step. When
 //! no binary can be found the tests print `SKIP: …` and pass.
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,6 +90,101 @@ fn is_fresh(bin: &Path) -> bool {
         .all(|source| modified(&source).is_some_and(|at| at <= built))
 }
 
+/// Distinct lines kept in the recent-messages history.
+const HISTORY_CAP: usize = 50;
+/// Bottom rows (status/flash line, prompt) whose changes are always recorded.
+const BOTTOM_ROWS: usize = 3;
+/// Words (lower case) that make any changed row worth recording, wherever it is.
+const NOTABLE: &[&str] = &[
+    "error",
+    "cannot",
+    "not ",
+    "unknown",
+    "failed",
+    "connecting",
+    "invalid",
+    "denied",
+    "timed out",
+    "warn",
+];
+
+/// Recent messages: rows of the screen that changed and were either at the bottom or
+/// mention something notable. Flashes vanish after a few seconds; this keeps them.
+#[derive(Default)]
+struct History {
+    /// Time since the Term started, and the text; oldest first, distinct texts only.
+    lines: VecDeque<(Duration, String)>,
+    /// The screen rows as of the previous observation.
+    prev: Vec<String>,
+}
+
+impl History {
+    /// Compare `screen` with the previous observation and record what changed.
+    fn observe(&mut self, screen: &vt100::Screen, at: Duration) {
+        let rows: Vec<String> = screen
+            .rows(0, screen.size().1.get())
+            .map(|r| r.trim_end().to_owned())
+            .collect();
+        let total = rows.len();
+        for (i, text) in rows.iter().enumerate() {
+            if self.prev.get(i) == Some(text) || text.trim().is_empty() {
+                continue;
+            }
+            let bottom = total - i <= BOTTOM_ROWS;
+            let lower = text.to_lowercase();
+            if bottom || NOTABLE.iter().any(|w| lower.contains(w)) {
+                self.push(at, text.trim().to_owned());
+            }
+        }
+        self.prev = rows;
+    }
+
+    /// Record `text` at `at`. A text already in the history moves to the newest end.
+    fn push(&mut self, at: Duration, text: String) {
+        self.lines.retain(|(_, t)| *t != text);
+        self.lines.push_back((at, text));
+        while self.lines.len() > HISTORY_CAP {
+            self.lines.pop_front();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_records_changed_bottom_and_notable_rows_once_and_is_capped() {
+        let mut parser = vt100::Parser::new(
+            std::num::NonZeroU16::new(10).expect("rows"),
+            std::num::NonZeroU16::new(60).expect("cols"),
+            0,
+        );
+        let mut h = History::default();
+        // Plain table row in the middle: not recorded. Bottom row: recorded.
+        parser.process(b"\x1b[3;1Hdata row\x1b[10;1Hstatus here");
+        h.observe(parser.screen(), Duration::from_secs(1));
+        // Same screen again: nothing new.
+        h.observe(parser.screen(), Duration::from_secs(2));
+        // A notable row higher up is recorded too.
+        parser.process(b"\x1b[5;1HError: boom");
+        h.observe(parser.screen(), Duration::from_secs(3));
+        let texts: Vec<&str> = h.lines.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(texts, ["status here", "Error: boom"]);
+
+        // Re-showing a text moves it to the newest end without duplicating it.
+        h.push(Duration::from_secs(4), "status here".into());
+        let texts: Vec<&str> = h.lines.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(texts, ["Error: boom", "status here"]);
+
+        for i in 0..HISTORY_CAP + 10 {
+            h.push(Duration::from_secs(5), format!("line {i}"));
+        }
+        assert_eq!(h.lines.len(), HISTORY_CAP);
+        assert_eq!(h.lines.front().map(|(_, t)| t.as_str()), Some("line 10"));
+    }
+}
+
 /// A running `k9rs` in a pseudo-terminal.
 pub struct Term {
     master: Box<dyn MasterPty + Send>,
@@ -96,6 +193,7 @@ pub struct Term {
     parser: Arc<Mutex<vt100::Parser>>,
     eof: Arc<AtomicBool>,
     raw: Arc<Mutex<Vec<u8>>>,
+    history: Arc<Mutex<History>>,
     _home: tempfile::TempDir,
 }
 
@@ -183,8 +281,11 @@ impl Term {
         )));
         let eof = Arc::new(AtomicBool::new(false));
         let raw = Arc::new(Mutex::new(Vec::new()));
+        let history = Arc::new(Mutex::new(History::default()));
+        let started = Instant::now();
         {
-            let (parser, eof, raw) = (parser.clone(), eof.clone(), raw.clone());
+            let (parser, eof, raw, history) =
+                (parser.clone(), eof.clone(), raw.clone(), history.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16 * 1024];
                 while let Ok(n) = reader.read(&mut buf) {
@@ -194,10 +295,12 @@ impl Term {
                     raw.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .extend_from_slice(&buf[..n]);
-                    parser
+                    let mut p = parser.lock().unwrap_or_else(PoisonError::into_inner);
+                    p.process(&buf[..n]);
+                    history
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .process(&buf[..n]);
+                        .observe(p.screen(), started.elapsed());
                 }
                 eof.store(true, Ordering::SeqCst);
             });
@@ -209,6 +312,7 @@ impl Term {
             parser,
             eof,
             raw,
+            history,
             _home: home,
         }
     }
@@ -221,6 +325,20 @@ impl Term {
             .map(|r| r.trim_end().to_owned())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// Recent messages: rows that changed on the screen (the bottom rows, or any row
+    /// with a word such as "error" or "unknown"), oldest first, each with the time since
+    /// the terminal started. Distinct texts only, at most the last 50. Survives after
+    /// the message has left the screen.
+    pub fn recent_lines(&self) -> Vec<(Duration, String)> {
+        self.history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lines
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Everything the program wrote so far, escape sequences included.
@@ -324,6 +442,19 @@ impl Term {
         }
     }
 
+    /// Like [`fail`], and also lists [`Self::recent_lines`] after the screen.
+    fn fail_waiting(&self, msg: &str, screen: &str) -> ! {
+        let mut recent = String::from("\nrecent messages (seconds since start):");
+        let lines = self.recent_lines();
+        if lines.is_empty() {
+            recent.push_str("\n  (none)");
+        }
+        for (at, text) in lines {
+            let _ = write!(recent, "\n  {:>7.2}s  {text}", at.as_secs_f64());
+        }
+        fail_with(msg, screen, &recent)
+    }
+
     /// Wait until `needle` is on screen; `Err` carries the final screen dump.
     pub fn wait_for_text(&self, needle: &str, timeout: Duration) -> Result<String, String> {
         self.wait_until(timeout, |s| s.contains(needle))
@@ -335,7 +466,7 @@ impl Term {
     /// Panics (with the screen contents) if `needle` does not appear.
     pub fn expect(&self, needle: &str) -> String {
         self.wait_for_text(needle, WAIT)
-            .unwrap_or_else(|s| fail(&format!("timed out waiting for {needle:?}"), &s))
+            .unwrap_or_else(|s| self.fail_waiting(&format!("timed out waiting for {needle:?}"), &s))
     }
 
     /// Wait until `needle` is no longer on screen.
@@ -344,7 +475,7 @@ impl Term {
     /// Panics (with the screen contents) if `needle` stays visible.
     pub fn expect_gone(&self, needle: &str) -> String {
         self.wait_until(WAIT, |s| !s.contains(needle))
-            .unwrap_or_else(|s| fail(&format!("{needle:?} never disappeared"), &s))
+            .unwrap_or_else(|s| self.fail_waiting(&format!("{needle:?} never disappeared"), &s))
     }
 
     /// Wait for the process to exit; returns its exit code.
@@ -395,8 +526,16 @@ impl Drop for Term {
 /// # Panics
 /// Always.
 pub fn fail(msg: &str, screen: &str) -> ! {
+    fail_with(msg, screen, "")
+}
+
+/// [`fail`] with `after` appended below the frame.
+fn fail_with(msg: &str, screen: &str, after: &str) -> ! {
     let bar = "─".repeat(60);
-    panic!("{msg}\n┌{bar}\n{}\n└{bar}", screen.replace('\n', "\n│"));
+    panic!(
+        "{msg}\n┌{bar}\n{}\n└{bar}{after}",
+        screen.replace('\n', "\n│")
+    );
 }
 
 /// A fake API server plus a `k9rs` running against it.
