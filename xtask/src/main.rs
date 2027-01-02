@@ -1,4 +1,4 @@
-//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog>`.
+//! Developer tasks: `cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog|pkgrepo>`.
 
 mod bench;
 mod changelog;
@@ -8,6 +8,7 @@ mod dist_assets;
 mod e2e;
 mod licenses;
 mod man;
+mod pkgrepo;
 
 use std::process::{Command, ExitCode};
 
@@ -22,9 +23,10 @@ fn main() -> ExitCode {
         Some("man") => man::run(),
         Some("licenses") => licenses::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("changelog") => changelog::run(&std::env::args().skip(2).collect::<Vec<_>>()),
+        Some("pkgrepo") => pkgrepo::run(&std::env::args().skip(2).collect::<Vec<_>>()),
         _ => {
             eprintln!(
-                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog>
+                "usage: cargo xtask <ci|e2e|bench|demo|schema|completions|man|licenses|changelog|pkgrepo>
 
   ci      fmt --check, clippy -D warnings, test
   e2e     end-to-end tests on a throwaway kind cluster (see --help)
@@ -34,7 +36,8 @@ fn main() -> ExitCode {
   completions  shell completion scripts into target/dist-assets/completions/
   man     man pages into target/dist-assets/man/
   licenses [--check]  write THIRD-PARTY-LICENSES.md
-  changelog --tag vX.Y.Z [--prepend CHANGELOG.md]  release notes from the commits"
+  changelog --tag vX.Y.Z [--prepend CHANGELOG.md]  release notes from the commits
+  pkgrepo <build|verify>  signed apt, rpm, pacman and apk repositories (see --help)"
             );
             ExitCode::from(2)
         }
