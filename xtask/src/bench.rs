@@ -6,8 +6,11 @@
 //! `bench/results.jsonl` there.
 //!
 //! `--compare` runs k9s, k9rs and sofka on such a cluster instead
-//! (`crates/k9rs-e2e/tests/it/compare.rs`, method in `docs/benchmark.md`; the method is
-//! sofka's, see there).
+//! (`crates/k9rs-e2e/tests/it/compare.rs`, method in `docs/benchmark.md`). Idea from
+//! sofka (<https://github.com/nklmilojevic/sofka>, scripts/benchmark-k9s.py @ 91ad233),
+//! MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević: a KWOK cluster with pods and
+//! `StatefulSet`s, each program in a pseudo-terminal, medians over rotated rounds. Written
+//! anew.
 //!
 //! Every `kwokctl` call gets the throwaway kubeconfig, so your `~/.kube/config` is neither
 //! read nor written. The cluster is deleted on success, on failure and on Ctrl-C, unless
