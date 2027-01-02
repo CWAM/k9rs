@@ -126,8 +126,7 @@ pub fn k9rs_binary() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let exe = std::env::current_exe().ok()?;
-    // <target>/<profile>/deps/<test-binary>
-    let profile_dir = exe.parent()?.parent()?.to_path_buf();
+    let profile_dir = profile_dir(&exe)?;
     let bin = profile_dir.join(format!("k9rs{}", std::env::consts::EXE_SUFFIX));
     BUILD.call_once(|| {
         // `cargo build -p k9rs` resolves other features than `cargo test --workspace`
@@ -155,6 +154,21 @@ pub fn k9rs_binary() -> Option<PathBuf> {
         );
         None
     }
+}
+
+/// `<target>/<profile>` of a test executable: `<profile>/deps/<test>` in Cargo's
+/// classic layout, `<profile>/build/<package>/<hash>/out/<test>` in the one newer
+/// Cargo versions use. Binaries are put directly in `<profile>` in both.
+fn profile_dir(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    if dir.file_name().is_some_and(|n| n == "deps") {
+        return dir.parent().map(Path::to_path_buf);
+    }
+    dir.ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "build"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .or_else(|| dir.parent().map(Path::to_path_buf))
 }
 
 /// Is `bin` newer than every file in Cargo's dep-info (`k9rs.d`) and the lock file?
@@ -242,6 +256,16 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_profile_dir_in_both_layouts() {
+        let p = |s: &str| profile_dir(Path::new(s)).expect("profile dir");
+        assert_eq!(p("/t/debug/deps/it-0123"), Path::new("/t/debug"));
+        assert_eq!(
+            p("/t/release/build/k9rs-e2e/0123/out/it-0123"),
+            Path::new("/t/release")
+        );
+    }
 
     #[test]
     fn answers_terminal_queries_once_even_when_split() {
