@@ -327,6 +327,15 @@ which stay [Apache-2.0](LICENSE-APACHE) and are listed in [NOTICE](NOTICE). See
   [bat](https://github.com/sharkdp/bat): smart-case filtering, the licensing
   scheme, syntax highlighting and diff gutters follow their patterns. No code of
   theirs is copied.
+- [sofka](https://github.com/nklmilojevic/sofka) (MIT OR Apache-2.0, Copyright (c)
+  2026 Nikola Milojević), another k9s-style TUI in Rust, gave the ideas for the Flux
+  CD and Argo CD actions, the why and timeline views, the headless `--check` and
+  `--snapshot` modes, the TLS workarounds, the Linux package repositories and the
+  three-way [benchmark](docs/benchmark.md). No code of sofka's is copied; the files
+  that follow one of its ideas say so in a comment.
+- [kube-rs](https://github.com/kube-rs/kube) (Apache-2.0): the TLS client stack in
+  `k9rs-kube/src/tls/builder.rs` is adapted from kube-client 5.3
+  ([crates/k9rs-kube/NOTICE](crates/k9rs-kube/NOTICE)).
 - Lens and other Kubernetes tools inspired features; see
   [the comparison](docs/research/lens-and-competitors.md).
 - Test and development files from
