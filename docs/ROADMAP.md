@@ -299,6 +299,8 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] Diff of the live object against `last-applied-configuration` and managed fields, shown as a bat-style gutter. Diff the same resource across namespaces or contexts (Aptakube).
   - *Partial:* `shift-d` in a YAML view diffs against last-applied (`m` shows managed fields) and `:diff` compares namespaces or contexts. The last-applied diff names the field manager of each line and follows the object, as do `:diff` (both objects) and the Helm revision diff.
 - [x] A browser for `kubectl explain`-style schemas, built from OpenAPI v3 (#1512): `:explain` or `ctrl-o`.
+- [x] Why and timeline (ideas from [sofka](https://github.com/nklmilojevic/sofka)): `shift-y` / `:why` explains why an object is unhealthy from evidence (status, the pods and jobs around it, endpoints, warning events), with `→` lines that open the object; `shift-t` / `:timeline` lists its state changes this session, in memory, bounded.
+  - *Partial:* pods, workloads, jobs, cron jobs, claims, nodes and services have their own rules, every other kind is judged by its conditions. Ingress and TLS expiry, `HTTPRoute`, HPA, PDB, cert-manager and `ExternalSecret` have none yet ([BACKLOG](BACKLOG.md)). Mixed-kind views do not feed the timeline.
 
 **Workflows**
 - [ ] Debug: ephemeral debug containers (#636, #2097), and node shell with its RBAC needs stated clearly (#1001).

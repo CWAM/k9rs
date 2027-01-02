@@ -15,5 +15,6 @@ supersedes an old one. Status values: *Proposed* → *Accepted* → (*Superseded
 | [0008](0008-redundancy-gates.md) | Redundancy is prevented by architecture and CI gates | Proposed |
 | [0009](0009-license.md) | License: Unlicense OR MIT (as ripgrep) | Accepted |
 | [0010](0010-kubernetes-version-support.md) | Supported Kubernetes versions follow kube-rs (latest and 5 below) | Accepted |
+| [0013](0013-why-and-timeline.md) | Why and timeline: evidence rules and an in-memory log fed by the watches | Proposed |
 
 Template: Context · Decision · Consequences · Alternatives considered.

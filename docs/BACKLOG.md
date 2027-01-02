@@ -27,6 +27,9 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
+- **Why (`shift-y`) for more kinds:** Ingress (backends, TLS secret expiry), Gateway API `HTTPRoute` (parent and backend refs), HPA (targets, `ScalingActive`), PDB (disruptions allowed), cert-manager `Certificate` and External Secrets `ExternalSecret` get only the generic conditions check today. Pods' own events are not read for the pods listed under a workload.
+- **Timeline (`shift-t`):** mixed-kind views (`:pods,svc`) and custom resources listed through server tables do not feed it; nor does a kind no view watches. In a mixed-kind view `:why` and `:timeline` are refused (the keys work there).
+
 ## App correctness (left from the final audit)
 
 - **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.
