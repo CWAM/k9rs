@@ -300,6 +300,9 @@ ideas come from [sofka](https://github.com/nklmilojevic/sofka).
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Checks, testing, PR checklist |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | Open bugs and gaps from the build so far |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Status and plan |
+| [docs/performance.md](docs/performance.md) | Scale numbers against the fake API, and the CI guard |
+| [docs/benchmark.md](docs/benchmark.md) | k9s, k9rs and sofka on the same KWOK cluster |
+| [docs/PACKAGES.md](docs/PACKAGES.md) | Signed apt, rpm, pacman and apk repositories (not published yet) |
 | [docs/adr/](docs/adr/) | Architecture decisions |
 
 ## License
