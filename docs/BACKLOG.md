@@ -12,7 +12,8 @@ may have been fixed in passing; check before working on it.
 - **Server tables:** kinds without a descriptor and without a readable `CustomResourceDefinition` (built-ins, aggregated APIs) are still listed again in full on changes; so is `k9rs-mcp`'s listing of any such kind.
 - **Filter latency:** at 100k pods a keystroke that looks at every row (first letters, `Backspace`, fuzzy, regex) still takes about 110 ms or more. Keeping each row's text in one buffer is the likely next step; it costs memory and must follow ages.
 - **Recompute on metrics polls:** at 100k pods each poll sorts and filters every row again (about 0.2 s of both cores every 10 s), also when neither depends on usage.
-- **Real cluster:** measure with `cargo xtask bench` (KWOK) and fill in the k9s column.
+- **Real cluster:** the k9s column is filled from KWOK on one macOS laptop (`cargo xtask bench --compare`, [benchmark.md](benchmark.md)). Still open: a cluster with logs and metrics, Linux, scrolling FPS, and time from watch sync for k9s.
+- **Start-up against sofka:** sofka 0.44.1 shows the pods view 10–27 % sooner than k9rs on KWOK (1,500 to 50,000 pods) and opens `:statefulsets` about 15 ms sooner at 1,500 and 10,000 pods, within the spread of ten runs ([benchmark.md](benchmark.md)). Not yet profiled.
 
 ## Not yet built
 
@@ -72,7 +73,7 @@ Open:
 
 ## Test and infrastructure
 
-- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's.
+- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK scale bench (`cargo xtask bench` without `--compare`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. `cargo xtask bench --compare` has run on KWOK on macOS ([benchmark.md](benchmark.md)).
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

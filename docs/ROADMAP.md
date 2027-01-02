@@ -37,8 +37,9 @@ criterion is formally met yet**:
 - nothing has been released, and the GitHub owner and package names are not claimed
   ([PUBLISHING.md](PUBLISHING.md));
 - every test runs against the fake API server and mocks: the kind end-to-end suite,
-  the KWOK benchmark, GitHub CI and the macOS and Windows builds have never run;
-- the comparison with k9s on the same cluster has not been measured.
+  the KWOK scale benchmark, GitHub CI and the macOS and Windows builds have never run;
+- the comparison with k9s (and sofka) has been measured only on KWOK, on one macOS
+  laptop ([benchmark.md](benchmark.md)), not on a real cluster.
 
 An unticked box below is unticked for one of those reasons or for a gap named in its
 *Partial* note; a ticked box means the item works in the app against the fake API.
@@ -220,6 +221,8 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - Zero API-server list calls in steady state, only watches. Verified with apiserver audit logs.
 
 *Status 2026-12-27 (fake API, idle 2-core sandbox, medians of 3 runs, see [performance.md](performance.md)):* first rows 43 ms (pass), scrolling 60 FPS (pass; redraws capped at 60), filter mean 59 ms and slowest keystroke 64 ms (pass), RSS 462 MiB loaded with the k9s comparison not yet run, no steady-state list calls apart from metrics polling (pass).
+
+*Status 2027-01-02 (KWOK, 50k pods, M1 Pro laptop, medians of 10 runs, see [benchmark.md](benchmark.md)):* RSS 370 MiB against k9s's 2,291 MiB (pass: 16 %); from start to the pods view 3.8 s against k9s's 11.1 s; filtering for one pod 35 ms against 2.4 s. sofka 0.44.1 on the same cluster showed the pods view in 3.0 s with 1,222 MiB.
 
 ### Phase 2 — Daily-driver parity (`v0.5`, public beta)
 
