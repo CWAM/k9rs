@@ -89,6 +89,12 @@ impl PackedObject {
         &self.name
     }
 
+    /// The object as compact JSON text, for readers that decode only the
+    /// fields they need.
+    pub fn json(&self) -> &[u8] {
+        &self.json
+    }
+
     /// Parse the object. Every call builds a new value: keep it for as long as
     /// it is needed, and no longer.
     pub fn value(&self) -> serde_json::Value {
