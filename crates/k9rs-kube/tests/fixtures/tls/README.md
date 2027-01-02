@@ -1,9 +1,11 @@
 # TLS test certificates
 
 Test-only certificates and keys for the TLS workarounds of ADR-0016
-(`src/tls.rs`, `src/tls/verifier.rs`, `tests/it/tls.rs`). The private keys are
-published on purpose and protect nothing. Everything is ECDSA P-256 and valid
-until 2126, except `self-expired.pem`.
+(`src/tls.rs`, `src/tls/verifier.rs`, `tests/it/tls.rs`), whose ideas come
+from sofka (<https://github.com/nklmilojevic/sofka> @ 91ad233, MIT OR
+Apache-2.0, Copyright (c) 2026 Nikola Milojević). The certificates are k9rs's
+own. The private keys are published on purpose and protect nothing.
+Everything is ECDSA P-256 and valid until 2126, except `self-expired.pem`.
 
 | File | What it is |
 |---|---|

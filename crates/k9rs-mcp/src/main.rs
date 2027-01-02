@@ -57,6 +57,10 @@ struct Cli {
     /// generate one; print it on a terminal, else write it to a private file.
     #[arg(long, value_name = "PATH", requires = "http")]
     http_token_file: Option<PathBuf>,
+    // The two TLS flags (ADR-0016): idea and flag names from sofka
+    // (https://github.com/nklmilojevic/sofka, src/main.rs and
+    // src/legacy_tls.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026
+    // Nikola Milojević.
     /// Accept an X.509 v1 client certificate from the kubeconfig (refused
     /// otherwise).
     #[arg(long)]

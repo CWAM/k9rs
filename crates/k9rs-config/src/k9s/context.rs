@@ -31,6 +31,9 @@ impl ContextK9rs {
     }
 }
 
+// Idea from sofka (https://github.com/nklmilojevic/sofka, src/legacy_tls.rs
+// and src/server_tls.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026
+// Nikola Milojević; per context, not global, in k9rs (ADR-0016).
 /// `k9rs.tls:` of a per-context file: workarounds for API servers the
 /// standard TLS client cannot reach. All off by default; each one weakens a
 /// check, so turn on only the one a server needs.

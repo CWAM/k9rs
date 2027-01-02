@@ -13,6 +13,11 @@
 //!
 //! Follows kube 5.3: after upgrading kube, compare this file with those
 //! functions of the new version.
+//!
+//! Building the client here for the TLS workarounds is an idea from sofka
+//! (<https://github.com/nklmilojevic/sofka>, `src/legacy_tls.rs` @ 91ad233),
+//! MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević; no sofka code is
+//! used.
 
 use std::time::Duration;
 

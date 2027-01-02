@@ -59,6 +59,10 @@ pub struct Cli {
     /// Shell and attach through `kubectl` instead of the built-in client.
     #[arg(long)]
     pub legacy_exec: bool,
+    // The two TLS flags (ADR-0016): idea and flag names from sofka
+    // (https://github.com/nklmilojevic/sofka, src/main.rs and
+    // src/legacy_tls.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026
+    // Nikola Milojević.
     /// Accept an X.509 v1 client certificate from the kubeconfig (refused
     /// otherwise); see "TLS troubleshooting" in the README.
     #[arg(long)]
