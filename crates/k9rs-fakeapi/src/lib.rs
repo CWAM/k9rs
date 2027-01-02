@@ -5,7 +5,8 @@
 //! selectors, `Table` and `PartialObjectMetadata` responses, create/patch/delete, `scale`,
 //! pod logs, `exec`/`attach` (an echo shell, see [`SHELL_PROMPT`]) and `portforward`
 //! (echoes bytes) over WebSocket, `tar` and `test -d` over a pretend filesystem
-//! ([`FakeApi::put_file`]), ephemeral containers, `metrics.k8s.io` and access reviews. Objects come from the YAML fixtures in
+//! ([`FakeApi::put_file`]), ephemeral containers, `metrics.k8s.io` and access reviews (in JSON, or
+//! in protobuf as client-go sends them). Objects come from the YAML fixtures in
 //! `fixtures/` and can be mutated at runtime through [`FakeApi::store`].
 //!
 //! ```no_run
@@ -26,6 +27,7 @@ mod files;
 mod http;
 mod openapi;
 mod patch;
+mod proto;
 mod registry;
 mod select;
 mod store;

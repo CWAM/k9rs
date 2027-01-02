@@ -2,6 +2,7 @@
 
 mod app;
 mod bench;
+mod compare;
 mod crd;
 mod headless;
 mod pods;

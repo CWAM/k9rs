@@ -2039,6 +2039,7 @@ dependencies = [
  "kube",
  "portable-pty",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "vt100",
@@ -4878,6 +4879,7 @@ dependencies = [
  "k9rs",
  "k9rs-config",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

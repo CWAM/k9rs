@@ -1,0 +1,25 @@
+╭ pods [62] ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│  NAMESPACE                      NAME                                                                     READY  STATUS                      RESTARTS  AGE      CPU       MEM     │
+│▌ bench-0                        bench-pod-0                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-1                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-2                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-3                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-4                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-5                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-6                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-7                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-8                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-9                                                              1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-10                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-11                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-12                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-13                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-14                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-15                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-16                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-17                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-18                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-19                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-20                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-21                                                             1/1    Running                     0         13m      -         -       │
+│  bench-0                        bench-pod-22                                                             1/1    Running                     0         13m      -         -       │

@@ -1086,11 +1086,18 @@ impl Ctx<'_> {
         if method != Method::POST {
             return err(&ApiError::bad_request("access reviews are POST-only"));
         }
-        let mut body = match self.body_json() {
+        let rules_review = res.plural == "selfsubjectrulesreviews";
+        let body = if self.ctype.contains("protobuf") {
+            crate::proto::access_review(&self.body, rules_review)
+                .ok_or_else(|| ApiError::bad_request("unreadable protobuf access review"))
+        } else {
+            self.body_json()
+        };
+        let mut body = match body {
             Ok(b) => b,
             Err(e) => return err(&e),
         };
-        if res.plural == "selfsubjectrulesreviews" {
+        if rules_review {
             let ns = body
                 .pointer("/spec/namespace")
                 .and_then(Value::as_str)

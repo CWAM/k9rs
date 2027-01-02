@@ -1,0 +1,4 @@
+┌ pods[1] /bench-pod-0 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│NAMESPACE    NAME↑          PF    READY    STATUS      RESTARTS    CPU    %CPU/R    %CPU/L    MEM    %MEM/R    %MEM/L  IP         NODE         AGE                                │
+│bench-0      bench-pod-0          1/1      Running            0                                                        10.0.0.1   kwok-node-0  13m                                │
+│                                                                                                                                                                                  │

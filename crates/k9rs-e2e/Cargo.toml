@@ -19,6 +19,9 @@ k9rs-tui.workspace = true
 kube.workspace = true
 k8s-openapi.workspace = true
 serde_json.workspace = true
+# SHA-256 of the binaries compared by `cargo xtask bench --compare` (already a
+# workspace dependency, of k9rs-config).
+sha2.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]

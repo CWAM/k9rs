@@ -45,6 +45,7 @@ You never need GitHub Actions to know whether a change works. There are four tie
 | 2. Fake API server + PTY tests | `cargo test -p k9rs-fakeapi -p k9rs-e2e` | Rust only (no Docker) | ~1 min after build |
 | 3. End-to-end | `cargo xtask e2e` | `kind`, `kubectl`, a container runtime | a few min |
 | 4. Scale bench | `cargo xtask bench` | `kwokctl`, `kubectl`, a container runtime | several min |
+| 4b. k9s/k9rs/sofka comparison | `cargo xtask bench --compare` | the same, plus `k9s` and a sofka build | 10 min at 1,500 pods |
 
 CI additionally runs on Linux, macOS and Windows: `cargo doc`, an MSRV (1.95) build,
 `cargo deny check`, `cargo machete` and the duplication gate below. The CI `e2e` job runs
@@ -136,8 +137,17 @@ With `--keep`, use the cluster yourself:
 
 Uses [KWOK](https://kwok.sigs.k8s.io) (`brew install kwok`) to create a cluster with fake
 nodes and 50 000 fake pods, subscribes to all pods through `k9rs-kube`, and appends time to
-first snapshot and RSS to `target/bench/results.jsonl`. Options: `--nodes`, `--pods`,
-`--batch`, `--runtime`, `--keep`. Pod creation is batched through `kubectl` and takes a while.
+first snapshot and RSS to `bench/results.jsonl` in the target directory (`target/`, or
+`$CARGO_TARGET_DIR`). Options: `--nodes`, `--pods`, `--batch`, `--runtime`, `--keep`. Pod
+creation is batched through `kubectl` and takes a while. The kubeconfig lives in the
+target directory and is passed to every `kwokctl` and `kubectl` call; `~/.kube/config` is
+not touched. The cluster is deleted afterwards, also on failure and Ctrl-C.
+
+`cargo xtask bench --compare` runs k9s, k9rs and sofka on such a cluster (1,500 pods by
+default) and compares start-up, memory, filtering and `:statefulsets`; see
+[docs/benchmark.md](docs/benchmark.md) for the method, the options and the results.
+`compare::fake_smoke` (part of tier 1 on Unix) runs its driver against the fake API
+server, with k9s too when it is on `PATH`.
 
 Without a cluster, `cargo xtask bench --fake` drives the release binary against the fake
 API server; see [docs/performance.md](docs/performance.md).

@@ -1,0 +1,25 @@
+┌ pods[62] ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│NAMESPACE    NAME↑          PF    READY    STATUS      RESTARTS    CPU    %CPU/R    %CPU/L    MEM    %MEM/R    %MEM/L  IP         NODE         AGE                                │
+│bench-0      bench-pod-0          1/1      Running            0                                                        10.0.0.1   kwok-node-0  13m                                │
+│bench-0      bench-pod-1          1/1      Running            0                                                        10.0.0.2   kwok-node-0  13m                                │
+│bench-0      bench-pod-10         1/1      Running            0                                                        10.0.0.11  kwok-node-0  13m                                │
+│bench-0      bench-pod-11         1/1      Running            0                                                        10.0.0.12  kwok-node-0  13m                                │
+│bench-0      bench-pod-12         1/1      Running            0                                                        10.0.0.13  kwok-node-0  13m                                │
+│bench-0      bench-pod-13         1/1      Running            0                                                        10.0.0.14  kwok-node-0  13m                                │
+│bench-0      bench-pod-14         1/1      Running            0                                                        10.0.0.15  kwok-node-0  13m                                │
+│bench-0      bench-pod-15         1/1      Running            0                                                        10.0.0.16  kwok-node-0  13m                                │
+│bench-0      bench-pod-16         1/1      Running            0                                                        10.0.0.17  kwok-node-0  13m                                │
+│bench-0      bench-pod-17         1/1      Running            0                                                        10.0.0.18  kwok-node-0  13m                                │
+│bench-0      bench-pod-18         1/1      Running            0                                                        10.0.0.19  kwok-node-0  13m                                │
+│bench-0      bench-pod-19         1/1      Running            0                                                        10.0.0.20  kwok-node-0  13m                                │
+│bench-0      bench-pod-2          1/1      Running            0                                                        10.0.0.3   kwok-node-0  13m                                │
+│bench-0      bench-pod-20         1/1      Running            0                                                        10.0.0.21  kwok-node-0  13m                                │
+│bench-0      bench-pod-21         1/1      Running            0                                                        10.0.0.22  kwok-node-0  13m                                │
+│bench-0      bench-pod-22         1/1      Running            0                                                        10.0.0.23  kwok-node-0  13m                                │
+│bench-0      bench-pod-23         1/1      Running            0                                                        10.0.0.24  kwok-node-0  13m                                │
+│bench-0      bench-pod-24         1/1      Running            0                                                        10.0.0.25  kwok-node-0  13m                                │
+│bench-0      bench-pod-25         1/1      Running            0                                                        10.0.0.26  kwok-node-0  13m                                │
+│bench-0      bench-pod-26         1/1      Running            0                                                        10.0.0.27  kwok-node-0  13m                                │
+│bench-0      bench-pod-27         1/1      Running            0                                                        10.0.0.28  kwok-node-0  13m                                │
+│bench-0      bench-pod-28         1/1      Running            0                                                        10.0.0.29  kwok-node-0  13m                                │
+│bench-0      bench-pod-29         1/1      Running            0                                                        10.0.0.30  kwok-node-0  13m                                │

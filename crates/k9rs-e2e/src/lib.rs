@@ -4,6 +4,7 @@
 //! throwaway cluster through [`E2E_ENV`] / [`BENCH_ENV`]. When the variable is unset every
 //! test prints a note and returns, so `cargo test --workspace` stays offline and green.
 
+pub mod compare;
 #[cfg(unix)]
 pub mod pty;
 #[cfg(unix)]
@@ -173,14 +174,56 @@ pub async fn next_matching(
 
 /// Resident set size of this process in KiB: `/proc/self/status` on Linux, `ps` elsewhere.
 pub fn rss_kib() -> Option<u64> {
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+    rss_kib_of(std::process::id())
+}
+
+/// Resident set size of process `pid` in KiB: `VmRSS` of `/proc/<pid>/status` on
+/// Linux, `ps -o rss=` elsewhere (macOS counts shared pages differently).
+pub fn rss_kib_of(pid: u32) -> Option<u64> {
+    if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
         return parse_vm_rss(&status);
     }
+    ps_field(pid, "rss=")?.parse().ok()
+}
+
+/// CPU time (user + system) process `pid` has used so far, in seconds:
+/// `/proc/<pid>/stat` on Linux (at the usual 100 ticks a second), `ps -o time=`
+/// elsewhere (to 10 ms).
+pub fn cpu_secs_of(pid: u32) -> Option<f64> {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "ticks of one process fit an f64 exactly"
+        )]
+        return compare::parse_proc_stat_ticks(&stat).map(|t| t as f64 / 100.0);
+    }
+    compare::parse_ps_time(&ps_field(pid, "time=")?)
+}
+
+/// One `ps -o <field> -p <pid>` value, trimmed.
+fn ps_field(pid: u32, field: &str) -> Option<String> {
     let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .args(["-o", field, "-p", &pid.to_string()])
         .output()
         .ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+    let v = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (out.status.success() && !v.is_empty()).then_some(v)
+}
+
+/// SHA-256 of the file at `path`, in lower-case hex.
+pub fn sha256_file(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    let mut hasher = sha2::Sha256::new();
+    let mut file = std::fs::File::open(path)?;
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        }))
 }
 
 /// Extract `VmRSS` (KiB) from the text of `/proc/<pid>/status`.
@@ -215,6 +258,24 @@ mod tests {
             saw_reconnecting: false,
         };
         assert_eq!(snap.names(), ["a", "b"]);
+    }
+
+    #[test]
+    fn samples_this_process() {
+        assert!(rss_kib().is_some_and(|k| k > 0));
+        assert!(cpu_secs_of(std::process::id()).is_some_and(|s| s >= 0.0));
+    }
+
+    #[test]
+    fn hashes_files() {
+        let f = std::env::temp_dir().join(format!("k9rs-e2e-sha-{}", std::process::id()));
+        std::fs::write(&f, b"abc").expect("write");
+        let hash = sha256_file(&f);
+        let _ = std::fs::remove_file(&f);
+        assert_eq!(
+            hash.expect("hash"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]
