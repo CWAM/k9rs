@@ -6,6 +6,7 @@
 //! |---|---|
 //! | [`kubeconfig`] | [`Kubeconfigs`]: load/merge files and globs, list [`ContextInfo`] (no credentials in `Debug`) |
 //! | [`session`] | [`ClusterSession`]: connect with timeouts, server version, default namespace, owns a [`ReflectorManager`] |
+//! | [`tls`] | [`TlsOptions`]: opt-in TLS workarounds (X.509 v1 client certificates, no session resumption, exact-CA server match) |
 //! | [`reflector`] | [`ReflectorManager`]: shared, ref-counted watches with snapshot-on-subscribe, grace period, cluster-wide → namespaced fallback, metadata-only mode |
 //! | [`discovery`] | [`Discovery`]: aggregated discovery, alias resolver, JSON cache, CRD/APIService change watcher |
 //! | [`events`] | [`watch_events`], [`watch_object`]: one object's events, one object |
@@ -38,6 +39,7 @@ pub mod rbac;
 pub mod reflector;
 pub mod session;
 mod swap;
+pub mod tls;
 mod util;
 
 pub use discovery::{ApiResourceInfo, Discovery, DiscoveryChanged, DiscoveryWatcher};
@@ -67,3 +69,4 @@ pub use rbac::{AccessCache, PermissionWatcher, watch_permissions};
 pub use reflector::{ReflectorConfig, ReflectorManager, ScopeKey, SharedEvent, SharedSubscription};
 pub use session::{ClusterSession, ConnectOptions, ServerVersion, Subscription, TerminalGate};
 pub use swap::ClientSwapper;
+pub use tls::TlsOptions;

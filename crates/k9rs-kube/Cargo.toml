@@ -4,7 +4,8 @@ description = "Kubernetes data plane for k9rs: sessions, watches, logs, exec."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+# Parts are adapted from kube-client (Apache-2.0); see NOTICE.
+license = "(Unlicense OR MIT) AND Apache-2.0"
 repository.workspace = true
 authors.workspace = true
 
@@ -22,7 +23,7 @@ futures.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 thiserror.workspace = true
-tower.workspace = true
+tower = { workspace = true, features = ["retry", "util"] }
 serde.workspace = true
 glob.workspace = true
 http.workspace = true
@@ -33,13 +34,28 @@ regex.workspace = true
 serde-saphyr.workspace = true
 tar.workspace = true
 tempfile.workspace = true
+# The TLS workarounds (ADR-0016): kube's client stack, built again around a
+# changed rustls config. All but x509-cert are already linked through kube.
+base64.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-rustls.workspace = true
+hyper-timeout.workspace = true
+hyper-util.workspace = true
+percent-encoding.workspace = true
+rustls.workspace = true
+rustls-webpki.workspace = true
+secrecy.workspace = true
+tower-http.workspace = true
+x509-cert.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
 k9rs-fakeapi = { path = "../k9rs-fakeapi" }
 tokio-tungstenite.workspace = true
 k9rs-testkit = { path = "../k9rs-testkit" }
 tokio = { workspace = true, features = ["test-util", "io-std", "signal"] }
+# The TLS test server (tests/it/tls.rs).
+tokio-rustls.workspace = true
 
 # kube needs a k8s-openapi version feature selected by some crate in the build.
 [package.metadata.cargo-machete]

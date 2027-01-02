@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::kubeconfig::Kubeconfigs;
 use crate::reflector::{ReflectorConfig, ReflectorManager};
 use crate::swap::{ClientSwapper, is_auth_error};
+use crate::tls::TlsOptions;
 
 /// Version information reported by the API server's `/version` endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,9 @@ pub struct ConnectOptions {
     /// Deadline for every later request (`None`: no limit): its headers and,
     /// for anything but a watch, a followed log or an upgraded stream, its body.
     pub request_timeout: Option<Duration>,
+    /// TLS workarounds (ADR-0016). All off by default, and then the client is
+    /// built exactly as kube builds it.
+    pub tls: TlsOptions,
 }
 
 impl std::fmt::Debug for ConnectOptions {
@@ -63,6 +67,7 @@ impl std::fmt::Debug for ConnectOptions {
             .field("terminal", &self.terminal.is_some())
             .field("request_timeout", &self.request_timeout)
             .field("proxy_url", &self.proxy_url.as_ref().map(http::Uri::host))
+            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -75,6 +80,7 @@ impl Default for ConnectOptions {
             terminal: None,
             proxy_url: None,
             request_timeout: None,
+            tls: TlsOptions::default(),
         }
     }
 }
@@ -89,6 +95,7 @@ pub struct ClusterSession {
     server_version: Option<ServerVersion>,
     reflectors: ReflectorManager,
     swapper: Option<ClientSwapper>,
+    tls: TlsOptions,
 }
 
 impl ClusterSession {
@@ -113,9 +120,11 @@ impl ClusterSession {
             return Err(Error::ContextNotFound(name));
         }
         let (client, default_namespace) = build_client(kubeconfigs, &name, opts).await?;
-        let (client, swapper) = ClientSwapper::wrap(client, opts.request_timeout);
+        let hint = (!opts.tls.no_tls_resumption).then_some(crate::tls::RESUMPTION_HINT);
+        let (client, swapper) = ClientSwapper::wrap(client, opts.request_timeout, hint);
         let mut session = Self::finish(client, Some(name), default_namespace, opts).await?;
         session.swapper = Some(swapper);
+        session.tls = opts.tls;
         Ok(session)
     }
 
@@ -156,6 +165,7 @@ impl ClusterSession {
             default_namespace,
             server_version: None,
             swapper: None,
+            tls: TlsOptions::default(),
         }
     }
 
@@ -184,6 +194,7 @@ impl ClusterSession {
             context,
             default_namespace,
             swapper: None,
+            tls: TlsOptions::default(),
             server_version: Some(ServerVersion {
                 git_version: info.git_version,
                 major: info.major,
@@ -216,6 +227,11 @@ impl ClusterSession {
     /// The shared watch manager of this session.
     pub fn reflectors(&self) -> &ReflectorManager {
         &self.reflectors
+    }
+
+    /// The TLS workarounds the session was connected with.
+    pub fn tls(&self) -> TlsOptions {
+        self.tls
     }
 }
 
@@ -275,10 +291,11 @@ async fn build_client(
     let config = load_config(kubeconfigs.merged().clone(), context, opts).await?;
     let default_namespace = config.default_namespace.clone();
     let (done, wait) = tokio::sync::oneshot::channel();
+    let tls = opts.tls;
     gate(Box::new(move || {
         eprintln!("k9rs: running the credential plugin of this context…");
         // Building the client runs the plugin, attached to this terminal.
-        let _ = done.send(Client::try_from(config));
+        let _ = done.send(crate::tls::client(config, tls));
     }))
     .await;
     // The gate is done: a job that has not answered by now is not waited for.
@@ -289,7 +306,10 @@ async fn build_client(
             TryRecvError::Empty => Error::Discovery("the credential plugin was interrupted".into()),
             TryRecvError::Closed => Error::Discovery("the credential plugin did not run".into()),
         })?
-        .map_err(Error::CredentialPlugin)?;
+        .map_err(|e| match e {
+            Error::Connect(e) => Error::CredentialPlugin(e),
+            e => e,
+        })?;
     match quiet_client(kubeconfigs.non_interactive(), context, opts).await {
         Ok(quiet) => Ok(quiet),
         Err(_) => Ok((interactive, default_namespace)),
@@ -326,10 +346,11 @@ async fn quiet_client(
 ) -> Result<(Client, String)> {
     let config = load_config(kubeconfig, context, opts).await?;
     let default_namespace = config.default_namespace.clone();
+    let tls = opts.tls;
     let client = with_timeout(
         "building client",
         opts.timeout,
-        tokio::task::spawn_blocking(move || Client::try_from(config)),
+        tokio::task::spawn_blocking(move || crate::tls::client(config, tls)),
     )
     .await?
     .map_err(|e| Error::Discovery(format!("client builder task failed: {e}")))??;

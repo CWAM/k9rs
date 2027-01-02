@@ -1,0 +1,11 @@
+k9rs-kube is licensed Unlicense OR MIT, except for the part listed here, which
+is adapted from an Apache-2.0 project and stays under that licence
+(LICENSE-APACHE). Changed: rewritten around a rustls config passed in, and
+modified, by the k9rs authors.
+
+kube-rs, Copyright the kube-rs contributors
+https://github.com/kube-rs/kube, tag 5.3.0 (crate kube-client 5.3.0)
+* src/tls/builder.rs (kube-client/src/client/builder.rs: the proxy branches of
+  `TryFrom<(Config, E)> for ClientBuilder`, `make_generic_builder`,
+  `with_proxy_basic_auth`; kube-client/src/client/config_ext.rs:
+  `rustls_https_connector_with_connector`)
