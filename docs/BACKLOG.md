@@ -27,6 +27,11 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
+## Headless modes (ADR-0015)
+
+- `--snapshot` has no wide output, ignores the saved column layout, prints one kind, and fails where the TUI would narrow to permitted namespaces.
+- There is no watch or streaming output, and no logs, describe or YAML snapshot.
+
 ## App correctness (left from the final audit)
 
 - **Columns before their table (COR-10):** the controller now spawns the feed after sending the push. The old order could not be made to lose rows in a test without widening the window, so the test guards the order rather than reproducing a failure.

@@ -31,6 +31,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - **Tabs and split panes**, each with its own views, namespace and filter
   (`alt-t`, `alt-v`, `alt-h`); `restore_tabs` reopens them.
 - **k9s plugins, skins and aliases**, imported on first run.
+- [**Scripting**](#scripting) without a terminal: a connection check, table
+  snapshots as text, JSON or YAML, and `k9rs info`.
 - An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
   default.
 
@@ -120,6 +122,21 @@ order (the first `current-context` wins), and relative paths inside a file are
 relative to it. In that list a broken file is skipped and shown under
 `:warnings`, unless it is the first one or `~/.kube/config`. `k9rs --help`
 lists all flags (`--refresh` sets the metrics poll interval; all else is watched).
+
+## Scripting
+
+These set up no terminal, write no state and only read from the cluster
+([formats and exit codes](docs/adr/0015-headless-output-and-exit-codes.md)):
+
+```sh
+k9rs --check --context prod                      # exit 0 good, 1 cannot connect, 2 usage, 3 degraded
+k9rs --snapshot text -c 'pods -A /crash'         # the table the UI would show
+k9rs --snapshot json -c 'deploy web -l app=api'  # or yaml
+k9rs info --offline                              # version, build, paths, kubeconfigs
+```
+
+The idea of these modes comes from [sofka](https://github.com/nklmilojevic/sofka)
+(MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević).
 
 ## Keys
 

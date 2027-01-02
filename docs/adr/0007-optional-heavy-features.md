@@ -19,7 +19,8 @@ binary size and attack surface.
   `--features bench` and is reached through a port-forward.
 - Optional capabilities would use cargo features (`lua`, `bench`), listed by a `k9rs info` command.
 
-**As built so far:** there are no cargo features and no `k9rs info`; MCP is a separate binary (`k9rs-mcp`).
+**As built so far:** there are no cargo features, and `k9rs info` says `features: none`
+([ADR-0015](0015-headless-output-and-exit-codes.md)); MCP is a separate binary (`k9rs-mcp`).
 On-demand scans, report descriptors and benchmarks are not built.
 
 ## Consequences

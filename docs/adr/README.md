@@ -17,3 +17,4 @@ supersedes an old one. Status values: *Proposed* → *Accepted* → (*Superseded
 | [0010](0010-kubernetes-version-support.md) | Supported Kubernetes versions follow kube-rs (latest and 5 below) | Accepted |
 
 Template: Context · Decision · Consequences · Alternatives considered.
+| [0015](0015-headless-output-and-exit-codes.md) | Headless modes: output and exit codes | Accepted |
