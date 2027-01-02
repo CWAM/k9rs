@@ -63,6 +63,11 @@ const FIXTURES: &[(&str, &str)] = &[
     ("60-helm.yaml", include_str!("../fixtures/60-helm.yaml")),
 ];
 
+/// Flux CD and Argo CD custom resources, their CRDs and a few objects of each
+/// in `default` (ADR-0012), for [`Options::extra_fixtures`]. Not loaded by
+/// default, so that other tests see the same cluster.
+pub const GITOPS_FIXTURES: &str = include_str!("../fixtures/gitops.yaml");
+
 /// Name of the context in the generated kubeconfig.
 pub const CONTEXT: &str = "k9rs-fake";
 /// Name of the second context (same server, different default namespace).
