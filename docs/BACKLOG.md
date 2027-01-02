@@ -73,7 +73,7 @@ Open:
 
 ## Test and infrastructure
 
-- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK scale bench (`cargo xtask bench` without `--compare`), and the macOS and Windows CI matrix. The first real runs are the maintainer's. `cargo xtask bench --compare` has run on KWOK on macOS ([benchmark.md](benchmark.md)).
+- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`) and the macOS and Windows CI matrix. The first real runs are the maintainer's. On KWOK (macOS), `cargo xtask bench --compare` has run up to 50,000 pods ([benchmark.md](benchmark.md)) and the scale bench once at 2,000 pods, as a check of the harness.
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

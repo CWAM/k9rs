@@ -37,7 +37,8 @@ criterion is formally met yet**:
 - nothing has been released, and the GitHub owner and package names are not claimed
   ([PUBLISHING.md](PUBLISHING.md));
 - every test runs against the fake API server and mocks: the kind end-to-end suite,
-  the KWOK scale benchmark, GitHub CI and the macOS and Windows builds have never run;
+  GitHub CI and the macOS and Windows builds have never run, and the KWOK scale
+  benchmark has run only once, at 2,000 pods, to check the harness;
 - the comparison with k9s (and sofka) has been measured only on KWOK, on one macOS
   laptop ([benchmark.md](benchmark.md)), not on a real cluster.
 
