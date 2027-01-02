@@ -47,10 +47,12 @@ const V1_REFUSED: &str = "the client certificate of this context is X.509 v1, wh
     refused by default; --allow-v1-client-cert, or `k9rs: {tls: {allow_v1_client_cert: \
     true}}` in the context's config.yaml, accepts it";
 
-/// The error for a certificate an exec credential plugin returned that rustls refuses.
+/// The error for a certificate an exec credential plugin returned that rustls
+/// refuses, whether or not the v1 switch is on.
 const V1_FROM_EXEC: &str = "the exec credential plugin returned a client certificate that \
-    rustls refuses (X.509 v1?); v1 certificates are accepted only from \
-    client-certificate(-data) and client-key(-data) in the kubeconfig";
+    rustls refuses (X.509 v1?); that is not supported: v1 certificates are accepted, with \
+    --allow-v1-client-cert, only from client-certificate(-data) and client-key(-data) in \
+    the kubeconfig";
 
 /// The TLS workarounds of one connection. Every switch is off by default;
 /// none is ever switched on automatically.
@@ -124,13 +126,18 @@ impl TlsOptions {
 }
 
 /// The client of `config`. With every switch of `tls` off, this is
-/// `Client::try_from(config)`, unchanged; only its error for an X.509 v1
-/// client certificate is worded to name the switch.
+/// `Client::try_from(config)`, unchanged; only its error for a client
+/// certificate rustls refuses is worded to say what to do.
 pub(crate) fn client(config: kube::Config, tls: TlsOptions) -> Result<Client> {
     if tls.is_default() {
         let cert = StaticCert::of(&config.auth_info);
+        let exec = exec_may_supply_identity(&config.auth_info);
         return Client::try_from(config).map_err(|e| match e {
-            e if is_refused_client_cert(&e) && cert.is_v1() => Error::Tls(V1_REFUSED.into()),
+            e if !is_refused_client_cert(&e) => Error::Connect(e),
+            // kube prefers the plugin's certificate; without a static one,
+            // the refused one is the plugin's.
+            _ if cert.is_v1() => Error::Tls(V1_REFUSED.into()),
+            _ if exec && !cert.is_present() => Error::Tls(V1_FROM_EXEC.into()),
             e => Error::Connect(e),
         });
     }
@@ -147,13 +154,7 @@ fn custom(config: &kube::Config, tls: TlsOptions) -> Result<Client> {
     let mut rustls_config = match config.rustls_client_config() {
         Ok(c) => c,
         Err(e) if !is_refused_client_cert(&e) => return Err(e.into()),
-        Err(e) if from_exec => {
-            return Err(if tls.allow_v1_client_cert {
-                Error::Tls(V1_FROM_EXEC.into())
-            } else {
-                e.into()
-            });
-        }
+        Err(_) if from_exec => return Err(Error::Tls(V1_FROM_EXEC.into())),
         Err(e) => {
             let cert = StaticCert::of(&config.auth_info);
             if !cert.is_v1() {
@@ -237,6 +238,11 @@ impl StaticCert {
             ));
         }
         Ok(Some(chain))
+    }
+
+    /// Does the kubeconfig name a client certificate?
+    fn is_present(&self) -> bool {
+        self.data.is_some() || self.file.is_some()
     }
 
     /// Is the leaf an X.509 v1 certificate?
@@ -431,5 +437,85 @@ mod tests {
         auth.token_file = None;
         auth.exec = None;
         assert!(!exec_may_supply_identity(&auth));
+    }
+
+    /// The config of a kubeconfig whose exec plugin returns `cert` and `key`.
+    #[cfg(unix)]
+    async fn exec_config(dir: &std::path::Path, cert: &str, key: &str) -> kube::Config {
+        use std::os::unix::fs::PermissionsExt as _;
+        let credential = dir.join("credential.json");
+        let status = serde_json::json!({"clientCertificateData": cert, "clientKeyData": key});
+        let out = serde_json::json!({
+            "apiVersion": "client.authentication.k8s.io/v1",
+            "kind": "ExecCredential",
+            "status": status,
+        });
+        std::fs::write(&credential, out.to_string()).unwrap();
+        let plugin = dir.join("plugin.sh");
+        std::fs::write(
+            &plugin,
+            format!("#!/bin/sh\ncat '{}'\n", credential.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&plugin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ca = base64::engine::general_purpose::STANDARD
+            .encode(include_str!("../tests/fixtures/tls/ca.pem"));
+        let yaml = format!(
+            "apiVersion: v1\nkind: Config\ncurrent-context: c\n\
+             clusters:\n- name: c\n  cluster:\n    server: https://127.0.0.1:1\n    \
+             certificate-authority-data: {ca}\n\
+             users:\n- name: u\n  user:\n    exec:\n      apiVersion: \
+             client.authentication.k8s.io/v1\n      command: {}\n      interactiveMode: Never\n\
+             contexts:\n- name: c\n  context:\n    cluster: c\n    user: u\n",
+            plugin.display()
+        );
+        let kubeconfig = kube::config::Kubeconfig::from_yaml(&yaml).unwrap();
+        kube::Config::from_custom_kubeconfig(
+            kubeconfig,
+            &kube::config::KubeConfigOptions::default(),
+        )
+        .await
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_exec_certificate_bounds_the_client_as_kube_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = include_str!("../tests/fixtures/tls/client-v3.key");
+        let config = exec_config(dir.path(), V3, key).await;
+        let on = TlsOptions {
+            no_tls_resumption: true,
+            ..TlsOptions::default()
+        };
+        let built = client(config.clone(), on).unwrap();
+        // The certificate's notAfter, 2126-12-09T06:30:02Z.
+        let until = k8s_openapi::jiff::Timestamp::from_second(4_952_471_402).unwrap();
+        assert_eq!(built.valid_until(), &Some(until));
+        // A kubeconfig certificate does not bound the client.
+        let mut fixed = config;
+        fixed.auth_info = AuthInfo {
+            client_certificate_data: Some(base64::engine::general_purpose::STANDARD.encode(V3)),
+            client_key_data: Some(base64::engine::general_purpose::STANDARD.encode(key).into()),
+            ..AuthInfo::default()
+        };
+        assert_eq!(client(fixed, on).unwrap().valid_until(), &None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_v1_certificate_from_an_exec_plugin_is_not_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = include_str!("../tests/fixtures/tls/client-v1.key");
+        let config = exec_config(dir.path(), V1, key).await;
+        let on = TlsOptions {
+            allow_v1_client_cert: true,
+            ..TlsOptions::default()
+        };
+        for tls in [TlsOptions::default(), on] {
+            let err = client(config.clone(), tls).err().unwrap().to_string();
+            assert!(err.contains("exec credential plugin"), "{err}");
+            assert!(err.contains("not supported"), "{err}");
+        }
     }
 }
