@@ -1,0 +1,34 @@
+---
+source: crates/k9rs/tests/it/actions/gitops.rs
+expression: s
+---
+Context: default  Cluster: default  K8s: -                                                               █▄▀ ▀▀█ █▀▄ █▀▀
+NS: default  RBAC ✓  ● live  <0> all <1> default                                                         █ █ ▄▄█ █▀▄ ▄▄█
+ applications(default)
+┌ applications(default)[2] ────────────────────────────────────────────────────────────────────────────────────────────┐
+│NAME↑      SYNC       HEALTH    REVISION    AUTO-SYNC    AGE                                                          │
+│billing    OutOfSync  Healthy   0123456     false        2d                                                           │
+│guestbook  Synced     Healthy   0123456     true         2d                                                           │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+
+<e> edit  <ctrl-d> delete  <ctrl-n> create  <r> refresh  <shift-r> hard refresh  <shift-z> sync  <s> auto-sync off/on
