@@ -55,9 +55,18 @@ fn main() -> Result<()> {
 #[tokio::main]
 async fn run() -> Result<()> {
     let mut cli = Cli::parse();
+    // `--check`, `--snapshot`, `info`. Idea from sofka (https://github.com/nklmilojevic/sofka, src/main.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+    let headless = cli.check || cli.snapshot.is_some() || matches!(cli.cmd, Some(Cmd::Info { .. }));
     // Order matters: color-eyre installs its panic hook first, then ours wraps it
     // so the terminal is restored *before* the report prints.
     color_eyre::install()?;
+    if headless {
+        // No terminal is set up, and nothing is written unless asked for.
+        let log_guard = cli.log_file.take().and_then(|p| init_logging(Some(p)));
+        let code = k9rs::headless::run(cli).await;
+        drop(log_guard);
+        std::process::exit(code);
+    }
     k9rs_tui::terminal::install_panic_hook();
     let _log_guard = init_logging(cli.log_file.take());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting k9rs");
@@ -65,6 +74,7 @@ async fn run() -> Result<()> {
         Some(Cmd::Config {
             cmd: ConfigCmd::Import(args),
         }) => k9rs::startup::config_import(&args).await,
-        None => k9rs::startup::run(cli).await,
+        // `info` is headless and has exited above.
+        Some(Cmd::Info { .. }) | None => k9rs::startup::run(cli).await,
     }
 }

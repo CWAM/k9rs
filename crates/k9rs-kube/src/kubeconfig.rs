@@ -218,6 +218,13 @@ impl Kubeconfigs {
         )
     }
 
+    /// Does the exec plugin of `context` insist on a terminal
+    /// (`interactiveMode: Always`)? It would be given one even without a
+    /// [`TerminalGate`](crate::TerminalGate).
+    pub fn needs_terminal(&self, context: &str) -> bool {
+        self.exec_mode(context) == Some(ExecInteractiveMode::Always)
+    }
+
     /// The merged config with every exec plugin told never to prompt: it gets
     /// no terminal, and what it writes to stderr is captured.
     pub(crate) fn non_interactive(&self) -> Kubeconfig {

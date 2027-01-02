@@ -6,9 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use k9rs_core::{Action, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
+use k9rs_core::{Action, ColumnSpec, Delta, Gvr, Labels, ObjectKey, PackedObject, Row, Scope};
 use k9rs_kube::{
-    MetricsState, MetricsSubscription, ReflectorManager, SharedEvent, SharedSubscription,
+    ClusterSession, MetricsClient, MetricsConfig, MetricsState, MetricsSubscription,
+    ReflectorManager, SharedEvent, SharedSubscription,
 };
 use k9rs_resources::{
     DataSource, Descriptor, MetricsBase, MetricsSet, Registry, RenderCtx, descriptor_from_crd,
@@ -40,6 +41,8 @@ pub const FLUSH: Duration = Duration::from_millis(50);
 const FIRST_PAINT: usize = 500;
 /// Smallest set rendered on several threads (and worth a first paint).
 const PARALLEL_MIN: usize = 4_000;
+/// How long [`once`] waits for usage metrics.
+const METRICS_WAIT: Duration = Duration::from_secs(5);
 
 /// Aborts the task on drop.
 pub struct TaskGuard(pub JoinHandle<()>);
@@ -522,6 +525,35 @@ fn first_by<K>(
     keyed.into_iter().map(|(_, o)| Arc::clone(o)).collect()
 }
 
+/// May `gvr` be a custom resource whose definition has its columns? Custom
+/// resources have a group with a dot in it.
+pub(crate) fn may_be_custom(desc: Option<&Descriptor>, gvr: &Gvr) -> bool {
+    desc.is_none() && gvr.group.contains('.')
+}
+
+/// How the rows of a table of `desc` restricted by `filter` are got: whether
+/// from the server's `Table`, what is tested here, and the field selector the
+/// server has to apply.
+///
+/// Rows come from the server's Table for kinds without a descriptor, and for
+/// those whose columns need bodies that are not downloaded. So do those of a
+/// field selector on fields that are not downloaded either: the server applies
+/// it to the list.
+fn row_source(desc: Option<&Descriptor>, filter: &RowFilter) -> (bool, RowFilter, String) {
+    let (local, server_fields) = filter.split_server_fields();
+    let table_mode = match desc.map(Descriptor::source) {
+        None | Some(DataSource::ServerTable) => true,
+        Some(DataSource::Metadata) => !server_fields.is_empty(),
+        Some(DataSource::Full) => false,
+    };
+    // Whole objects are tested here, fields and all.
+    if table_mode {
+        (true, local, server_fields.to_owned())
+    } else {
+        (false, filter.clone(), String::new())
+    }
+}
+
 /// Run until the subscription closes (or the task is aborted).
 pub async fn run(mut a: LiveArgs) {
     // A custom resource's columns are in its definition: its rows then come
@@ -536,23 +568,7 @@ pub async fn run(mut a: LiveArgs) {
             metadata_only,
         );
     }
-    // Rows come from the server's Table for kinds without a descriptor, and
-    // for those whose columns need bodies that are not downloaded. So do those
-    // of a field selector on fields that are not downloaded either: the server
-    // applies it to the list.
-    let source = a.desc.as_ref().map(|d| d.source());
-    let (local, server_fields) = a.filter.split_server_fields();
-    let table_mode = match source {
-        None | Some(DataSource::ServerTable) => true,
-        Some(DataSource::Metadata) => !server_fields.is_empty(),
-        Some(DataSource::Full) => false,
-    };
-    // Whole objects are tested here, fields and all.
-    let (local, server_fields) = if table_mode {
-        (local, server_fields.to_owned())
-    } else {
-        (a.filter.clone(), String::new())
-    };
+    let (table_mode, local, server_fields) = row_source(a.desc.as_deref(), &a.filter);
     let server_columns = a.desc.is_none();
     let mut table_desc: Option<Arc<Descriptor>> = None;
     if server_columns {
@@ -925,6 +941,153 @@ pub(crate) async fn metrics_changed(subs: &mut [MetricsSubscription]) -> Option<
     let mut any = false;
     for sub in subs {
         any |= fill_metrics(&mut set, &sub.rx.borrow_and_update());
+    }
+    any.then_some(set)
+}
+
+// A one-shot table for `--snapshot`. Idea from sofka (https://github.com/nklmilojevic/sofka, src/snapshot.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+
+/// What [`once`] lists: one table as it is now.
+pub(crate) struct Once<'a> {
+    /// The connection.
+    pub session: &'a ClusterSession,
+    /// The kind.
+    pub gvr: Gvr,
+    /// The namespaces to list.
+    pub listed: Namespaces,
+    /// Is the resource namespaced.
+    pub namespaced: bool,
+    /// Its descriptor, if it has one.
+    pub desc: Option<Arc<Descriptor>>,
+    /// The restriction of `-l` and `--fields`.
+    pub filter: RowFilter,
+    /// Fill the `PODS` column of a nodes table.
+    pub count_pods: bool,
+}
+
+/// Read a watch up to the end of its initial list.
+///
+/// # Errors
+/// The watch is refused, fails or ends first. A server that does not answer is
+/// retried for ever: bound this with a timeout.
+pub(crate) async fn initial_list(
+    watch: &mut Watch,
+    mut each: impl FnMut(SharedEvent),
+) -> Result<(), String> {
+    loop {
+        match watch.recv().await {
+            Some(SharedEvent::InitDone) => return Ok(()),
+            Some(SharedEvent::Status(ConnState::Forbidden(why))) => {
+                return Err(format!("forbidden: {why}"));
+            }
+            Some(SharedEvent::Status(ConnState::Failed(why))) => return Err(why),
+            Some(ev) => each(ev),
+            None => return Err("the watch ended".to_owned()),
+        }
+    }
+}
+
+/// The columns and (unsorted) rows a table view of `o` would first show, as
+/// [`run`] gets them, without the marks of a running UI (`EV`, port-forwards,
+/// sparklines).
+///
+/// # Errors
+/// The list or watch fails; see also [`initial_list`] about timeouts.
+pub(crate) async fn once(o: Once<'_>) -> Result<(Vec<ColumnSpec>, Vec<Row>), String> {
+    let client = o.session.client();
+    let mut desc = o.desc;
+    if may_be_custom(desc.as_deref(), &o.gvr) {
+        desc = CustomWatch::columns(client, &o.gvr, o.namespaced).await;
+    }
+    let (table_mode, local, server_fields) = row_source(desc.as_deref(), &o.filter);
+    let all_ns = matches!(o.listed.covering(), Scope::AllNamespaces) && o.namespaced;
+    if table_mode {
+        let t = fetch_tables(client, &o.gvr, &o.listed.scopes(), &server_fields).await?;
+        let desc = match &desc {
+            Some(d) => Arc::new(d.with_server_cells(&t.column_definitions)),
+            None => Arc::new(Descriptor::from_table_columns(
+                o.gvr.clone(),
+                o.namespaced,
+                &t.column_definitions,
+            )),
+        };
+        let rc = RenderCtx {
+            all_namespaces: all_ns,
+            metrics: None,
+        };
+        let rows = t
+            .rows
+            .iter()
+            .filter(|row| row_matches(&local, &row.object))
+            .filter_map(|row| desc.render_table_row(row, &rc))
+            .collect();
+        return Ok((desc.column_specs(all_ns), rows));
+    }
+    let Some(desc) = desc else {
+        return Err("no columns for this kind".to_owned());
+    };
+    let reflectors = o.session.reflectors();
+    let metadata = desc.source() != DataSource::Full;
+    let mut watch = nav::watch(reflectors, &o.gvr, &o.listed, metadata);
+    let mut store = Store::new();
+    initial_list(&mut watch, |ev| match ev {
+        SharedEvent::Init => store.clear(),
+        SharedEvent::InitApply(obj) => {
+            store.insert(packed_key(&obj), obj);
+        }
+        _ => {}
+    })
+    .await?;
+    let mut metrics = usage_once(o.session, &desc, &o.gvr, &o.listed).await;
+    if o.count_pods && o.gvr.resource == "nodes" {
+        let all = Scope::AllNamespaces.into();
+        let mut pods = nav::watch(reflectors, &Gvr::pods(), &all, false);
+        let mut counts = PodCounts::default();
+        // As in the table, the column stays empty if pods cannot be listed.
+        if initial_list(&mut pods, |ev| {
+            counts.apply(&ev);
+        })
+        .await
+        .is_ok()
+        {
+            counts.fill(metrics.get_or_insert_default());
+        }
+    }
+    let objects: Vec<Value> = store
+        .values()
+        .map(|obj| obj.value())
+        .filter(|obj| row_matches(&local, obj))
+        .collect();
+    let rc = RenderCtx {
+        all_namespaces: all_ns,
+        metrics: metrics.as_ref(),
+    };
+    Ok((desc.column_specs(all_ns), desc.render_all(&objects, &rc)))
+}
+
+/// One poll of the usage metrics `desc` shows, if any.
+async fn usage_once(
+    session: &ClusterSession,
+    desc: &Descriptor,
+    gvr: &Gvr,
+    listed: &Namespaces,
+) -> Option<MetricsSet> {
+    let client = MetricsClient::new(session.client().clone(), MetricsConfig::default());
+    client.set_fallback_namespaces(crate::degraded::candidates(
+        listed,
+        session.default_namespace(),
+        &[],
+    ));
+    let mut subs = nav::metrics(&client, Some(desc), gvr, listed);
+    let mut set = MetricsSet::new();
+    let mut any = false;
+    for sub in &mut subs {
+        let answered = |s: &MetricsState| !matches!(s, MetricsState::Pending);
+        // A slow metrics server leaves the usage columns empty.
+        let wait = tokio::time::timeout(METRICS_WAIT, sub.rx.wait_for(answered));
+        if let Ok(Ok(state)) = wait.await {
+            any |= fill_metrics(&mut set, &state);
+        }
     }
     any.then_some(set)
 }

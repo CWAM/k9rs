@@ -59,6 +59,7 @@ pub use keymap::{Context, KeySpec, Keymap, Preset};
 pub use layout::{LayoutOp, PaneId, Split};
 pub use log_view::{LogLine, LogStatus, LogView, LogViewConfig};
 pub use prompt::{Prompt, PromptMode};
+pub use row_index::ordered_rows;
 pub use schema_view::{SchemaView, SharedSchema};
 pub use shell::Shell;
 pub use table_view::{SortProbe, TableView};

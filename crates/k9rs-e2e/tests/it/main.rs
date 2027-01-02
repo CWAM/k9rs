@@ -3,6 +3,7 @@
 mod app;
 mod bench;
 mod crd;
+mod headless;
 mod pods;
 mod pty_basic;
 mod pty_config;

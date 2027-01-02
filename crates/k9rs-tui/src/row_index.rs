@@ -175,6 +175,37 @@ pub(crate) struct Task {
     within: Option<Arc<Shown>>,
 }
 
+/// `rows` as a table sorted on `column` shows them under `filter`: the rows
+/// that match, in display order (a fuzzy filter ranks the best first). Ages are
+/// matched as of `now`. For output without a UI.
+#[must_use]
+pub fn ordered_rows(
+    rows: Vec<Row>,
+    column: usize,
+    desc: bool,
+    filter: FilterSpec,
+    now: Timestamp,
+) -> Vec<Arc<Row>> {
+    let spec = Spec {
+        column,
+        desc,
+        filter,
+        now,
+        ..Spec::default()
+    };
+    let task = Task {
+        rows: Arc::new(rows.into_iter().map(Arc::new).collect()),
+        sorted: false,
+        spec,
+        within: None,
+    };
+    task.run()
+        .shown
+        .iter()
+        .map(|(_, r)| Arc::clone(r))
+        .collect()
+}
+
 /// The result of a [`Task`].
 pub(crate) struct Computed {
     sorted: Arc<Rows>,

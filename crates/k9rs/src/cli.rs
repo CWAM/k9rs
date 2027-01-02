@@ -1,8 +1,11 @@
 //! Command-line interface.
 
+// `--check`, `--snapshot` and `info`:
+// Idea from sofka (https://github.com/nklmilojevic/sofka, src/main.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// A Kubernetes terminal UI.
 #[derive(Debug, Parser)]
@@ -59,6 +62,13 @@ pub struct Cli {
     /// Shell and attach through `kubectl` instead of the built-in client.
     #[arg(long)]
     pub legacy_exec: bool,
+    /// Test the connection, discovery and a pods watch, print the result and
+    /// exit (0 good, 1 cannot connect, 2 usage, 3 degraded).
+    #[arg(long, conflicts_with_all = ["snapshot", "command"])]
+    pub check: bool,
+    /// Print the table of `--command` and exit (1 cannot list it, 2 usage).
+    #[arg(long, value_name = "FORMAT", requires = "command")]
+    pub snapshot: Option<SnapshotFormat>,
     /// Subcommand.
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
@@ -80,6 +90,23 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: ConfigCmd,
     },
+    /// Version, build, paths and kubeconfigs, then the `--check` summary.
+    Info {
+        /// Do not contact the cluster.
+        #[arg(long)]
+        offline: bool,
+    },
+}
+
+/// The output format of `--snapshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SnapshotFormat {
+    /// Aligned columns.
+    Text,
+    /// One JSON object.
+    Json,
+    /// One YAML document.
+    Yaml,
 }
 
 /// `k9rs config …`
@@ -136,6 +163,24 @@ mod tests {
                 cmd: ConfigCmd::Import(ImportArgs { yes: true, .. })
             })
         ));
+    }
+
+    #[test]
+    fn headless_flags() {
+        let c = Cli::try_parse_from(["k9rs", "--check", "--context", "x", "-A"]).unwrap();
+        assert!(c.check && c.all_namespaces);
+        let c = Cli::try_parse_from(["k9rs", "--snapshot", "json", "-c", "pods"]).unwrap();
+        assert_eq!(c.snapshot, Some(SnapshotFormat::Json));
+        let c = Cli::try_parse_from(["k9rs", "info", "--offline"]).unwrap();
+        assert!(matches!(c.cmd, Some(Cmd::Info { offline: true })));
+        for bad in [
+            &["k9rs", "--snapshot", "text"][..],
+            &["k9rs", "--snapshot", "csv", "-c", "pods"],
+            &["k9rs", "--check", "--snapshot", "text", "-c", "pods"],
+            &["k9rs", "--check", "-c", "pods"],
+        ] {
+            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

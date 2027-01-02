@@ -1,0 +1,7 @@
+---
+source: crates/k9rs/src/headless.rs
+expression: snapshot.text()
+---
+NAME                   RESTARTS  AGE
+web                          12  24h
+evil<U+001B>[31m name         0  24h

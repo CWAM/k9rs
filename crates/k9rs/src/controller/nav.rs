@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use k9rs_config::state::{ColumnLayout, StateFile};
 use k9rs_core::{Action, ColumnSpec, Gvr, ObjectKey, Scope};
-use k9rs_kube::{MetricsSubscription, MetricsTarget, ReflectorManager};
+use k9rs_kube::{MetricsClient, MetricsSubscription, MetricsTarget, ReflectorManager};
 use k9rs_resources::Descriptor;
 use k9rs_tui::chrome::Rbac;
 use k9rs_tui::palette::PaletteDialog;
@@ -14,7 +14,7 @@ use k9rs_tui::{DialogValue, KeyHint};
 use kube::api::{Api, ListParams};
 
 use super::gaps::{Limits, Reopen};
-use super::{AppController, Live, PICKER_TOKENS, Special, ViewKind, view_gvr};
+use super::{AppController, PICKER_TOKENS, Special, ViewKind, view_gvr};
 use crate::command;
 use crate::drill::RowFilter;
 use crate::helm_view::{Page, SharedHelm};
@@ -70,8 +70,8 @@ pub(crate) fn watch(
 }
 
 /// The usage polls the rows of `gvr` need in the namespaces of `scope`.
-pub(super) fn metrics(
-    live: &Live,
+pub(crate) fn metrics(
+    client: &MetricsClient,
     desc: Option<&Descriptor>,
     gvr: &Gvr,
     scope: &Namespaces,
@@ -89,7 +89,7 @@ pub(super) fn metrics(
             (_, Scope::Namespace(n)) => MetricsTarget::Pods(Some(n.clone())),
             _ => MetricsTarget::Pods(None),
         })
-        .map(|target| live.metrics.subscribe(target))
+        .map(|target| client.subscribe(target))
         .collect()
 }
 
