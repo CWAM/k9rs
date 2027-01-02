@@ -11,7 +11,6 @@
     clippy::unused_async,
     clippy::unused_self,
     clippy::format_push_string,
-    clippy::duration_suboptimal_units,
     clippy::match_same_arms,
     reason = "app wiring: long dispatch functions and handler signatures are kept as they are"
 )]
