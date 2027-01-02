@@ -3,8 +3,8 @@
 use k9rs_resources::actions::{ActionDef, ActionState};
 use k9rs_tui::KeyHint;
 
-use super::bindings::scope_gvr;
-use super::{Runtime, ViewCtx};
+use super::bindings::{kind_keys, scope_gvr};
+use super::{Runtime, ViewCtx, single_key};
 
 /// Actions that have a flow in this module.
 const IMPLEMENTED: &[&str] = &[
@@ -21,6 +21,12 @@ const IMPLEMENTED: &[&str] = &[
     "rollback",
     "trigger",
     "suspend",
+    "reconcile",
+    "force_reconcile",
+    "refresh",
+    "hard_refresh",
+    "sync",
+    "autosync",
     "cordon",
     "uncordon",
     "drain",
@@ -44,9 +50,14 @@ pub(super) fn plugin_hints(ctx: &ViewCtx, rt: &Runtime) -> Vec<KeyHint> {
     let gvr = scope_gvr(ctx);
     let mut sc = ctx.scope_ctx();
     sc.gvr_string = &gvr;
+    let shadowed = kind_keys(ctx, rt);
     rt.plugins
         .plugins_for(&sc, ctx.read_only)
         .into_iter()
+        .filter(|e| {
+            e.plugin.override_
+                || single_key(e.shortcut.as_str()).is_none_or(|k| !shadowed.contains(&k))
+        })
         .map(|e| {
             let desc = if e.plugin.description.is_empty() {
                 e.name.clone()
