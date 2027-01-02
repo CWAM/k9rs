@@ -1,0 +1,14 @@
+---
+source: crates/k9rs-tui/src/findings.rs
+expression: screen(&mut v)
+---
+✗ Deployment web: want 3 replicas got 2 available
+Rollout
+  ! desired 3, updated 3, ready 2, available 2
+  ✗ Available: False — MinimumReplicasUnavailable
+Blocking pods
+  ✗ web-1  0/1  CrashLoopBackOff →
+    ✗ app: CrashLoopBackOff, restarted 7 times
+      · last exit: Error (exit code 1), 5m ago
+Recent warnings
+  » 2m ago  BackOff: Back-off restarting failed container

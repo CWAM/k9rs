@@ -1,0 +1,14 @@
+---
+source: crates/k9rs-tui/src/findings.rs
+expression: screen(&mut v)
+---
+✗ Pod web-1 is CrashLoopBackOff (0/1 ready)
+Status
+  · phase Running
+  ! Ready: False — ContainersNotReady
+Containers
+  ✗ app: CrashLoopBackOff, restarted 7 times
+    » back-off 5m0s restarting failed container=app
+    · last exit: Error (exit code 1), 5m ago
+Placement
+  · node node-1

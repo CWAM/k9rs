@@ -25,6 +25,7 @@ pub mod color;
 pub mod component;
 pub mod detail;
 pub mod dialog;
+pub mod findings;
 pub mod home;
 pub mod input;
 pub mod jobs;
@@ -54,6 +55,7 @@ pub use dialog::{
     ColumnsDialog, ConfirmDialog, Dialog, DialogEvent, DialogValue, FieldKind, FieldSpec,
     InputDialog, PickerDialog, ProgressDialog, ProgressLines, TypeNameDialog,
 };
+pub use findings::FindingsView;
 pub use home::Home;
 pub use keymap::{Context, KeySpec, Keymap, Preset};
 pub use layout::{LayoutOp, PaneId, Split};
