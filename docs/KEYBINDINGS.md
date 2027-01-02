@@ -114,7 +114,7 @@ command palette.
 | `s` | node shell ✎ (needs the `nodeShell` feature gate; type the node name) | nodes |
 | `shift-d` | node debug ✎: a pod of the debug image on the node with its namespaces and `/host`, deleted afterwards (same gate and confirmation) | nodes |
 | `s` | scale ✎ | deployments, statefulsets, replicasets |
-| `s` | suspend or resume ✎ | cronjobs |
+| `s` | suspend or resume ✎ | cronjobs, [Flux kinds](#flux-cd-and-argo-cd) |
 | `a` | attach ✎ | pods, containers |
 | `shift-d` | add an ephemeral debug container and attach ✎ | pods, containers |
 | `t` | copy files to or from the container ✎ (`esc` cancels a running copy) | pods, containers |
@@ -126,9 +126,48 @@ command palette.
 | `i` | set image ✎ | pods, deployments, statefulsets, daemonsets, replicasets, jobs, cronjobs |
 | `t` | trigger ✎ | cronjobs |
 | `c` / `u` | cordon / uncordon ✎ | nodes |
+| `r` | reconcile ✎ (every marked row) | [Flux kinds](#flux-cd-and-argo-cd) |
+| `shift-r` | force reconcile ✎ (every marked row) | helmreleases, resourcesetinputproviders, fluxinstances |
+| `r` / `shift-r` | refresh / hard refresh ✎ (every marked row) | applications (Argo CD) |
+| `shift-z` | sync ✎ (prune is off; on, type the name) | applications (Argo CD) |
+| `s` | auto-sync off / on ✎ | applications, applicationsets (Argo CD) |
 
 Tables of kinds without a built-in descriptor (custom resources) have `e`, `ctrl-d`, `ctrl-n`, `shift-j` and plugins.
 A draft of `:create` / `ctrl-n` is kept and offered again in the same way.
+
+### Flux CD and Argo CD
+
+Each of these actions is one patch of the object, as the controllers expect it
+([ADR-0012](adr/0012-gitops-actions.md)): no `flux` or `argocd` CLI and no Argo
+CD login is needed, only RBAC `patch` on the kind. The idea comes from
+[sofka](https://github.com/nklmilojevic/sofka).
+
+- **Flux kinds:** kustomizations, helmreleases, gitrepositories,
+  ocirepositories, helmrepositories, helmcharts, buckets, imagerepositories,
+  imageupdateautomations, alerts, receivers, terraforms, resourcesets,
+  resourcesetinputproviders and fluxinstances. `r` sets
+  `reconcile.fluxcd.io/requestedAt`; `shift-r` also sets
+  `reconcile.fluxcd.io/forceAt` (HelmRelease, ResourceSetInputProvider and
+  FluxInstance). `s` flips `spec.suspend`, or for the Flux Operator's kinds the
+  `fluxcd.controlplane.io/reconcile` annotation; resuming also asks for a
+  reconcile.
+- **Argo CD Applications:** `r` / `shift-r` set
+  `argocd.argoproj.io/refresh` to `normal` / `hard`. `shift-z` starts a sync as
+  the Argo CD API server does, with the sync options and retry of the
+  Application's sync policy; it is refused while an operation is running, and
+  retried once if the Application changed while the dialog was open. `s` turns
+  automated sync off and keeps the policy in the annotation
+  `k9rs.dev/argocd-automated`; `s` again puts it back (or `automated: {}` when
+  there is none).
+- **Argo CD ApplicationSets:** `s` sets `applicationsSync: create-only` and back
+  (kept in `k9rs.dev/argocd-applications-sync`).
+
+`shift-r` and `shift-z` are built in on these kinds only. A plugin on them (the
+k9s Flux, Argo CD, cert-manager or external-secrets plugins) keeps its key on
+every other kind; on these kinds the built-in action wins unless the plugin has
+`override: true`, and `:warnings` names the plugin (not when its scope is a
+short name). A hot key on `shift-r` or `shift-z` needs `override: true`, as hot
+keys work in every view.
 
 ## YAML and describe views
 
@@ -278,6 +317,9 @@ names it at start, and `:warnings` says how to fix it. Either
   views it applies to; the built-in action is then not on that key there, or
 - give the plugin another `shortCut`.
 
+The Flux CD and Argo CD keys `shift-r` and `shift-z` are built in on their
+kinds only: see [Flux CD and Argo CD](#flux-cd-and-argo-cd).
+
 Two plugins on the same key in overlapping views: the one with
 `override: true` keeps it, else the one whose name sorts first; `:warnings`
 names the hidden one.
@@ -372,7 +414,7 @@ prompts and dialogs are not remappable.
 | Section | Action ids |
 |---|---|
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
-| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets`, `used_by` |
+| `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `reconcile`, `force_reconcile`, `refresh`, `hard_refresh`, `sync`, `autosync`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets`, `used_by` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
 | `table` | `table.events`, `node.debug`, `table.copy`, `table.copy_namespace`, `table.warp`, `context.rename`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |

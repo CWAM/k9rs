@@ -20,7 +20,7 @@ may have been fixed in passing; check before working on it.
 - **File copy:** no real-cluster test of `tar` variants (GNU, busybox).
 - **Phase 4 (ROADMAP):**
   - merged multi-cluster views;
-  - GitOps status;
+  - GitOps status: ownership, drift, Argo CD resource trees and per-resource sync, HelmRelease reset, MCP tools (the Flux and Argo CD tables and actions are built, [ADR-0012](adr/0012-gitops-actions.md));
   - security report CRDs;
   - event retention;
   - JSON-RPC plugins;

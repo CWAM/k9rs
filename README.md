@@ -23,6 +23,10 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - **Actions:** edit, delete, kill, scale, restart, rollback, cronjob
   trigger and suspend, cordon, drain, sanitizing completed and failed pods.
   RBAC-aware, and all gone in read-only mode.
+- **Flux CD and Argo CD:** reconcile, suspend and resume Flux objects; refresh,
+  sync and switch auto-sync of Argo CD Applications, each as one patch of the
+  object, with no `flux` or `argocd` CLI (idea from
+  [sofka](https://github.com/nklmilojevic/sofka)).
 - **Between objects:** owners, "used by", a pod's node, a row's namespace.
 - **Shell, attach, node shell and port-forwards** (`:pf`) without `kubectl`,
   which remains an optional fallback.
