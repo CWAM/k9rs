@@ -234,6 +234,8 @@ watching is `bin::kubeconfig_watch`, which config files use too.
   request/response pairs; `k9rs-fakeapi` for a stateful server with watch, logs,
   exec, attach and port-forward.
 * The real binary: PTY tests in `crates/k9rs-e2e/tests/it/pty_*.rs`.
-* Real clusters: `cargo xtask e2e` (kind) and `cargo xtask bench` (KWOK).
+* Real clusters: `cargo xtask e2e` (kind) and `cargo xtask bench` (KWOK);
+  `cargo xtask bench --compare` measures k9s, k9rs and sofka side by side
+  ([benchmark.md](benchmark.md)).
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md#testing-locally).
