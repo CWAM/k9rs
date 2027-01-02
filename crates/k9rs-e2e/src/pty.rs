@@ -10,6 +10,7 @@
 //! no binary can be found the tests print `SKIP: …` and pass.
 
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,95 @@ pub const ROWS: u16 = 40;
 pub const COLS: u16 = 140;
 /// Default wait for something to appear on screen; generous so loaded CI machines pass.
 pub const WAIT: Duration = Duration::from_secs(30);
+
+/// Size and behaviour of a terminal started with [`Term::spawn_program`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermOptions {
+    /// Height in rows.
+    pub rows: u16,
+    /// Width in columns.
+    pub cols: u16,
+    /// Answer the queries a terminal emulator answers (device attributes, status,
+    /// cursor position, foreground and background colour; see [`query_replies`]),
+    /// so that a program that asks does not wait for a timeout.
+    pub answer_queries: bool,
+}
+
+impl Default for TermOptions {
+    fn default() -> Self {
+        Self {
+            rows: ROWS,
+            cols: COLS,
+            answer_queries: false,
+        }
+    }
+}
+
+/// What [`query_replies`] answers.
+#[derive(Debug, Clone, Copy)]
+enum Query {
+    /// Primary device attributes: a VT220 with ANSI colour.
+    Primary,
+    /// Secondary device attributes.
+    Secondary,
+    /// Device status: OK.
+    Status,
+    /// Cursor position report.
+    Cursor,
+    /// OSC 10 or 11 (foreground or background colour), with the terminator of the question.
+    Colour(u8, &'static [u8]),
+}
+
+/// The queries answered, as the program writes them.
+const QUERIES: &[(&[u8], Query)] = &[
+    (b"\x1b[c", Query::Primary),
+    (b"\x1b[0c", Query::Primary),
+    (b"\x1b[>c", Query::Secondary),
+    (b"\x1b[>0c", Query::Secondary),
+    (b"\x1b[5n", Query::Status),
+    (b"\x1b[6n", Query::Cursor),
+    (b"\x1b]10;?\x07", Query::Colour(10, b"\x07")),
+    (b"\x1b]10;?\x1b\\", Query::Colour(10, b"\x1b\\")),
+    (b"\x1b]11;?\x07", Query::Colour(11, b"\x07")),
+    (b"\x1b]11;?\x1b\\", Query::Colour(11, b"\x1b\\")),
+];
+
+/// Replies to the terminal queries that end in `chunk`, the latest output of the
+/// program, as a dark xterm-like terminal answers them. `tail` holds the end of
+/// the previous output, so that a query split between two reads is still seen;
+/// it is updated. `cursor` is the (row, column) of the cursor, from 0.
+pub fn query_replies(tail: &mut Vec<u8>, chunk: &[u8], cursor: (u16, u16)) -> Vec<u8> {
+    let longest = QUERIES.iter().map(|(q, _)| q.len()).max().unwrap_or(0);
+    let old = tail.len();
+    tail.extend_from_slice(chunk);
+    let mut out = Vec::new();
+    for (i, _) in tail.iter().enumerate().filter(|(_, b)| **b == 0x1b) {
+        for (q, what) in QUERIES {
+            if tail[i..].starts_with(q) && i + q.len() > old {
+                match what {
+                    Query::Primary => out.extend_from_slice(b"\x1b[?62;22c"),
+                    Query::Secondary => out.extend_from_slice(b"\x1b[>1;10;0c"),
+                    Query::Status => out.extend_from_slice(b"\x1b[0n"),
+                    Query::Cursor => out.extend_from_slice(
+                        format!("\x1b[{};{}R", cursor.0 + 1, cursor.1 + 1).as_bytes(),
+                    ),
+                    Query::Colour(n, end) => {
+                        let rgb = if *n == 10 {
+                            "d0d0/d0d0/d0d0"
+                        } else {
+                            "0000/0000/0000"
+                        };
+                        out.extend_from_slice(format!("\x1b]{n};rgb:{rgb}").as_bytes());
+                        out.extend_from_slice(end);
+                    }
+                }
+            }
+        }
+    }
+    let keep = tail.len().saturating_sub(longest - 1);
+    tail.drain(..keep);
+    out
+}
 
 /// Path of the `k9rs` binary, building it if needed. `None` (after printing a `SKIP` note)
 /// when it cannot be found.
@@ -154,6 +244,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn answers_terminal_queries_once_even_when_split() {
+        let mut tail = Vec::new();
+        let none = Vec::<u8>::new();
+        assert_eq!(
+            query_replies(&mut tail, b"plain text \x1b[?1049h", (0, 0)),
+            none
+        );
+        assert_eq!(
+            query_replies(&mut tail, b"\x1b[c\x1b]11;?\x07", (0, 0)),
+            b"\x1b[?62;22c\x1b]11;rgb:0000/0000/0000\x07"
+        );
+        // Split across two reads: answered once, when it is complete.
+        assert_eq!(query_replies(&mut tail, b"\x1b]10;?\x1b", (0, 0)), none);
+        assert_eq!(
+            query_replies(&mut tail, b"\\\x1b[6n", (4, 9)),
+            b"\x1b]10;rgb:d0d0/d0d0/d0d0\x1b\\\x1b[5;10R"
+        );
+        // Already answered queries left in the tail are not answered again.
+        assert_eq!(query_replies(&mut tail, b"x", (0, 0)), none);
+        assert!(tail.len() < 8);
+    }
+
+    #[test]
     fn history_records_changed_bottom_and_notable_rows_once_and_is_capped() {
         let mut parser = vt100::Parser::new(
             std::num::NonZeroU16::new(10).expect("rows"),
@@ -188,13 +301,13 @@ mod tests {
 /// A running `k9rs` in a pseudo-terminal.
 pub struct Term {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     parser: Arc<Mutex<vt100::Parser>>,
     eof: Arc<AtomicBool>,
     raw: Arc<Mutex<Vec<u8>>>,
     history: Arc<Mutex<History>>,
-    _home: tempfile::TempDir,
+    _home: Option<tempfile::TempDir>,
 }
 
 impl std::fmt::Debug for Term {
@@ -242,41 +355,74 @@ impl Term {
     ) -> Self {
         let home = short_tempdir();
         let extra_env = setup(home.path());
+        let mut env: Vec<(String, OsString)> = ["PATH", "LANG", "LC_ALL"]
+            .into_iter()
+            .filter_map(|k| std::env::var_os(k).map(|v| (k.to_owned(), v)))
+            .collect();
+        let dir = |sub: &str| home.path().join(sub).into_os_string();
+        env.extend([
+            ("TERM".to_owned(), OsString::from("xterm-256color")),
+            ("HOME".to_owned(), home.path().as_os_str().to_owned()),
+            ("XDG_CONFIG_HOME".to_owned(), dir("config")),
+            ("XDG_STATE_HOME".to_owned(), dir("state")),
+            ("XDG_CACHE_HOME".to_owned(), dir("cache")),
+            ("XDG_DATA_HOME".to_owned(), dir("data")),
+            (
+                "NO_PROXY".to_owned(),
+                OsString::from("127.0.0.1,localhost,::1"),
+            ),
+        ]);
+        env.extend(extra_env.into_iter().map(|(k, v)| (k, OsString::from(v))));
+        Self::start(bin, args, &env, TermOptions::default(), Some(home))
+    }
+
+    /// Start any `program` with `args` in a pseudo-terminal of `opts`' size. Its
+    /// environment is exactly `env` (later entries win): nothing is inherited, and
+    /// no flag is added. Used to run programs other than `k9rs`.
+    ///
+    /// # Panics
+    /// Panics if the PTY cannot be created or the program cannot be started.
+    pub fn spawn_program(
+        program: &Path,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        env: &[(String, OsString)],
+        opts: TermOptions,
+    ) -> Self {
+        Self::start(program, args, env, opts, None)
+    }
+
+    fn start(
+        program: &Path,
+        args: &[impl AsRef<std::ffi::OsStr>],
+        env: &[(String, OsString)],
+        opts: TermOptions,
+        home: Option<tempfile::TempDir>,
+    ) -> Self {
         let pair = native_pty_system()
             .openpty(PtySize {
-                rows: ROWS,
-                cols: COLS,
+                rows: opts.rows,
+                cols: opts.cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
             .expect("openpty");
-        let mut cmd = CommandBuilder::new(bin);
+        let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
         cmd.env_clear();
-        for k in ["PATH", "LANG", "LC_ALL"] {
-            if let Some(v) = std::env::var_os(k) {
-                cmd.env(k, v);
-            }
-        }
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("HOME", home.path());
-        cmd.env("XDG_CONFIG_HOME", home.path().join("config"));
-        cmd.env("XDG_STATE_HOME", home.path().join("state"));
-        cmd.env("XDG_CACHE_HOME", home.path().join("cache"));
-        cmd.env("XDG_DATA_HOME", home.path().join("data"));
-        cmd.env("NO_PROXY", "127.0.0.1,localhost,::1");
-        cmd.env("NO_COLOR", "");
-        cmd.env_remove("NO_COLOR");
-        for (k, v) in extra_env {
+        for (k, v) in env {
             cmd.env(k, v);
         }
-        let child = pair.slave.spawn_command(cmd).expect("spawn k9rs");
+        let child = pair
+            .slave
+            .spawn_command(cmd)
+            .unwrap_or_else(|e| panic!("spawn {}: {e}", program.display()));
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("pty reader");
-        let writer = pair.master.take_writer().expect("pty writer");
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(pair.master.take_writer().expect("pty writer")));
         let parser = Arc::new(Mutex::new(vt100::Parser::new(
-            std::num::NonZeroU16::new(ROWS).expect("rows"),
-            std::num::NonZeroU16::new(COLS).expect("cols"),
+            std::num::NonZeroU16::new(opts.rows).expect("rows"),
+            std::num::NonZeroU16::new(opts.cols).expect("cols"),
             0,
         )));
         let eof = Arc::new(AtomicBool::new(false));
@@ -286,8 +432,10 @@ impl Term {
         {
             let (parser, eof, raw, history) =
                 (parser.clone(), eof.clone(), raw.clone(), history.clone());
+            let answer = opts.answer_queries.then(|| writer.clone());
             std::thread::spawn(move || {
                 let mut buf = [0u8; 16 * 1024];
+                let mut tail = Vec::new();
                 while let Ok(n) = reader.read(&mut buf) {
                     if n == 0 {
                         break;
@@ -301,6 +449,15 @@ impl Term {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .observe(p.screen(), started.elapsed());
+                    let cursor = p.screen().cursor_position();
+                    drop(p);
+                    if let Some(w) = &answer {
+                        let reply = query_replies(&mut tail, &buf[..n], cursor);
+                        if !reply.is_empty() {
+                            let mut w = w.lock().unwrap_or_else(PoisonError::into_inner);
+                            let _ = w.write_all(&reply).and_then(|()| w.flush());
+                        }
+                    }
                 }
                 eof.store(true, Ordering::SeqCst);
             });
@@ -413,10 +570,8 @@ impl Term {
     /// # Panics
     /// Panics if the write to the PTY fails while the process is still alive.
     pub fn send(&mut self, text: &str) {
-        if let Err(e) = self
-            .writer
-            .write_all(text.as_bytes())
-            .and_then(|()| self.writer.flush())
+        let mut w = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(e) = w.write_all(text.as_bytes()).and_then(|()| w.flush())
             && !self.eof.load(Ordering::SeqCst)
         {
             panic!("write to pty failed: {e}");
