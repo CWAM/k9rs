@@ -31,6 +31,9 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - **Tabs and split panes**, each with its own views, namespace and filter
   (`alt-t`, `alt-v`, `alt-h`); `restore_tabs` reopens them.
 - **k9s plugins, skins and aliases**, imported on first run.
+- **Opt-in TLS workarounds** for API servers the standard client cannot reach:
+  X.509 v1 client certificates, servers that refuse resumed TLS sessions, and
+  `tsh proxy kube`-style certificates ([TLS troubleshooting](#tls-troubleshooting)).
 - An [**MCP server**](crates/k9rs-mcp/README.md) for AI assistants, read-only by
   default.
 
@@ -185,6 +188,20 @@ k9rs-only settings go under `k9rs:` in `config.yaml`, for example
 `readOnly`, and `sync_kubectl_context` (which **modifies your kubeconfig**, as
 does renaming a context with `r` in `:ctx`, after asking).
 
+A per-context `config.yaml` may have a `k9rs:` section too. Its one key today
+is `tls`, with `allow_v1_client_cert`, `no_tls_resumption` and
+`trust_exact_server_cert`, all `false` by default
+([TLS troubleshooting](#tls-troubleshooting)):
+
+```yaml
+# clusters/<cluster>/<context>/config.yaml
+k9s:
+  readOnly: true
+k9rs:
+  tls:
+    no_tls_resumption: true
+```
+
 ## Files and environment
 
 | | Linux | macOS | Windows |
@@ -209,6 +226,40 @@ log file. Look there first when a cluster does not connect.
 | `KUBECONFIG` | see [Quick start](#quick-start) |
 
 Command-line flags win over variables, and variables over `config.yaml`.
+
+## TLS troubleshooting
+
+Some clusters that `kubectl` reaches need a workaround in k9rs, which uses
+rustls. Each one is off by default, is never switched on by itself, and
+weakens a check, so turn on only the one a cluster needs, for its context if
+you can. When any is on, the status line names it after connecting and the
+log says so. `k9rs-mcp` takes the same flags and reads the same files. The
+ideas come from [sofka](https://github.com/nklmilojevic/sofka).
+[ADR-0016](docs/adr/0016-tls-workarounds.md) has the details.
+
+- **"the client certificate of this context is X.509 v1"** (kubeconfigs from
+  older MicroK8s and some hand-made CAs).
+  - Switch: `--allow-v1-client-cert`, or `allow_v1_client_cert: true` under
+    the context's `k9rs: tls:`.
+  - Trade-off: v1 certificates carry no extensions, so nothing in the
+    certificate limits what its key may be used for. k9rs accepts only one
+    without extensions whose key matches the private key, and only from
+    `client-certificate(-data)` in the kubeconfig, never from an exec plugin.
+- **The first requests work, then `401 Unauthorized`**, although the same
+  credentials work with `kubectl` (seen on AKS with client certificates). k9rs
+  shows a hint naming the switch at the first 401.
+  - Switch: `--no-tls-resumption`, or `no_tls_resumption: true`.
+  - Trade-off: every connection makes a full TLS handshake, which is slower;
+    nothing is verified less.
+- **`CaUsedAsEndEntity` or `UnknownIssuer` when the kubeconfig's CA is the
+  server's own certificate** (`tsh proxy kube` and some local proxies).
+  - Switch: `trust_exact_server_cert: true` for the context (no flag).
+  - Trade-off: after standard verification fails for one of those two reasons,
+    a certificate that is byte for byte one of the kubeconfig's CA certificates
+    is accepted. It must still be in its validity period, carry no name
+    constraints or unknown critical extensions, allow server authentication and
+    name the host. It changes nothing with `insecure-skip-tls-verify` or without
+    a `certificate-authority`.
 
 ## Docs
 

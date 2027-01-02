@@ -151,6 +151,13 @@ it; a port can be reached by others, so:
 | `--http <addr>` | off (stdio) | Serve [Streamable HTTP](#http-transport) on this IP and port. |
 | `--http-token-file <path>` | generated | Bearer token, at least 16 characters, in a file only you can read (`chmod 600`). |
 | `--http-allow-remote` | off | Let `--http` use a non-loopback address. |
+| `--allow-v1-client-cert` | off | Accept an X.509 v1 client certificate from the kubeconfig. |
+| `--no-tls-resumption` | off | Never resume a TLS session (for servers that answer one with 401). |
+
+These two, and `trust_exact_server_cert`, can also be set for the context in
+k9rs's per-context `config.yaml` (`k9rs: tls:`); see
+[TLS troubleshooting](../../README.md#tls-troubleshooting). Those that are on
+are named on stderr at start.
 
 ## Tools
 

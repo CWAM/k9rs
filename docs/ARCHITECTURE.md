@@ -68,6 +68,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Pulses, capacity | `resources::capacity` | `tui::charts`, `bin::pulses`, `bin::capacity_view` |
 | Related objects (`o`, `f`, `shift-j`, `z`) | `resources::actions` | `bin::controller::related` |
 | Config and kubeconfig watching | `config` | `bin::kubeconfig_watch` |
+| TLS workarounds (ADR-0016) | `kube::tls` (client built around a changed rustls config; `tls::builder` follows kube 5.3), `config::k9s::ContextTls` | `bin::cli`, `bin::controller::gaps::connect_options`, `bin::controller::connect`, `mcp` |
 
 ## Files on disk
 
@@ -76,7 +77,7 @@ Paths come from `k9rs_config::paths` only ([ADR-0011](adr/0011-state-and-per-con
 | File | Contents |
 |---|---|
 | `<config>/config.yaml` | `k9s:` (imported settings) and `k9rs:` (k9rs-only keys) |
-| `<config>/clusters/<cluster>/<context>/{config,aliases,hotkeys,plugins}.yaml` | Per-context config and companion files, k9s format |
+| `<config>/clusters/<cluster>/<context>/{config,aliases,hotkeys,plugins}.yaml` | Per-context config and companion files, k9s format; `config.yaml` may add `k9rs:` (k9rs-only keys: `tls`) |
 | `<state>/screen-dumps/<cluster>/<context>/` | Saved logs and tables saved with `ctrl-s` (`screenDumpDir` moves it) |
 | `<config>/{aliases,views,plugins,hotkeys,jumps}.yaml`, `skins/`, `plugins/` | k9s formats |
 | `<config>/keymap.yaml` | Key remapping (k9rs only) |
@@ -211,6 +212,8 @@ actions, which are queued rather than handled recursively.
 | Latest-wins background jobs | `k9rs_tui::jobs` |
 | `Quantity` and time/age formatting | `k9rs_core::quantity`, `k9rs_core::value` |
 | File locations, per-context config path | `k9rs_config::paths` |
+| Reading a per-context `config.yaml` | `k9rs_config::load_context_file` (`load_context_config` reads through it) |
+| Building the kube client; TLS workarounds | `k9rs_kube::tls::client` (`Client::try_from` when every switch is off) |
 | `state.yaml` reading and writing | `k9rs_config::state::StateFile` |
 | Label selectors: parsing, matching, JSON object ↔ string | `k9rs_filter::{LabelSelector, selector_string, equality_selector, labels_of}` |
 | GET of JSON documents; event lists by involved object | `k9rs_kube::fetch::{get_json, list_events}` |
