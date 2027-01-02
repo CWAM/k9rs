@@ -49,7 +49,7 @@ ratatui.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 # The "did you mean" of `--snapshot`; clap already depends on it.
-strsim = "0.11"
+strsim.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "signal"] }
 tokio-util.workspace = true
