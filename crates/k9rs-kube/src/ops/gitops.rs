@@ -1,6 +1,6 @@
 //! Flux CD and Argo CD actions (ADR-0012): each one is a JSON merge patch of
-//! the object, as the `flux` and `argocd` CLIs would send; neither CLI nor the
-//! Argo CD API server is needed.
+//! the object, the change the `flux` CLI or the Argo CD API server would make;
+//! neither that CLI nor the Argo CD API server is needed.
 //!
 //! Idea from sofka (https://github.com/nklmilojevic/sofka, src/app/helpers.rs
 //! @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević: these
