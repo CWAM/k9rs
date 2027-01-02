@@ -10,7 +10,8 @@ pub mod settings;
 pub mod skin;
 
 pub use context::{
-    ContextConfig, ContextConfigFile, FeatureGates, NamespaceConfig, ProxyConfig, ViewConfig,
+    ContextConfig, ContextConfigFile, ContextK9rs, ContextTls, FeatureGates, NamespaceConfig,
+    ProxyConfig, ViewConfig,
 };
 pub use files::{
     Aliases, HotKey, HotKeys, Jump, Jumps, KeyList, KeymapFile, Plugin, PluginInput,

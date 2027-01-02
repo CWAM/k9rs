@@ -63,6 +63,42 @@
       },
       "type": "object"
     },
+    "ContextK9rs": {
+      "description": "Contents of the `k9rs:` key of a per-context file.",
+      "properties": {
+        "tls": {
+          "$ref": "#/$defs/ContextTls",
+          "default": {
+            "allow_v1_client_cert": false,
+            "no_tls_resumption": false,
+            "trust_exact_server_cert": false
+          },
+          "description": "TLS workarounds for this context's API server (ADR-0016)."
+        }
+      },
+      "type": "object"
+    },
+    "ContextTls": {
+      "description": "`k9rs.tls:` of a per-context file: workarounds for API servers the\nstandard TLS client cannot reach. All off by default; each one weakens a\ncheck, so turn on only the one a server needs.",
+      "properties": {
+        "allow_v1_client_cert": {
+          "default": false,
+          "description": "Present an X.509 v1 client certificate from the kubeconfig's\n`client-certificate(-data)`, which is refused otherwise. Like\n`--allow-v1-client-cert`.",
+          "type": "boolean"
+        },
+        "no_tls_resumption": {
+          "default": false,
+          "description": "Never resume a TLS session: for API servers that answer a resumed\none with 401 Unauthorized. Like `--no-tls-resumption`.",
+          "type": "boolean"
+        },
+        "trust_exact_server_cert": {
+          "default": false,
+          "description": "Accept a server certificate that is byte for byte a certificate of\nthe kubeconfig's `certificate-authority(-data)`, as `tsh proxy kube`\nserves, once standard verification has failed only for that reason\nand the certificate passes the other checks. No command-line flag.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "FeatureGates": {
       "description": "`featureGates:` section.",
       "properties": {
@@ -124,6 +160,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "A per-context `config.yaml`.",
   "properties": {
+    "k9rs": {
+      "$ref": "#/$defs/ContextK9rs",
+      "description": "Settings only k9rs understands (as `k9rs:` in `config.yaml`, ADR-0005)."
+    },
     "k9s": {
       "$ref": "#/$defs/ContextConfig",
       "default": {
