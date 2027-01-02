@@ -137,13 +137,26 @@ fn run_tui(plan: &Plan, tool: Tool, bin: &Path, round: usize, k9s_extra: &[&str]
         let at_ready = Instant::now();
         row.insert("startup_ms".into(), json!(ms));
         let screen = term.screen();
-        row.insert(
-            "visible_pods".into(),
-            json!(tool.title_count(&screen, "pods")),
-        );
+        let visible = tool.title_count(&screen, "pods");
+        row.insert("visible_pods".into(), json!(visible));
         dump("ready", &screen);
 
-        std::thread::sleep(plan.settle);
+        // While waiting for the RSS samples: when does the title count every pod?
+        let all = u64::try_from(plan.pods).unwrap_or(u64::MAX);
+        let mut all_pods_ms = visible.is_some_and(|n| n >= all).then_some(ms);
+        while at_ready.elapsed() < plan.settle {
+            if all_pods_ms.is_none()
+                && tool
+                    .title_count(&term.screen(), "pods")
+                    .is_some_and(|n| n >= all)
+            {
+                all_pods_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(ms) = all_pods_ms {
+            row.insert("all_pods_ms".into(), json!(ms));
+        }
         let mut rss = Vec::new();
         for i in 0..plan.samples {
             if i > 0 {
@@ -364,6 +377,7 @@ fn summarize(runs: &[Value], commands: &BTreeMap<&str, BTreeMap<&str, Vec<f64>>>
         let mut s = serde_json::Map::new();
         for key in [
             "startup_ms",
+            "all_pods_ms",
             "filter_ms",
             "clear_ms",
             "statefulsets_ms",
@@ -408,6 +422,7 @@ fn markdown(summary: &Value, tools: &[Tool]) -> String {
     use std::fmt::Write as _;
     let rows = [
         ("startup_ms", "Pods view ready, ms"),
+        ("all_pods_ms", "Title counts every pod, ms"),
         ("filter_ms", "Filter for one pod, ms"),
         ("clear_ms", "Clear the filter, ms"),
         ("statefulsets_ms", "`:statefulsets`, ms"),
