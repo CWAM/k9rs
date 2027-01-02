@@ -59,6 +59,14 @@ pub struct Cli {
     /// Shell and attach through `kubectl` instead of the built-in client.
     #[arg(long)]
     pub legacy_exec: bool,
+    /// Accept an X.509 v1 client certificate from the kubeconfig (refused
+    /// otherwise); see "TLS troubleshooting" in the README.
+    #[arg(long)]
+    pub allow_v1_client_cert: bool,
+    /// Never resume a TLS session, for API servers that answer a resumed one
+    /// with 401 Unauthorized; see "TLS troubleshooting" in the README.
+    #[arg(long)]
+    pub no_tls_resumption: bool,
     /// Subcommand.
     #[command(subcommand)]
     pub cmd: Option<Cmd>,
@@ -121,12 +129,14 @@ mod tests {
             "--kubeconfig",
             "/b",
             "--no-import",
+            "--no-tls-resumption",
         ])
         .unwrap();
         assert_eq!(c.context.as_deref(), Some("x"));
         assert_eq!(c.namespace.as_deref(), Some("kube-system"));
         assert_eq!(c.command.as_deref(), Some("deploy"));
         assert!(c.readonly && c.no_import);
+        assert!(c.no_tls_resumption && !c.allow_v1_client_cert);
         assert_eq!(c.kubeconfig, ["/a", "/b"]);
 
         let c = Cli::try_parse_from(["k9rs", "config", "import", "--yes"]).unwrap();

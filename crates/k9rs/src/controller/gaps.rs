@@ -621,7 +621,8 @@ impl AppController {
     }
 
     /// Connection settings of `context` (`None`: the current one), with the
-    /// terminal for credential plugins and the context's `proxy.address`.
+    /// terminal for credential plugins, the context's `proxy.address`, and
+    /// the TLS workarounds of the command line and of the context.
     ///
     /// # Errors
     /// The proxy address is not usable: connecting without it could reach the
@@ -635,17 +636,24 @@ impl AppController {
         });
         let kubeconfigs = &self.cfg.kubeconfigs;
         let name = context.or_else(|| kubeconfigs.current_context());
-        let proxy_url = match (self.cfg.config_dir.as_deref(), name) {
-            (Some(dir), Some(name)) => kubeconfigs
-                .context(name)
-                .map(|c| crate::user_config::proxy_url(dir, &c.cluster, name))
-                .transpose()?
-                .flatten(),
-            _ => None,
-        };
+        let found = self
+            .cfg
+            .config_dir
+            .as_deref()
+            .zip(name.and_then(|n| kubeconfigs.context(n).map(|c| (n, c.cluster))));
+        let proxy_url = found
+            .as_ref()
+            .map(|(dir, (name, cluster))| crate::user_config::proxy_url(dir, cluster, name))
+            .transpose()?
+            .flatten();
+        let tls = found.map_or(self.cfg.connect.tls, |(dir, (name, cluster))| {
+            let context = crate::user_config::tls_options(dir, &cluster, name);
+            self.cfg.connect.tls.union(context)
+        });
         Ok(ConnectOptions {
             terminal: Some(gate),
             proxy_url,
+            tls,
             ..self.cfg.connect.clone()
         })
     }

@@ -233,6 +233,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         read_only: config.read_only,
     };
     ccfg.cli_read_only = cli.readonly;
+    // Per-context settings are added on connecting (`connect_options`).
+    ccfg.connect.tls = k9rs_kube::TlsOptions {
+        allow_v1_client_cert: cli.allow_v1_client_cert,
+        no_tls_resumption: cli.no_tls_resumption,
+        trust_exact_server_cert: false,
+    };
     ccfg.state_path = StateFile::path_in(&env);
     ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
     let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));

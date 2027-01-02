@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use k9rs_config::k9s::{Jump, ViewSetting};
-use k9rs_config::{UserFiles, load_context_config, paths};
+use k9rs_config::{UserFiles, load_context_config, load_context_file, paths};
 use k9rs_core::Gvr;
 use k9rs_plugin::{PluginSet, PluginWarning};
 use k9rs_resources::{ColumnType, Registry, UserColumns};
@@ -215,6 +215,22 @@ pub fn proxy_url(
     address.map(|a| parse_proxy(&a)).transpose()
 }
 
+/// The TLS workarounds `context`'s config file switches on (`k9rs.tls`,
+/// ADR-0016). An unreadable file switches none on; it is reported on
+/// connecting.
+pub fn tls_options(config_dir: &Path, cluster: &str, context: &str) -> k9rs_kube::TlsOptions {
+    let tls = load_context_file(config_dir, cluster, context)
+        .ok()
+        .flatten()
+        .map(|f| f.k9rs.tls)
+        .unwrap_or_default();
+    k9rs_kube::TlsOptions {
+        allow_v1_client_cert: tls.allow_v1_client_cert,
+        no_tls_resumption: tls.no_tls_resumption,
+        trust_exact_server_cert: tls.trust_exact_server_cert,
+    }
+}
+
 fn parse_proxy(address: &str) -> Result<http::Uri, String> {
     address
         .parse::<http::Uri>()
@@ -249,6 +265,25 @@ mod tests {
         write("user:hunter2@nowhere");
         let err = proxy_url(d.path(), "c", "x").unwrap_err();
         assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    #[test]
+    fn tls_workarounds_come_from_the_context_config_and_are_off_otherwise() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("clusters/c/x");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(tls_options(d.path(), "c", "x").is_default(), "no file");
+        let file = dir.join("config.yaml");
+        std::fs::write(&file, "k9rs:\n  tls:\n    trust_exact_server_cert: true\n").unwrap();
+        let on = tls_options(d.path(), "c", "x");
+        assert!(on.trust_exact_server_cert);
+        assert!(!on.allow_v1_client_cert && !on.no_tls_resumption);
+        assert!(
+            tls_options(d.path(), "c", "other").is_default(),
+            "another context"
+        );
+        std::fs::write(&file, "k9rs: [\n").unwrap();
+        assert!(tls_options(d.path(), "c", "x").is_default(), "unreadable");
     }
 
     #[test]

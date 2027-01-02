@@ -1,5 +1,5 @@
-//! k9s' keys between related objects, and the version warning, through the
-//! real binary against the fake API.
+//! k9s' keys between related objects, and what the status line says on
+//! connecting, through the real binary against the fake API.
 #![cfg(unix)]
 
 use k9rs_e2e::pty::Session;
@@ -40,4 +40,21 @@ fn a_cluster_outside_the_supported_range_is_named_in_the_status_line() {
     };
     s.term
         .expect("cluster 1.29 is older than the supported range");
+}
+
+#[test]
+fn tls_workarounds_are_named_in_the_status_line() {
+    // From the command line, and from the context's file (ADR-0016).
+    let Some(s) = Session::start_with(Options::default(), &["--no-tls-resumption"], |home| {
+        let file = home.join("config/k9rs/clusters/k9rs-fake/k9rs-fake/config.yaml");
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&file, "k9rs:\n  tls:\n    trust_exact_server_cert: true\n").expect("write");
+        Vec::new()
+    }) else {
+        return;
+    };
+    s.term.expect(
+        "TLS workarounds: no TLS session resumption, server certificate may be the exact CA",
+    );
+    s.term.expect("crashloop");
 }
