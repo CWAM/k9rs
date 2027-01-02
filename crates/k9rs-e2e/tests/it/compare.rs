@@ -716,7 +716,7 @@ fn fake_smoke() {
         settle: Duration::from_millis(100),
         samples: 2,
         sample_gap: Duration::from_millis(50),
-        timeout: Duration::from_secs(60),
+        timeout: Duration::from_mins(1),
         command_runs: 2,
         root: dir.path().join("runs"),
         dump: false,
