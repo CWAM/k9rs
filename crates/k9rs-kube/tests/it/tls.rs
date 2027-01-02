@@ -647,15 +647,20 @@ async fn a_server_refusing_resumed_sessions_works_only_without_resumption() {
     let session = connect_to(&server, &ca("ca.pem"), &user, TlsOptions::default())
         .await
         .unwrap();
+    let hint = session.unauthorized_hint().unwrap();
+    assert_eq!(*hint.borrow(), None);
     let err = session.client().apiserver_version().await.unwrap_err();
     assert!(
         matches!(&err, kube::Error::Api(s) if s.code == 401),
         "{err}"
     );
+    let said = (*hint.borrow()).unwrap();
+    assert!(said.contains("--no-tls-resumption"), "{said}");
     let session = connect_to(&server, &ca("ca.pem"), &user, NO_RESUME)
         .await
         .unwrap();
     session.client().apiserver_version().await.unwrap();
+    assert_eq!(*session.unauthorized_hint().unwrap().borrow(), None);
 }
 
 // ---------------------------------------------------------------------------

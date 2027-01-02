@@ -154,6 +154,13 @@ impl ClusterSession {
         self.swapper.as_ref().map(ClientSwapper::auth_failures)
     }
 
+    /// Becomes a hint naming `--no-tls-resumption` at the first `401
+    /// Unauthorized` while TLS sessions may be resumed (ADR-0016); `None` for
+    /// sessions not made by [`connect`](Self::connect).
+    pub fn unauthorized_hint(&self) -> Option<tokio::sync::watch::Receiver<Option<&'static str>>> {
+        self.swapper.as_ref().map(ClientSwapper::unauthorized_hint)
+    }
+
     /// Wrap an existing client without contacting the server (tests use
     /// `k9rs-testkit`'s mock client). The default namespace is the client's.
     pub fn from_client(client: kube::Client) -> Self {
