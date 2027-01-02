@@ -59,7 +59,12 @@ Open:
   - the `HOMEBREW_TAP_TOKEN` secret (the tap repository `cwam/homebrew-tap` exists);
   - the Nix `fakeHash`;
   - AUR `SKIP` sums;
-  - winget `InstallerSha256`.
+  - winget `InstallerSha256`;
+  - package repositories: the signing keys, the `packages` environment and its
+    secrets, the host and its upload step, `https://packages.example.invalid/k9rs`,
+    the deb `maintainer` address and `PKG_REPOS_ENABLED`
+    ([PUBLISHING.md](PUBLISHING.md) section 10). A follow-up: Sigstore/SLSA
+    attestations for releases and packages.
   The one-off setup for each is in [PUBLISHING.md](PUBLISHING.md).
 - **crates.io:** ready. `cargo publish --workspace --dry-run` passes (test crates are path-only dev-dependencies, `k9rs-testkit` has `publish = false`).
 - **`k9rs-mcp` ships in the release** with its own archives and Homebrew formula (decided 2026-12-23).

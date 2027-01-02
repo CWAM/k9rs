@@ -91,6 +91,13 @@ To clone it: `git clone git@github.com:cwam/k9rs.git` (git detects the format).
    `cargo publish --workspace` (below). Then try
    `cargo binstall k9rs`: it looks the crate up on crates.io, so it cannot work
    before this step.
+   - The `package repositories` workflow then runs (once set up,
+     [PUBLISHING.md](PUBLISHING.md#10-linux-package-repositories)): approve the
+     `packages` environment. It rebuilds the apt, rpm, pacman and apk
+     repositories from the last five full releases, signs them, installs from
+     them in containers and, until a host is chosen, leaves the tree as a
+     workflow artifact. Release candidates are skipped. To run it again, use
+     *Run workflow* on the default branch.
 8. **Update the packaging recipes** (they follow the release, they do not publish it):
    - AUR: bump `pkgver`, reset `pkgrel`, run `updpkgsums`, regenerate `.SRCINFO`, push (`packaging/aur/README.md`).
    - Nix: put the tag's source hash in `packaging/nix/flake.nix`.
