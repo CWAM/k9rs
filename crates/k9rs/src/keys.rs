@@ -872,14 +872,15 @@ impl Keys {
         )
     }
 
-    /// The keys built-in actions are on: what plugins and hot keys must not
-    /// take without `override: true`.
+    /// The keys built-in actions are on: what plugins must not take without
+    /// `override: true`. Keys only the actions of some kinds hold are left
+    /// out: see [`Self::kind_keys`].
     #[must_use]
     pub fn builtin_keys(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .entries
             .iter()
-            .filter(|e| !soft(e))
+            .filter(|e| !soft(e) && !local(e))
             .filter(|e| match e.scope {
                 Scope::Global | Scope::Table => true,
                 // Text view trie keys were never free either.
@@ -892,6 +893,51 @@ impl Keys {
         keys.sort();
         keys.dedup();
         keys
+    }
+
+    /// The single keys in effect for `id`.
+    #[must_use]
+    pub fn held(&self, scope: Scope, id: &str) -> Vec<Key> {
+        self.entries
+            .iter()
+            .filter(|e| e.scope == scope && e.id == id)
+            .flat_map(|e| e.keys.iter().filter_map(single))
+            .collect()
+    }
+
+    /// Keys that are built in only on some kinds, with those kinds (resource
+    /// plurals): the keys of the Flux and Argo CD actions (ADR-0012) that no
+    /// action of every view holds. A plugin on one of them keeps it elsewhere
+    /// and is shadowed on these kinds, unless it has `override: true`.
+    #[must_use]
+    pub fn kind_keys(&self) -> Vec<(Key, Vec<String>)> {
+        let everywhere: Vec<Key> = self
+            .builtin_keys()
+            .iter()
+            .filter_map(|k| k.parse::<KeySpec>().ok().as_ref().and_then(single))
+            .collect();
+        let mut out: Vec<(Key, Vec<String>)> = Vec::new();
+        for e in self.entries.iter().filter(|e| local(e)) {
+            for key in e.keys.iter().filter_map(single) {
+                if everywhere.contains(&key) {
+                    continue;
+                }
+                let kinds = self
+                    .kinds
+                    .iter()
+                    .filter(|(_, ids)| ids.contains(&e.id))
+                    .map(|(kind, _)| kind.clone());
+                match out.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, list)) => list.extend(kinds),
+                    None => out.push((key, kinds.collect())),
+                }
+            }
+        }
+        for (_, list) in &mut out {
+            list.sort();
+            list.dedup();
+        }
+        out
     }
 
     /// Every key some view binds (hot keys work in all of them).
@@ -919,6 +965,12 @@ impl Keys {
 /// moved one, it gives way to whatever else they put on its key.
 fn yields(e: &Entry) -> bool {
     (e.id.starts_with("tab.") || e.id.starts_with("pane.")) && !e.changed()
+}
+
+/// An action whose keys are built in only on the kinds that offer it
+/// ([`ActionDef::local_keys`](k9rs_resources::actions::ActionDef::local_keys)).
+fn local(e: &Entry) -> bool {
+    e.scope == Scope::Table && ACTIONS.iter().any(|a| a.id == e.id && a.local_keys)
 }
 
 /// Keys that do nothing until there is something for them to do (tab `n`), so
@@ -1230,5 +1282,53 @@ mod tests {
                 assert_eq!(specs(keys).len(), keys.len(), "{id}");
             }
         }
+    }
+
+    /// The Flux and Argo CD keys (ADR-0012) are built in on their kinds only, so that
+    /// plugins keep Shift-R and Shift-Z on every other kind.
+    #[test]
+    fn gitops_keys_are_built_in_on_their_kinds_only() {
+        let keys = Keys::default();
+        let parsed = |list: Vec<String>| -> Vec<Key> {
+            list.iter()
+                .filter_map(|s| s.parse::<KeySpec>().ok().as_ref().and_then(single))
+                .collect()
+        };
+        let builtin = parsed(keys.builtin_keys());
+        let every_view = parsed(keys.all_view_keys());
+        for key in ["shift-r", "shift-z"] {
+            assert!(!builtin.contains(&k(key)), "{key}: {builtin:?}");
+            // Hot keys work in every view, so they still may not take them.
+            assert!(every_view.contains(&k(key)), "{key}");
+        }
+        for key in ["r", "s"] {
+            assert!(builtin.contains(&k(key)), "{key}");
+        }
+        let kind_keys = keys.kind_keys();
+        let of = |key: &str| {
+            kind_keys
+                .iter()
+                .find(|(held, _)| *held == k(key))
+                .map(|(_, kinds)| kinds.clone())
+                .unwrap_or_default()
+        };
+        let reconcile = of("shift-r");
+        for kind in [
+            "helmreleases",
+            "resourcesetinputproviders",
+            "fluxinstances",
+            "applications",
+        ] {
+            assert!(reconcile.iter().any(|r| r == kind), "{kind}: {reconcile:?}");
+        }
+        assert!(!reconcile.iter().any(|r| r == "kustomizations"));
+        assert_eq!(of("shift-z"), ["applications"]);
+        // `r` and `s` were built-in keys before: no plugin may take them.
+        assert_eq!(kind_keys.len(), 2, "{kind_keys:?}");
+        assert_eq!(keys.held(Scope::Table, "force_reconcile"), [k("shift-r")]);
+        assert_eq!(
+            keys.press(Scope::Table, "kustomizations", k("r")),
+            Press::plain(k("r"))
+        );
     }
 }

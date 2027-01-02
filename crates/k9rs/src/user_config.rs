@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use k9rs_config::k9s::{Jump, ViewSetting};
+use k9rs_config::k9s::{Jump, Plugins, ViewSetting};
 use k9rs_config::{UserFiles, load_context_config, paths};
 use k9rs_core::Gvr;
-use k9rs_plugin::{PluginSet, PluginWarning};
+use k9rs_plugin::{ALL_SCOPE, PluginSet, PluginWarning};
 use k9rs_resources::{ColumnType, Registry, UserColumns};
 
 use crate::config_errors::Problem;
@@ -86,6 +86,10 @@ pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>, keys: &Key
             conflicts.join(", ")
         ));
     }
+    for w in shadowed_plugins(&files.plugins, keys) {
+        tracing::warn!("plugin: {w}");
+        problems.push(Problem::new("plugins.yaml", w));
+    }
     // Hot keys work in every view, so no view's key is free for them.
     let mut taken = keys.all_view_keys();
     taken.extend(files.plugins.plugins.values().map(|p| p.short_cut.clone()));
@@ -154,6 +158,44 @@ pub fn load(config_dir: Option<&Path>, context: Option<(&str, &str)>, keys: &Key
         problems,
         announcements,
     }
+}
+
+/// Plugins on a key that is built in on some kinds only (Flux and Argo CD,
+/// ADR-0012): they keep their key on every other kind, and are shadowed on
+/// these unless they have `override: true`. Scopes by short name are shadowed
+/// too, without a word here: which kind a short name stands for is known only
+/// once connected.
+fn shadowed_plugins(plugins: &Plugins, keys: &Keys) -> Vec<String> {
+    let singular = |plural: &str| match plural.strip_suffix("ies") {
+        Some(stem) => format!("{stem}y"),
+        None => plural.trim_end_matches('s').to_owned(),
+    };
+    let mut out = Vec::new();
+    for (key, kinds) in keys.kind_keys() {
+        for (name, p) in &plugins.plugins {
+            if p.override_ || crate::actions::single_key(&p.short_cut) != Some(key) {
+                continue;
+            }
+            let shadowed: Vec<&str> = kinds
+                .iter()
+                .map(String::as_str)
+                .filter(|kind| {
+                    p.scopes
+                        .iter()
+                        .any(|s| s == ALL_SCOPE || s == kind || *s == singular(kind))
+                })
+                .collect();
+            if !shadowed.is_empty() {
+                out.push(format!(
+                    "plugin {name:?} is shadowed on {}: {} is a built-in key there \
+                     (add `override: true` to use it there, or give it another shortCut)",
+                    shadowed.join(", "),
+                    p.short_cut
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn view_key(key: &str) -> Result<Gvr, String> {
@@ -300,5 +342,64 @@ mod tests {
         let other = load(Some(d.path()), Some(("c", "y")), &Keys::default());
         assert_eq!(other.aliases["b"], "v1/pods");
         assert!(other.plugins.get("p").is_none());
+    }
+
+    /// The k9s Flux and Argo CD plugins lose Shift-R and Shift-Z on the kinds
+    /// where those keys are built in (ADR-0012), and `:warnings` says so;
+    /// other plugins on those keys keep them.
+    #[test]
+    fn gitops_keys_shadow_plugins_on_their_kinds_only() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../k9rs-config/tests/fixtures/k9s/plugins");
+        let mut all = Plugins::default();
+        for file in [
+            "flux.yaml",
+            "argocd.yaml",
+            "cert-manager.yaml",
+            "external-secrets.yaml",
+            "cloudnative-pg.yaml",
+            "carvel.yaml",
+        ] {
+            let text = std::fs::read_to_string(fixtures.join(file)).unwrap();
+            let p = k9rs_config::parse_str::<Plugins>(file, &text)
+                .unwrap()
+                .value;
+            all.plugins.extend(p.plugins);
+        }
+        let warned = shadowed_plugins(&all, &Keys::default());
+        let names: Vec<&str> = warned.iter().filter_map(|w| w.split('"').nth(1)).collect();
+        // Shift-R is force reconcile on these kinds and hard refresh on
+        // Applications; Kustomizations and the sources keep the plugins'
+        // Shift-R (`r` reconciles there).
+        assert_eq!(
+            names,
+            [
+                "argocd-refresh",
+                "reconcile-fluxinstance",
+                "reconcile-hr",
+                "argocd-sync"
+            ],
+            "{warned:#?}"
+        );
+        assert!(
+            warned
+                .iter()
+                .any(|w| w.contains("\"argocd-sync\" is shadowed on applications: Shift-Z")),
+            "{warned:#?}"
+        );
+        // Shift-Z on Helm and OCI repositories, and Shift-R and Shift-Z of
+        // cert-manager, external-secrets, CloudNativePG and Carvel, are left
+        // alone: no plugin is skipped for them either.
+        let builtin = Keys::default().builtin_keys();
+        let builtin: Vec<&str> = builtin.iter().map(String::as_str).collect();
+        let (set, warnings) = PluginSet::from_config(&all, &builtin);
+        let skipped = |w: &PluginWarning| {
+            matches!(w, PluginWarning::BuiltinConflict { key, .. }
+                if key == "Shift-R" || key == "Shift-Z")
+        };
+        assert!(!warnings.iter().any(skipped), "{warnings:?}");
+        for name in ["reconcile-helm-repo", "cert-renew", "argocd-sync"] {
+            assert!(set.get(name).is_some(), "{name}");
+        }
     }
 }
