@@ -71,6 +71,40 @@ fn row_keys_become_select_messages() {
     assert_eq!(ctl_msgs(&mut rx), want);
 }
 
+#[test]
+fn shift_y_and_shift_t_ask_why_and_for_the_timeline() {
+    let (mut root, mut rx) = root_with_table();
+    root.handle_action(&key('Y'));
+    root.handle_action(&key('T'));
+    let want = [Intent::Why, Intent::Timeline].map(|intent| CtlMsg::Select {
+        key: "ns/web".into(),
+        intent,
+    });
+    assert_eq!(ctl_msgs(&mut rx), want);
+}
+
+#[test]
+fn enter_on_a_why_line_opens_its_object_and_r_reads_again() {
+    use k9rs_resources::why::{Finding, Level};
+    let (ctl_tx, mut rx) = unbounded_channel();
+    let (ui_tx, ui_rx) = unbounded_channel();
+    let mut root = Root::new(ctl_tx, ui_rx, Theme::default(), false);
+    let pod = ObjectKey::new(Gvr::pods(), Some("ns".into()), "web-1");
+    let mut view = k9rs_tui::FindingsView::loading("why(web)", "…");
+    view.set(vec![
+        Finding::new(0, Level::Critical, "web-1  0/1  Error").to(pod.clone()),
+    ]);
+    let (again, mut asked) = unbounded_channel();
+    ui_tx
+        .send(UiCmd::PushWhy(crate::why_view::SharedWhy::new(view, again)))
+        .unwrap();
+    root.handle_action(&Action::Render);
+    root.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+    assert_eq!(ctl_msgs(&mut rx), [CtlMsg::Open(pod)]);
+    root.handle_action(&key('r'));
+    assert_eq!(asked.try_recv(), Ok(()));
+}
+
 /// A table (view 1) with a detail view (view 2) on it.
 fn root_with_detail() -> (Root, UnboundedSender<UiCmd>, UnboundedReceiver<CtlMsg>) {
     let (ctl_tx, ctl_rx) = unbounded_channel();

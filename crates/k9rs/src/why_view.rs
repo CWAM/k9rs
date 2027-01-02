@@ -201,6 +201,11 @@ impl TimelineView {
         v
     }
 
+    /// The lines shown: the entries, newest first.
+    pub fn lines(&self) -> &[Finding] {
+        self.view.lines()
+    }
+
     /// Read the timeline again if it changed; `true` if it did.
     fn load(&mut self) -> bool {
         let (version, entries) = {

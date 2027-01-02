@@ -377,3 +377,302 @@ fn settings_read_again_replace_the_old_ones() {
     cfg.apply_config(&k9rs_config::K9rsConfig::default(), None);
     assert!(!cfg.exec.restore_port_forwards && !cfg.allow_read_only_override);
 }
+
+/// `shift-y` / `:why` and `shift-t` / `:timeline` against the fake API server.
+mod why_and_timeline {
+    use std::time::Duration;
+
+    use k9rs::controller::{AppController, ControllerConfig};
+    use k9rs::msg::{CtlMsg, Intent, UiCmd};
+    use k9rs::why_view::{SharedWhy, TimelineView};
+    use k9rs_core::{Action, Delta, Gvr, Key, KeyCode, ObjectKey};
+    use k9rs_fakeapi::{FakeApi, Options};
+    use k9rs_kube::{ClusterSession, Kubeconfigs};
+    use k9rs_resources::why::{Finding, Level};
+    use k9rs_tui::Component;
+    use serde_json::Value;
+    use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+    /// A deployment with one pod up and one that cannot pull its image.
+    const SHOP: &str = r#"
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: shop, namespace: default, creationTimestamp: "-1h", generation: 2, labels: {app: shop}}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: shop}}
+  template:
+    metadata: {labels: {app: shop}}
+    spec: {containers: [{name: app, image: "shop:1"}]}
+status:
+  observedGeneration: 2
+  replicas: 2
+  updatedReplicas: 2
+  readyReplicas: 1
+  availableReplicas: 1
+  conditions:
+    - {type: Available, status: "False", reason: MinimumReplicasUnavailable, message: "Deployment does not have minimum availability."}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: shop-a, namespace: default, creationTimestamp: "-1h", labels: {app: shop}}
+spec: {containers: [{name: app, image: "shop:1"}]}
+status:
+  phase: Running
+  conditions: [{type: Ready, status: "True"}]
+  containerStatuses:
+    - {name: app, image: "shop:1", imageID: "", ready: true, restartCount: 0, state: {running: {startedAt: "-1h"}}}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: shop-b, namespace: default, creationTimestamp: "-1h", labels: {app: shop}}
+spec: {containers: [{name: app, image: "shop:nope"}]}
+status:
+  phase: Pending
+  conditions: [{type: Ready, status: "False", reason: ContainersNotReady}]
+  containerStatuses:
+    - name: app
+      image: "shop:nope"
+      imageID: ""
+      ready: false
+      restartCount: 0
+      state: {waiting: {reason: ImagePullBackOff, message: "Back-off pulling image \"shop:nope\""}}
+"#;
+
+    struct Live {
+        api: FakeApi,
+        ctl: AppController,
+        ui: UnboundedReceiver<UiCmd>,
+        actions: UnboundedReceiver<Action>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// A controller on the fake API server (with [`SHOP`]) showing `resource`.
+    async fn live(resource: &str) -> Live {
+        let opts = Options {
+            extra_fixtures: vec![SHOP.to_owned()],
+            ..Options::default()
+        };
+        let (_, api) = FakeApi::start(opts).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        api.write_kubeconfig(&path).unwrap();
+        let kubeconfigs = Kubeconfigs::load(&[&path]).unwrap();
+        let session = ClusterSession::connect(&kubeconfigs, None).await.unwrap();
+        let (ui_tx, ui) = unbounded_channel();
+        let (act_tx, actions) = unbounded_channel();
+        let mut ctl = AppController::new(ControllerConfig::new(kubeconfigs), ui_tx, act_tx);
+        ctl.attach(session, false).await.unwrap();
+        let mut l = Live {
+            api,
+            ctl,
+            ui,
+            actions,
+            _dir: dir,
+        };
+        l.open(resource).await;
+        l
+    }
+
+    impl Live {
+        /// Open `resource` and wait for its rows.
+        async fn open(&mut self, resource: &str) {
+            self.ctl.handle(CtlMsg::Command(resource.into())).await;
+            let rows = async {
+                loop {
+                    if let Some(Action::TableDelta(_, Delta::Reset(_))) = self.actions.recv().await
+                    {
+                        break;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), rows)
+                .await
+                .expect("rows");
+        }
+
+        async fn select(&mut self, key: &str, intent: Intent) {
+            let msg = CtlMsg::Select {
+                key: key.into(),
+                intent,
+            };
+            self.ctl.handle(msg).await;
+        }
+
+        /// The next view pushed that `f` picks, waiting for it.
+        async fn pushed<T>(&mut self, mut f: impl FnMut(UiCmd) -> Option<T>) -> T {
+            let wait = async {
+                loop {
+                    if let Some(t) = self.ui.recv().await.and_then(&mut f) {
+                        return t;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), wait)
+                .await
+                .expect("a view pushed")
+        }
+
+        async fn why(&mut self) -> SharedWhy {
+            let view = self
+                .pushed(|c| match c {
+                    UiCmd::PushWhy(v) => Some(v),
+                    _ => None,
+                })
+                .await;
+            eventually("findings", || !view.lock().lines().is_empty()).await;
+            view
+        }
+
+        async fn timeline(&mut self) -> Box<TimelineView> {
+            self.pushed(|c| match c {
+                UiCmd::PushTimeline(v) => Some(v),
+                _ => None,
+            })
+            .await
+        }
+    }
+
+    async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn text(lines: &[Finding]) -> String {
+        lines
+            .iter()
+            .map(|f| {
+                format!(
+                    "{}[{:?}] {}",
+                    "  ".repeat(usize::from(f.indent)),
+                    f.level,
+                    f.text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test]
+    async fn shift_y_on_a_failing_pod_explains_it() {
+        let mut l = live("pods").await;
+        l.select("default/crashloop", Intent::Why).await;
+        let view = l.why().await;
+        let lines = view.lock().lines().to_vec();
+        let said = text(&lines);
+        assert_eq!(lines[0].level, Level::Critical, "{said}");
+        assert!(lines[0].text.contains("CrashLoopBackOff"), "{said}");
+        assert!(
+            lines
+                .iter()
+                .any(|f| f.level == Level::Evidence && f.text.contains("back-off 5m0s")),
+            "{said}"
+        );
+        assert_eq!(view.title(), "why(crashloop)");
+    }
+
+    #[tokio::test]
+    async fn enter_on_an_arrow_line_opens_that_object() {
+        let mut l = live("deployments").await;
+        l.select("default/shop", Intent::Why).await;
+        let mut view = l.why().await;
+        let lines = view.lock().lines().to_vec();
+        let said = text(&lines);
+        assert!(said.contains("ImagePullBackOff"), "{said}");
+        let at = lines
+            .iter()
+            .position(|f| f.target.is_some())
+            .unwrap_or_else(|| panic!("no → line in\n{said}"));
+        for _ in 0..at {
+            view.handle_action(&Action::Key(Key::new(KeyCode::Char('j'))));
+        }
+        let out = view.handle_action(&Action::Key(Key::new(KeyCode::Enter)));
+        let [Action::Select(key)] = out.as_slice() else {
+            panic!("{out:?}");
+        };
+        assert_eq!(
+            key,
+            &ObjectKey::new(Gvr::pods(), Some("default".into()), "shop-b")
+        );
+        // What the root sends for it.
+        l.ctl.handle(CtlMsg::Open(key.clone())).await;
+        let title = l
+            .pushed(|c| match c {
+                UiCmd::PushTable { title, .. } => Some(title),
+                _ => None,
+            })
+            .await;
+        assert!(title.starts_with("pods"), "{title}");
+    }
+
+    #[tokio::test]
+    async fn a_pod_changed_in_the_cluster_shows_in_its_timeline() {
+        let mut l = live("pods").await;
+        l.select("default/shop-b", Intent::Timeline).await;
+        let mut empty = l.timeline().await;
+        assert_eq!(empty.lines(), []);
+        let screen = k9rs_testkit::render_to_string(80, 5, |f| empty.draw(f, f.area()));
+        assert!(
+            screen.contains("No changes of shop-b seen since"),
+            "{screen}"
+        );
+
+        let pods = l.api.store().find("", "v1", "pods").unwrap();
+        l.api
+            .store()
+            .update(&pods, Some("default"), "shop-b", |p| {
+                p["status"]["phase"] = Value::from("Failed");
+                Ok(())
+            })
+            .unwrap();
+        // The open timeline follows.
+        eventually("a timeline entry", || {
+            empty.handle_action(&Action::Tick);
+            !empty.lines().is_empty()
+        })
+        .await;
+        let said = text(empty.lines());
+        assert!(said.contains("phase Pending → Failed"), "{said}");
+        assert_eq!(empty.lines()[0].level, Level::Critical, "{said}");
+        // And a new one shows it too.
+        l.open("pods").await;
+        l.select("default/shop-b", Intent::Timeline).await;
+        let again = l.timeline().await;
+        assert_eq!(text(again.lines()), said);
+    }
+
+    #[tokio::test]
+    async fn the_commands_act_on_the_selected_row() {
+        let mut l = live("pods").await;
+        let selected = ObjectKey::new(Gvr::pods(), Some("default".into()), "crashloop");
+        l.ctl
+            .handle(CtlMsg::Snapshot {
+                filter: String::new(),
+                selected: Some(selected),
+            })
+            .await;
+        l.ctl.handle(CtlMsg::Command("why".into())).await;
+        assert_eq!(l.why().await.title(), "why(crashloop)");
+        // The why view is on top now: it has no rows.
+        l.ctl.handle(CtlMsg::Command("timeline".into())).await;
+        let refused = std::iter::from_fn(|| l.actions.try_recv().ok())
+            .any(|a| matches!(a, Action::Error(e) if e.contains(":timeline needs a selected row")));
+        assert!(refused);
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_keeps_both_views() {
+        let mut l = live("pods").await;
+        l.ctl.handle(CtlMsg::Command("readonly on".into())).await;
+        l.select("default/crashloop", Intent::Why).await;
+        l.why().await;
+        l.open("pods").await;
+        l.select("default/crashloop", Intent::Timeline).await;
+        l.timeline().await;
+    }
+}
