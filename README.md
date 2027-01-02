@@ -11,8 +11,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 ## Features
 
 - **Watch-driven tables** for any kind, CRDs included, with built-in columns for
-  46 common kinds, custom columns from `views.yaml` and CPU/memory from
-  metrics-server.
+  63 common kinds (Flux CD and Argo CD included), custom columns from
+  `views.yaml` and CPU/memory from metrics-server.
 - **k9s-style commands and filters:** `:pods kube-system`, `-l app=web`,
   `@context`, regex filters with smart case, `!` inverse, `-f` fuzzy.
 - **Drill-down, YAML and describe**: highlighted YAML and `kubectl describe`
