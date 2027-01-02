@@ -20,5 +20,6 @@ supersedes an old one. Status values: *Proposed* → *Accepted* → (*Superseded
 | [0013](0013-why-and-timeline.md) | Why and timeline: evidence rules and an in-memory log fed by the watches | Proposed |
 | [0015](0015-headless-output-and-exit-codes.md) | Headless modes: output and exit codes | Accepted |
 | [0016](0016-tls-workarounds.md) | Opt-in TLS workarounds: v1 client certificates, no resumption, exact-CA server certificates | Accepted |
+| [0017](0017-linux-package-repositories.md) | Signed apt, rpm, pacman and apk repositories | Proposed |
 
 Template: Context · Decision · Consequences · Alternatives considered.

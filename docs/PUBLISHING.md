@@ -20,6 +20,7 @@ source (Nix, crates.io, Docker).
 | nixpkgs | nixpkgs maintainers after your PR | a PR, then a bot mostly | after a few releases |
 | winget | Microsoft after your PR | one command | first release or later |
 | Docker image | not set up in CI yet | one command | if people ask |
+| apt, rpm, pacman, apk repositories | CI, after you approve it | one click | once you can look after signing keys |
 | homebrew-core (`brew install k9rs` with no tap) | Homebrew maintainers | a PR | once the repo is popular enough |
 
 ## 0. Before anything: where the code lives
@@ -258,6 +259,53 @@ docker push ghcr.io/cwam/k9rs:X.Y.Z
 Then make the package public (GitHub → the org → *Packages* → k9rs →
 *Package settings*). A TUI in a container is a niche use (it needs your
 kubeconfig mounted), so this can wait until someone asks.
+
+## 10. Linux package repositories
+
+Signed repositories, so that `apt upgrade` and friends update k9rs
+([ADR-0017](adr/0017-linux-package-repositories.md); users read
+[PACKAGES.md](PACKAGES.md)). Try it first, with throwaway keys and nothing
+published; it needs only Docker:
+
+```sh
+cargo xtask pkgrepo verify
+```
+
+One-off set-up:
+
+1. **Make the keys on a machine that is offline**, in a directory you will back
+   up to encrypted offline storage and then delete:
+
+   ```sh
+   export GNUPGHOME="$(mktemp -d)"
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+       --quick-gen-key 'k9rs packages <ADDRESS>' rsa4096 sign never
+   gpg --armor --export-secret-keys > gpg.asc
+   gpg --fingerprint
+   openssl genrsa -out apk.rsa 4096
+   openssl rsa -in apk.rsa -pubout | openssl sha256
+   ```
+
+   CI signs unattended, so its copy has no passphrase: protect the backup.
+   GnuPG also writes a revocation certificate (`openpgp-revocs.d/`); keep it
+   with the backup.
+2. **Publish the fingerprint** of the OpenPGP key where users can compare it:
+   put it in place of `<FINGERPRINT>` in PACKAGES.md (keep the spaces out), and
+   repeat it somewhere that the repository host cannot change.
+3. **Create the environment** `packages` (Settings → Environments) with required
+   reviewers and deployment limited to the default branch. Add the two secrets
+   **to the environment**, not the repository:
+   `gh secret set PKG_GPG_PRIVATE_KEY --env packages < gpg.asc` and
+   `gh secret set PKG_APK_RSA_PRIVATE_KEY --env packages < apk.rsa`.
+4. **Choose the host and DNS name** (GitHub Pages branch or object storage; read
+   ADR-0017 on upload order and caching). Replace
+   `https://packages.example.invalid/k9rs` in PACKAGES.md, in `BASE_URL`
+   (`xtask/src/pkgrepo.rs`) and, for the deb `maintainer` address,
+   `packaging/nfpm.yaml`.
+5. **Write the upload step** where `.github/workflows/package-repos.yml` says
+   `TODO(maintainer)`. It is the one part no test has run.
+6. Set the repository variable: `gh variable set PKG_REPOS_ENABLED --body true`.
+   Then run the workflow by hand and follow PACKAGES.md on a real machine.
 
 ## Order for the very first release
 

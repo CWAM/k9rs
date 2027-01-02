@@ -1,0 +1,113 @@
+# Signed apt, rpm, pacman and apk repositories (ADR-0017). Kept apart from
+# release.yml, which cargo-dist generates.
+#
+# Idea from sofka (https://github.com/nklmilojevic/sofka, .github/workflows/package-repos.yaml @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+name: package repositories
+
+on:
+  # After a release. Not `on: release`: the release workflow creates it with
+  # GITHUB_TOKEN, and events made with that token start no workflows.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  # To publish again by hand, from the default branch.
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/package-repos.yml
+      - packaging/nfpm.yaml
+      - packaging/pkgrepo/**
+      - xtask/**
+      - docs/PACKAGES.md
+
+permissions:
+  contents: read
+
+jobs:
+  # Build from the pull request, sign with throwaway keys and use the
+  # repositories in containers. It is given no keys.
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4 # 1.97
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo xtask pkgrepo verify
+
+  publish:
+    # Off until a maintainer has done the set-up (docs/PUBLISHING.md section 10)
+    # and set the repository variable. Prerelease tags carry a `-` and are never
+    # published.
+    if: >-
+      vars.PKG_REPOS_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        !contains(github.event.workflow_run.head_branch, '-')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Holds the signing keys; give it required reviewers.
+    environment: packages
+    concurrency:
+      group: package-repos-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@da2b554c362a8fbda0a607a8a294b84449b1f5a4 # 1.97
+      - name: download the last releases and check their checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+            --exclude-pre-releases --limit 5 --json tagName --jq '.[].tagName')
+          [ -n "$tags" ]
+          for tag in $tags; do
+            dir="$RUNNER_TEMP/releases/$tag"
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+              --pattern 'k9rs-*-unknown-linux-musl.tar.xz' \
+              --pattern 'k9rs-*-unknown-linux-musl.tar.xz.sha256' \
+              --pattern k9rs.bash --pattern k9rs.fish --pattern _k9rs \
+              --pattern k9rs.1 --pattern k9rs-config.1 --pattern k9rs-config-import.1
+            (cd "$dir" && for sum in *.sha256; do sha256sum --check --strict "$sum"; done)
+          done
+      # Build the tools before any key is on disk.
+      - run: cargo build --locked --package xtask
+      - name: write the signing keys
+        env:
+          PKG_GPG_PRIVATE_KEY: ${{ secrets.PKG_GPG_PRIVATE_KEY }}
+          PKG_APK_RSA_PRIVATE_KEY: ${{ secrets.PKG_APK_RSA_PRIVATE_KEY }}
+        run: |
+          if [ -z "$PKG_GPG_PRIVATE_KEY" ] || [ -z "$PKG_APK_RSA_PRIVATE_KEY" ]; then
+            echo '::error::the packages environment has no signing keys'
+            exit 1
+          fi
+          umask 077
+          mkdir "$RUNNER_TEMP/keys"
+          printf '%s\n' "$PKG_GPG_PRIVATE_KEY" > "$RUNNER_TEMP/keys/gpg.asc"
+          printf '%s\n' "$PKG_APK_RSA_PRIVATE_KEY" > "$RUNNER_TEMP/keys/apk.rsa"
+      - name: build and sign the repositories
+        run: |
+          cargo xtask pkgrepo build --releases "$RUNNER_TEMP/releases" \
+            --keys "$RUNNER_TEMP/keys" --out "$RUNNER_TEMP/repo"
+      - name: remove the signing keys
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+      - name: install from the signed repositories
+        run: cargo xtask pkgrepo verify --tree "$RUNNER_TEMP/repo"
+      # TODO(maintainer): publish the tree to the host behind the base URL
+      # (GitHub Pages or object storage; ADR-0017 says in which order). Until
+      # then the signed tree is only a workflow artifact.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: package-repositories
+          path: ${{ runner.temp }}/repo
+          if-no-files-found: error

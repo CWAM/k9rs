@@ -80,6 +80,11 @@ and may lag behind it.
 | Shell installer (Linux, macOS) | `curl --proto '=https' --tlsv1.2 -LsSf https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.sh \| sh` |
 | PowerShell installer (Windows) | `powershell -ExecutionPolicy Bypass -c "irm https://github.com/cwam/k9rs/releases/latest/download/k9rs-installer.ps1 \| iex"` |
 | Homebrew | `brew install cwam/tap/k9rs` (tap: `cwam/homebrew-tap`) |
+| apt (Debian, Ubuntu) ([once the repository is published](docs/PACKAGES.md)) | `sudo apt-get install k9rs` |
+| dnf (Fedora, RHEL) ([once the repository is published](docs/PACKAGES.md)) | `sudo dnf install k9rs` |
+| zypper (openSUSE) ([once the repository is published](docs/PACKAGES.md)) | `sudo zypper install k9rs` |
+| pacman (Arch) ([once the repository is published](docs/PACKAGES.md)) | `sudo pacman -Syu k9rs` |
+| apk (Alpine) ([once the repository is published](docs/PACKAGES.md)) | `apk add k9rs` |
 | `cargo binstall` (prebuilt, no compile) | `cargo binstall k9rs` |
 | `cargo install` (compiles) | `cargo install k9rs --locked` |
 | Static binaries | `k9rs-<target>.tar.xz` or `.zip` from the release page; musl builds for Linux are fully static |
