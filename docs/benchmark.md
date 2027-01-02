@@ -18,12 +18,13 @@ shows the result. Lower is better; **bold** marks the best median in a row.
 - **Programs:** k9s 0.51.0 (Homebrew, commit `558caaf`); k9rs 0.1.0 (the `v0.1.0` code,
   release profile, `sha256 29025bd6…`); sofka 0.44.1 (`91ad233`, release profile with
   `--features no-update-check`). The JSON files record every hash, size and version.
-- **Load:** five other agents were building k9rs on this machine earlier that hour. The
-  10,000- and 50,000-pod runs took place when it was quiet (1-minute load average 2.4–7.5
-  on 10 cores). The 1,500-pod run began while it was still busy (load 37, falling to 3.6).
-  The rotating order gives every program the same share of the busy rounds. Two earlier
-  runs at 1,500 and 10,000 pods under heavier load (1-minute load average 24–56) put the
-  three programs in the same order in every row; they are not reported here.
+- **Load:** other builds ran on this machine earlier that hour. The 10,000- and
+  50,000-pod runs took place when it was quiet (1-minute load average 2.4–7.5 on 10
+  cores). The 1,500-pod run began while it was still busy (load 37, falling to 3.6); the
+  rotating order gives every program the same share of the busy rounds. Two earlier runs
+  at 1,500 and 10,000 pods under heavier load (1-minute load average 24–56) ranked the
+  three programs the same way for start-up, memory, the filter and `:statefulsets`; they
+  are not reported here.
 
 ### 1,500 pods
 
