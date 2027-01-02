@@ -123,8 +123,8 @@ A line-by-line port would carry all of this over. The plan instead keeps
 ```
 
 Dependencies only point downward. `k9rs-kube` has no UI dependencies, so it can
-also power headless subcommands (`k9rs get`, `k9rs export`) and the MCP server
-planned for Phase 4. The rule of thumb, borrowed from ripgrep, is to split a crate
+also power headless modes (`k9rs --check`, `--snapshot` and `info`,
+[ADR-0015](adr/0015-headless-output-and-exit-codes.md)) and the MCP server. The rule of thumb, borrowed from ripgrep, is to split a crate
 off only when it has a clean API and a second consumer. `filter` and `plugin`
 qualify. Highlighting stays inside `tui` until something else needs it.
 
@@ -327,6 +327,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 - [ ] **Plugins tier 1:** JSON-RPC over stdio for column providers, custom views and hooks ([ADR-0006](adr/0006-plugin-tiers.md)).
 - [x] **`k9rs-mcp`:** a separate MCP server binary that reuses `k9rs-kube`. Read-only by default, with the same RBAC checks (Lens and Radar ship one). Done: tools, read-only resources and resource templates, stdio and Streamable HTTP (bearer token, `Origin` check, loopback by default), see [its README](../crates/k9rs-mcp/README.md). The HTTP transport has no TLS.
 - [ ] **Optional AI assistant panel:** bring your own OpenAI-compatible or local endpoint. Opt-in, and every action needs confirmation.
+- [x] **Headless modes:** `--check`, `--snapshot text|json|yaml` and `k9rs info` ([ADR-0015](adr/0015-headless-output-and-exit-codes.md); the idea is [sofka](https://github.com/nklmilojevic/sofka)'s).
 - [ ] Discover clusters through the `aws`, `az` and `gcloud` CLIs. Auto-update check (#657).
 
 ---

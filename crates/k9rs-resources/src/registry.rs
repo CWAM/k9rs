@@ -56,6 +56,15 @@ impl Registry {
         self.by_gvr.get(gvr)
     }
 
+    /// The descriptor of `gvr`, else one of the same group and resource at
+    /// another version.
+    pub fn for_gvr(&self, gvr: &Gvr) -> Option<&Descriptor> {
+        self.get(gvr).or_else(|| {
+            self.iter()
+                .find(|d| d.gvr.group == gvr.group && d.gvr.resource == gvr.resource)
+        })
+    }
+
     /// All descriptors, ordered by GVR.
     pub fn iter(&self) -> impl Iterator<Item = &Descriptor> {
         self.by_gvr.values()

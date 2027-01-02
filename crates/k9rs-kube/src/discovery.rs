@@ -117,6 +117,12 @@ impl Discovery {
         Ok(d)
     }
 
+    /// The cache file [`Self::load_or_fetch`] wrote for `cache_key`, if it is
+    /// younger than `ttl`. Reads only.
+    pub async fn cached(dir: &Path, cache_key: &str, ttl: Duration) -> Option<Self> {
+        Self::load_cache(&cache_path(dir, cache_key), ttl).await
+    }
+
     async fn load_cache(path: &Path, ttl: Duration) -> Option<Self> {
         let bytes = tokio::fs::read(path).await.ok()?;
         let file: CacheFile = serde_json::from_slice(&bytes).ok()?;

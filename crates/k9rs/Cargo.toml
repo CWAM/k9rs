@@ -41,11 +41,14 @@ futures.workspace = true
 http.workspace = true
 jiff.workspace = true
 regex.workspace = true
+serde.workspace = true
 k8s-openapi.workspace = true
 kube.workspace = true
 ratatui.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
+# The "did you mean" of `--snapshot`; clap already depends on it.
+strsim.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "signal"] }
 tokio-util.workspace = true
@@ -59,6 +62,7 @@ rustix.workspace = true
 # Path-only on purpose: cargo strips a path-only dev-dependency from the published
 # manifest, so `k9rs-testkit` (publish = false) never has to exist on crates.io.
 [dev-dependencies]
+insta.workspace = true
 k9rs-fakeapi = { path = "../k9rs-fakeapi" }
 k9rs-testkit = { path = "../k9rs-testkit" }
 tokio = { workspace = true, features = ["test-util"] }
@@ -81,6 +85,7 @@ artifacts = [
     "../../target/dist-assets/man/k9rs.1",
     "../../target/dist-assets/man/k9rs-config.1",
     "../../target/dist-assets/man/k9rs-config-import.1",
+    "../../target/dist-assets/man/k9rs-info.1",
 ]
 
 # `cargo binstall k9rs` downloads the cargo-dist archives (see docs/RELEASING.md).

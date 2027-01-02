@@ -3,12 +3,33 @@
 use std::path::Path;
 
 use k9rs_config::state::{SavedTab, StateError, StateFile};
+use k9rs_core::Scope;
+
+use crate::command::NsArg;
+use crate::multi::Namespaces;
 
 /// The namespace (`all`, `ns` or `ns1,ns2`) last active on `context`.
 pub fn load(path: &Path, cluster: &str, context: &str) -> Option<String> {
     let state = StateFile::load(path).ok()?;
     let ns = state.context(cluster, context)?.namespace.clone();
     (!ns.is_empty()).then_some(ns)
+}
+
+/// The namespaces a context starts with: `-n`/`-A`, else those last active
+/// on it, else the context's default.
+pub(crate) fn starting(
+    asked: Option<NsArg>,
+    state: Option<&Path>,
+    cluster: &str,
+    context: &str,
+    default: &str,
+) -> Namespaces {
+    asked
+        .or_else(|| load(state?, cluster, context).map(|ns| NsArg::parse(&ns)))
+        .map_or_else(
+            || Scope::Namespace(default.to_owned()).into(),
+            Namespaces::from,
+        )
 }
 
 /// Remember `ns` for `context`.

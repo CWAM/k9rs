@@ -123,27 +123,13 @@ impl AppController {
         if self.open_kinds(&r.resource, ns.clone(), r.filter.clone()) {
             return;
         }
-        let filter = match r.fields.clone() {
-            Some(fields) => RowFilter::Selectors {
-                labels: r.selector.clone().unwrap_or_default(),
-                fields,
-            },
-            None => r
-                .selector
-                .clone()
-                .map_or(RowFilter::None, RowFilter::Labels),
-        };
+        let filter = RowFilter::of(r.selector.as_deref(), r.fields.as_deref());
         self.open_alias(&r.resource, ns, Some(filter), None, r.filter.clone());
     }
 
     pub(super) fn resolve(&self, input: &str) -> Option<Gvr> {
         let live = self.live.as_ref()?;
-        let expanded = command::expand_aliases(input, &self.cfg.aliases).ok()?;
-        expanded
-            .split_whitespace()
-            .next()
-            .and_then(|target| live.discovery.resolve(target))
-            .or_else(|| live.discovery.resolve(input))
+        command::resolve_kind(&live.discovery, &self.cfg.aliases, input)
     }
 
     pub(super) fn open_alias(
@@ -185,12 +171,7 @@ impl AppController {
     }
 
     pub(super) fn descriptor(&self, gvr: &Gvr) -> Option<Arc<Descriptor>> {
-        let reg = &self.cfg.registry;
-        reg.get(gvr)
-            .or_else(|| {
-                reg.iter()
-                    .find(|d| d.gvr.group == gvr.group && d.gvr.resource == gvr.resource)
-            })
-            .map(|d| Arc::new(d.clone()))
+        let found = self.cfg.registry.for_gvr(gvr);
+        found.map(|d| Arc::new(d.clone()))
     }
 }

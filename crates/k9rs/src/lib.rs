@@ -34,6 +34,7 @@ pub mod editor;
 pub mod event_marks;
 pub mod events_tab;
 pub mod favorites;
+pub mod headless;
 pub mod helm_view;
 pub mod history;
 pub mod hotkeys;

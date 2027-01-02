@@ -65,6 +65,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Diff | `resources::diff` | `bin::diff_view` |
 | k9s import, migrations | `config::import`, `config::migrate` | `bin::import_ui`, `bin::startup` |
 | MCP | `kube`, `resources` | `mcp` |
+| `--check`, `--snapshot`, `info` | `bin::live` (`once`), `tui::ordered_rows` | `bin::headless` |
 | Pulses, capacity | `resources::capacity` | `tui::charts`, `bin::pulses`, `bin::capacity_view` |
 | Related objects (`o`, `f`, `shift-j`, `z`) | `resources::actions` | `bin::controller::related` |
 | Config and kubeconfig watching | `config` | `bin::kubeconfig_watch` |
@@ -195,6 +196,8 @@ actions, which are queued rather than handled recursively.
 | Concept | Owner |
 |---|---|
 | Resource registry (GVR → descriptor) | `k9rs_resources::Registry` |
+| Which kind a typed word names | `bin::command::resolve_kind` |
+| The namespaces a context starts with | `bin::nsstate::starting` |
 | Computed status functions (pod status, ready, …) | `k9rs_resources::funcs` |
 | Action table (what each kind can do, and the keys) | `k9rs_resources::actions::ACTIONS` |
 | Navigation key bindings | `k9rs_tui::keymap` (table overrides: `bin::actions::table_keymap`) |

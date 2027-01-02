@@ -9,6 +9,7 @@ use std::sync::Arc;
 use k9rs_config::k9s::{Jump, ViewSetting};
 use k9rs_config::{UserFiles, load_context_config, paths};
 use k9rs_core::Gvr;
+use k9rs_kube::{ConnectOptions, Kubeconfigs};
 use k9rs_plugin::{PluginSet, PluginWarning};
 use k9rs_resources::{ColumnType, Registry, UserColumns};
 
@@ -213,6 +214,33 @@ pub fn proxy_url(
         .map(|p| p.address.trim().to_owned())
         .filter(|a| !a.is_empty());
     address.map(|a| parse_proxy(&a)).transpose()
+}
+
+/// Connection settings of `context` (`None`: the current one): `base` with the
+/// context's `proxy.address`. No terminal for credential plugins.
+///
+/// # Errors
+/// The proxy address is not usable: connecting without it could reach the
+/// cluster a way the user ruled out.
+pub fn connect_options(
+    kubeconfigs: &Kubeconfigs,
+    config_dir: Option<&Path>,
+    context: Option<&str>,
+    base: &ConnectOptions,
+) -> Result<ConnectOptions, String> {
+    let name = context.or_else(|| kubeconfigs.current_context());
+    let proxy_url = match (config_dir, name) {
+        (Some(dir), Some(name)) => kubeconfigs
+            .context(name)
+            .map(|c| proxy_url(dir, &c.cluster, name))
+            .transpose()?
+            .flatten(),
+        _ => None,
+    };
+    Ok(ConnectOptions {
+        proxy_url,
+        ..base.clone()
+    })
 }
 
 fn parse_proxy(address: &str) -> Result<http::Uri, String> {
