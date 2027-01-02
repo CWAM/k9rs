@@ -3,7 +3,9 @@
 _Measured 2026-12-27 against the bundled fake API server, not a real cluster._
 
 The [Phase 1 exit criteria](ROADMAP.md) are defined on KWOK. These numbers are a
-stand-in that runs anywhere; **no criterion is formally verified yet**.
+stand-in that runs anywhere. **Only the memory comparison with k9s has been measured on
+KWOK** (2027-01-02, [below](#comparison-with-k9s)); no other criterion is verified there
+yet.
 
 ## Phase 1 criteria at 50 000 pods
 
@@ -15,7 +17,7 @@ bench --fake`, two cores otherwise idle.
 | First rows ≤ 1 s after watch sync | 43 ms (28–45) | Pass |
 | Scrolling ≥ 30 FPS | 59.8 FPS (59.6–59.9), with redraws capped at 60 a second | Pass |
 | Filter results ≤ 100 ms after a keystroke | mean 59 ms (48–59), slowest keystroke 64 ms (51–64) | Pass on an idle machine; other load can push the slowest keystroke past it |
-| RSS under half of k9s | 462 MiB loaded (452–465), 350 MiB at the end. k9s not measured | **Unknown** |
+| RSS under half of k9s | 462 MiB loaded (452–465), 350 MiB at the end. k9s not measured here; on KWOK 370 MiB against k9s's 2,291 MiB ([below](#comparison-with-k9s)) | Pass on KWOK (macOS) |
 | No list calls in steady state | 0 lists of watched resources | Pass, except that `metrics.k8s.io` is polled (it has no watch) |
 
 ## 50 000 and 100 000 pods
@@ -222,19 +224,29 @@ guard on Linux (the `scale` job); `cargo xtask ci` does not.
 
 ## Comparison with k9s
 
-Not done: the machine these numbers come from has no Go toolchain and no
-cluster. On real hardware, run `cargo xtask bench` (KWOK) and record both
-programs:
+_Measured 2027-01-02 on KWOK with `cargo xtask bench --compare`: an Apple M1 Pro laptop
+(macOS), k9s 0.51.0, k9rs 0.1.0, sofka 0.44.1, medians of 10 runs with the range. Method,
+the 1,500- and 10,000-pod results and the limits are in [benchmark.md](benchmark.md)._
 
-| Metric (50k pods, KWOK) | k9rs | k9s |
-|---|--:|--:|
-| Watch synced → first rows | | |
-| RSS at steady state | | |
-| Filter keystroke → screen | | |
-| Scrolling FPS | | |
+| Metric (50k pods, KWOK) | k9rs | k9s | sofka |
+|---|--:|--:|--:|
+| Start → pods view ready (title ≥ 95 %, 20 rows) | 3,765 ms (3,672–4,255) | 11,077 ms (10,942–11,131) | 2,962 ms (2,865–3,097) |
+| Start → title counts every pod | 3,765 ms (3,672–4,255) | 11,077 ms (10,942–11,131) | 3,049 ms (2,994–3,214) |
+| RSS 5 s after ready | 370 MiB (359–382) | 2,291 MiB (2,094–2,417) | 1,222 MiB (1,219–1,232) |
+| Filter for one pod (`/`, name, `Enter` → one row) | 35 ms (23–46) | 2,413 ms (2,217–3,358) | 809 ms (781–852) |
+| Clear the filter (`Esc` → every row) | 18 ms (13–23) | 259 ms (255–423) | 61 ms (59–86) |
+| `:statefulsets` → 5 rows | 32 ms (18–37) | 347 ms (345–525) | 35 ms (23–38) |
+| CPU time until ready | 3.4 s (3.3–3.4) | 15.2 s (14.7–15.3) | 4.7 s (4.6–4.8) |
+| CPU in the ~6 s after ready, % of a core | 0.8 (0.8–3.3) | 80 (78–96) | 2.1 (1.6–3.5) |
+| Scrolling FPS | not measured | not measured | not measured |
 
-The KWOK harness currently records only time to the first snapshot and RSS of
-`k9rs-kube`; the other rows need a manual measurement.
+On this cluster k9rs used 16 % of k9s's memory, so the Phase 1 criterion "RSS under half
+of k9s" holds on KWOK. sofka showed the pods view sooner than k9rs at every size
+(27 % at 50,000 pods); k9rs filtered faster and used less memory from 10,000 pods on.
+These numbers are from macOS (`ps -o rss`), the tables above from Linux (`VmRSS`) and the
+fake API server, so the two sets do not compare directly. The rows differ from the
+Phase 1 criteria: time is measured from starting the process, not from the watch sync,
+and the filter includes typing the whole name.
 
 ## `jaq` log filters in a child process (wave 11)
 
