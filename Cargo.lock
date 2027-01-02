@@ -2001,6 +2001,7 @@ dependencies = [
  "kube",
  "portable-pty",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "vt100",

@@ -3,7 +3,7 @@
 //!
 //! The fake server runs inside the test process; `k9rs` runs as a separate
 //! process in a pseudo-terminal, so its CPU time and RSS are read from
-//! `/proc/<pid>` (Linux only; zero elsewhere).
+//! `/proc/<pid>` (from `ps` elsewhere; the peak RSS only on Linux).
 
 #![expect(
     clippy::cast_precision_loss,
@@ -155,7 +155,7 @@ fn ms(d: Duration) -> f64 {
 }
 
 fn rss_mib(pid: u32) -> f64 {
-    status_mib(pid, "VmRSS:")
+    crate::rss_kib_of(pid).map_or(0.0, |kib| kib as f64 / 1024.0)
 }
 
 /// A `kB` field of `/proc/<pid>/status`, in MiB.
@@ -170,21 +170,9 @@ fn status_mib(pid: u32, key: &str) -> f64 {
         .map_or(0.0, |kib| kib / 1024.0)
 }
 
-/// CPU seconds used so far (`utime + stime`, assuming the usual 100 ticks/s).
+/// CPU seconds used so far (`utime + stime`), 0 when unknown.
 fn cpu_secs(pid: u32) -> f64 {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return 0.0;
-    };
-    let Some((_, rest)) = stat.rsplit_once(')') else {
-        return 0.0;
-    };
-    let ticks: f64 = rest
-        .split_whitespace()
-        .skip(11)
-        .take(2)
-        .filter_map(|v| v.parse::<f64>().ok())
-        .sum();
-    ticks / 100.0
+    crate::cpu_secs_of(pid).unwrap_or(0.0)
 }
 
 /// Poll every millisecond until `done`; returns the elapsed time.
