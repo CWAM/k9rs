@@ -57,6 +57,18 @@ struct Cli {
     /// generate one; print it on a terminal, else write it to a private file.
     #[arg(long, value_name = "PATH", requires = "http")]
     http_token_file: Option<PathBuf>,
+    // The two TLS flags (ADR-0016): idea and flag names from sofka
+    // (https://github.com/nklmilojevic/sofka, src/main.rs and
+    // src/legacy_tls.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026
+    // Nikola Milojević.
+    /// Accept an X.509 v1 client certificate from the kubeconfig (refused
+    /// otherwise).
+    #[arg(long)]
+    allow_v1_client_cert: bool,
+    /// Never resume a TLS session, for API servers that answer a resumed one
+    /// with 401 Unauthorized.
+    #[arg(long)]
+    no_tls_resumption: bool,
 }
 
 #[tokio::main]
@@ -91,11 +103,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout: Duration::from_secs(cli.connect_timeout),
         request_timeout: Duration::from_secs(cli.request_timeout),
         max_response_bytes: usize::try_from(cli.max_response_bytes)?,
+        tls: k9rs_kube::TlsOptions {
+            allow_v1_client_cert: cli.allow_v1_client_cert,
+            no_tls_resumption: cli.no_tls_resumption,
+            trust_exact_server_cert: false,
+        },
         ..ServerOptions::default()
     };
     let server = McpServer::new(kubeconfigs, opts)?;
     if let Some(why) = server.write_lock() {
         eprintln!("k9rs-mcp: warning: --allow-write ignored, read-only: {why}");
+    }
+    if let Some(summary) = server.tls().summary() {
+        eprintln!("k9rs-mcp: {summary}");
     }
     match cli.http {
         Some(addr) => serve_http(server, addr, cli.http_allow_remote, cli.http_token_file).await?,

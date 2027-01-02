@@ -978,6 +978,36 @@ async fn configured_read_only_overrules_allow_write() {
     assert!(f.client.tool_names().await.contains(&"delete".to_owned()));
 }
 
+/// TLS workarounds (ADR-0016) from the options and the context's file build
+/// the client differently; it still reaches the (plain HTTP) fake API.
+#[tokio::test]
+async fn tls_workarounds_keep_the_server_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let env =
+        Env::new(Os::Linux, dir.path()).with_var("K9RS_CONFIG_DIR", dir.path().to_str().unwrap());
+    let context = dir.path().join("clusters/k9rs-fake/k9rs-fake/config.yaml");
+    std::fs::create_dir_all(context.parent().unwrap()).unwrap();
+    std::fs::write(
+        &context,
+        "k9rs:\n  tls:\n    trust_exact_server_cert: true\n    allow_v1_client_cert: true\n",
+    )
+    .unwrap();
+    let opts = ServerOptions {
+        config_env: env,
+        tls: k9rs_kube::TlsOptions {
+            no_tls_resumption: true,
+            ..k9rs_kube::TlsOptions::default()
+        },
+        ..ServerOptions::default()
+    };
+    let mut f = start(&[], opts).await;
+    let text = f
+        .client
+        .ok("get_resource", json!({"kind": "cm", "name": "applied"}))
+        .await;
+    assert!(text.contains("applied"), "{text}");
+}
+
 /// A k9s configuration that was never imported into k9rs still forbids writes.
 #[tokio::test]
 async fn read_only_of_an_unimported_k9s_config_overrules_allow_write() {

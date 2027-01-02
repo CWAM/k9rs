@@ -621,7 +621,8 @@ impl AppController {
     }
 
     /// Connection settings of `context` (`None`: the current one), with the
-    /// terminal for credential plugins and the context's `proxy.address`.
+    /// terminal for credential plugins, the context's `proxy.address`, and
+    /// the TLS workarounds of the command line and of the context.
     ///
     /// # Errors
     /// The proxy address is not usable: connecting without it could reach the

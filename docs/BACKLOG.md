@@ -77,6 +77,7 @@ Open:
 ## Test and infrastructure
 
 - **Not run yet:** the KWOK bench (`cargo xtask bench`), and the tests on Windows (that CI job failed at clippy on 2026-12-30). The kind e2e (`cargo xtask e2e`) and the Linux and macOS tests pass in CI.
+- **TLS workarounds ([ADR-0016](adr/0016-tls-workarounds.md)):** tested against a local TLS 1.3 server only, not against AKS, MicroK8s or `tsh proxy kube`. `k9rs-kube/src/tls/builder.rs` copies kube-client 5.3's client stack: compare it with kube's `make_generic_builder` at every kube upgrade. With an exec plugin's certificate the client's `valid_until` is the certificate's `notAfter`, not the plugin's `expirationTimestamp` (kube does not expose it).
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

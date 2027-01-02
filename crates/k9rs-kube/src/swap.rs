@@ -72,6 +72,9 @@ struct Forward {
     current: Arc<RwLock<Client>>,
     auth_failures: Arc<watch::Sender<u64>>,
     timeout: Option<Duration>,
+    /// Logged and published at the first `401 Unauthorized`, if any.
+    unauthorized_hint: Option<&'static str>,
+    hinted: Arc<watch::Sender<Option<&'static str>>>,
 }
 
 impl tower::Service<Request<Body>> for Forward {
@@ -91,6 +94,9 @@ impl tower::Service<Request<Body>> for Forward {
             .clone();
         let failures = self.auth_failures.clone();
         let timeout = self.timeout;
+        let hint = self
+            .unauthorized_hint
+            .map(|hint| (hint, Arc::clone(&self.hinted)));
         let streaming = is_streaming(&request);
         Box::pin(async move {
             // One deadline for the headers and, unless it streams, the body.
@@ -106,6 +112,12 @@ impl tower::Service<Request<Body>> for Forward {
                 && is_auth_error(e)
             {
                 failures.send_modify(|n| *n += 1);
+            }
+            if let (Ok(response), Some((hint, hinted))) = (&result, hint)
+                && response.status() == http::StatusCode::UNAUTHORIZED
+                && hinted.send_if_modified(|h| h.replace(hint).is_none())
+            {
+                tracing::warn!("401 Unauthorized from the API server; {hint}");
             }
             let expires = until
                 .filter(|_| !streaming)
@@ -142,13 +154,21 @@ pub struct ClientSwapper {
 
 impl ClientSwapper {
     /// Wrap `inner`: the returned client (and every clone of it) sends through
-    /// whatever connection the swapper currently holds.
-    pub fn wrap(inner: Client, timeout: Option<Duration>) -> (Client, Self) {
+    /// whatever connection the swapper currently holds. `unauthorized_hint` is
+    /// logged and published ([`Self::unauthorized_hint`]) once, at the first
+    /// `401 Unauthorized`.
+    pub fn wrap(
+        inner: Client,
+        timeout: Option<Duration>,
+        unauthorized_hint: Option<&'static str>,
+    ) -> (Client, Self) {
         let namespace = inner.default_namespace().to_owned();
         let forward = Forward {
             current: Arc::new(RwLock::new(inner)),
             auth_failures: Arc::new(watch::Sender::new(0)),
             timeout,
+            unauthorized_hint,
+            hinted: Arc::new(watch::Sender::new(None)),
         };
         let outer = Client::new(forward.clone(), namespace);
         (outer, Self { forward })
@@ -167,6 +187,11 @@ impl ClientSwapper {
     pub fn auth_failures(&self) -> watch::Receiver<u64> {
         self.forward.auth_failures.subscribe()
     }
+
+    /// The hint given to [`Self::wrap`], once a response was `401 Unauthorized`.
+    pub fn unauthorized_hint(&self) -> watch::Receiver<Option<&'static str>> {
+        self.forward.hinted.subscribe()
+    }
 }
 
 #[cfg(test)]
@@ -179,7 +204,7 @@ mod tests {
             std::future::pending::<Result<Response<Body>, std::convert::Infallible>>()
         });
         let after = Duration::from_secs(3);
-        let (client, _) = ClientSwapper::wrap(Client::new(silent, "default"), Some(after));
+        let (client, _) = ClientSwapper::wrap(Client::new(silent, "default"), Some(after), None);
         let err = client.apiserver_version().await.unwrap_err();
         assert!(err.to_string().contains("did not come"), "{err}");
     }
@@ -194,7 +219,7 @@ mod tests {
             Ok::<_, std::convert::Infallible>(Response::new(body))
         });
         let after = Duration::from_secs(3);
-        let (client, _) = ClientSwapper::wrap(Client::new(stalls, "default"), Some(after));
+        let (client, _) = ClientSwapper::wrap(Client::new(stalls, "default"), Some(after), None);
         let err = client.apiserver_version().await.unwrap_err();
         assert!(err.to_string().contains("did not come"), "{err}");
 
@@ -204,5 +229,33 @@ mod tests {
         let body = client.send(watch).await.expect("headers").into_body();
         let read = tokio::time::timeout(after * 10, body.collect_bytes()).await;
         assert!(read.is_err(), "a watch is not cut off");
+    }
+
+    #[tokio::test]
+    async fn the_first_401_publishes_the_hint() {
+        let unauthorized = || {
+            tower::service_fn(|_: Request<Body>| async {
+                let mut response = Response::new(Body::empty());
+                *response.status_mut() = http::StatusCode::UNAUTHORIZED;
+                Ok::<_, std::convert::Infallible>(response)
+            })
+        };
+        let (client, swapper) =
+            ClientSwapper::wrap(Client::new(unauthorized(), "default"), None, Some("try X"));
+        let mut hint = swapper.unauthorized_hint();
+        assert_eq!(*hint.borrow(), None);
+        let _ = client.apiserver_version().await;
+        assert!(hint.has_changed().expect("open"));
+        assert_eq!(*hint.borrow_and_update(), Some("try X"));
+        let _ = client.apiserver_version().await;
+        assert!(!hint.has_changed().expect("open"), "once");
+        let (client, swapper) =
+            ClientSwapper::wrap(Client::new(unauthorized(), "default"), None, None);
+        let _ = client.apiserver_version().await;
+        assert_eq!(
+            *swapper.unauthorized_hint().borrow(),
+            None,
+            "no hint, nothing"
+        );
     }
 }

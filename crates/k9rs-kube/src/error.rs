@@ -58,6 +58,10 @@ pub enum Error {
     /// The server's `OpenAPI` documents cannot describe what was asked for.
     #[error("{0}")]
     OpenApi(String),
+    /// A client certificate or a TLS workaround ([`crate::TlsOptions`]) cannot
+    /// be used as configured.
+    #[error("TLS: {0}")]
+    Tls(String),
 }
 
 /// Result alias for this crate.

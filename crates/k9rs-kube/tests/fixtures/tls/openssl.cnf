@@ -1,0 +1,73 @@
+# Extension sections for the TLS test certificates of k9rs-kube (see README.md).
+
+[req]
+distinguished_name = dn
+prompt             = no
+
+[dn]
+CN = unused
+
+# The test CA that signs the server and client certificates.
+[ca]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash
+
+# An ordinary server certificate for localhost.
+[server]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = serverAuth
+subjectAltName         = DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid
+
+# An X.509 v3 client certificate.
+[client]
+basicConstraints       = critical, CA:FALSE
+keyUsage               = critical, digitalSignature
+extendedKeyUsage       = clientAuth
+subjectKeyIdentifier   = hash
+authorityKeyIdentifier = keyid
+
+# A self-signed CA that is also the server certificate (as `tsh proxy kube`).
+[self]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, digitalSignature, keyCertSign
+extendedKeyUsage     = serverAuth
+subjectAltName       = DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier = hash
+
+# The same with name constraints.
+[self_name_constraints]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, digitalSignature, keyCertSign
+extendedKeyUsage     = serverAuth
+subjectAltName       = DNS:localhost, IP:127.0.0.1
+nameConstraints      = critical, permitted;DNS:localhost
+subjectKeyIdentifier = hash
+
+# The same, for client authentication only.
+[self_client_auth]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, digitalSignature, keyCertSign
+extendedKeyUsage     = clientAuth
+subjectAltName       = DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier = hash
+
+# The same, with a critical extension nobody knows.
+[self_unknown_critical]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, digitalSignature, keyCertSign
+extendedKeyUsage     = serverAuth
+subjectAltName       = DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier = hash
+1.3.6.1.4.1.55555.1  = critical, ASN1:NULL
+
+# The same, with a key usage that does not allow signing.
+[self_no_signature]
+basicConstraints     = critical, CA:TRUE
+keyUsage             = critical, keyCertSign
+extendedKeyUsage     = serverAuth
+subjectAltName       = DNS:localhost, IP:127.0.0.1
+subjectKeyIdentifier = hash

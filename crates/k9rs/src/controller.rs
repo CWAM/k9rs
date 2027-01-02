@@ -214,6 +214,8 @@ struct Live {
     namespaces: nav::NamespaceCache,
     /// Requests that got no credentials.
     auth: Option<watch::Receiver<u64>>,
+    /// The hint of the first `401 Unauthorized` (ADR-0016).
+    unauthorized: Option<watch::Receiver<Option<&'static str>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -507,9 +509,14 @@ impl AppController {
     /// Process messages until the channel closes.
     pub async fn run(mut self, mut rx: UnboundedReceiver<CtlMsg>) {
         loop {
-            let (watcher, auth, permissions) = match self.live.as_mut() {
-                Some(l) => (l.watcher.as_mut(), l.auth.as_mut(), l.permissions.as_mut()),
-                None => (None, None, None),
+            let (watcher, auth, permissions, unauthorized) = match self.live.as_mut() {
+                Some(l) => (
+                    l.watcher.as_mut(),
+                    l.auth.as_mut(),
+                    l.permissions.as_mut(),
+                    l.unauthorized.as_mut(),
+                ),
+                None => (None, None, None, None),
             };
             let permitted = async {
                 if let Some(p) = permissions
@@ -533,6 +540,16 @@ impl AppController {
                 }
                 std::future::pending::<()>().await;
             };
+            // Once per session: the hint is set once.
+            let hinted = async {
+                if let Some(rx) = unauthorized
+                    && rx.changed().await.is_ok()
+                    && let Some(hint) = *rx.borrow_and_update()
+                {
+                    return hint;
+                }
+                std::future::pending().await
+            };
             let live_refresh = &mut self.live_refresh;
             let refresh = async {
                 match live_refresh {
@@ -545,6 +562,7 @@ impl AppController {
             tokio::select! {
                 () = refresh => self.refresh_live_detail(),
                 () = auth_failed => self.reauthenticate(),
+                hint = hinted => self.act(Action::Status(format!("401 Unauthorized; {hint}"))),
                 () = permitted => self.on_permissions_changed(),
                 m = rx.recv() => match m {
                     Some(m) => self.apply(m).await,

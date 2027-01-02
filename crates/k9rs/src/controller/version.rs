@@ -1,7 +1,5 @@
 //! The supported Kubernetes versions (ADR-0010) and the warning outside them.
 
-use k9rs_core::Action;
-
 use super::AppController;
 
 /// The oldest and newest supported minor versions of Kubernetes 1. Move them
@@ -30,16 +28,12 @@ fn warning(major: &str, minor: &str) -> Option<String> {
 }
 
 impl AppController {
-    /// Say once, after connecting, that the server is outside the range.
-    pub(super) fn warn_unsupported_version(&self) {
-        let text = self
-            .live
+    /// The warning that the server is outside the range, if it is.
+    pub(super) fn unsupported_version(&self) -> Option<String> {
+        self.live
             .as_ref()
             .and_then(|l| l.session.server_version())
-            .and_then(|v| warning(&v.major, &v.minor));
-        if let Some(text) = text {
-            self.act(Action::Status(text));
-        }
+            .and_then(|v| warning(&v.major, &v.minor))
     }
 }
 

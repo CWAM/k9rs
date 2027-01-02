@@ -456,17 +456,29 @@ fn load_opt<T: serde::de::DeserializeOwned + Default>(
 }
 
 /// Load the per-context config of `cluster`/`context`
-/// ([`crate::paths::context_config_path`]); `Ok(None)` if there is none.
+/// ([`crate::paths::context_config_path`]): its `k9s:` settings. `Ok(None)`
+/// if there is none.
 pub fn load_context_config(
     config_dir: &Path,
     cluster: &str,
     context: &str,
 ) -> Result<Option<ContextConfig>, ConfigError> {
+    Ok(load_context_file(config_dir, cluster, context)?.map(|f| f.k9s))
+}
+
+/// The whole per-context file of `cluster`/`context`, with its `k9rs:`
+/// section; `Ok(None)` if there is none. [`load_context_config`] reads
+/// through this.
+pub fn load_context_file(
+    config_dir: &Path,
+    cluster: &str,
+    context: &str,
+) -> Result<Option<ContextConfigFile>, ConfigError> {
     let path = context_config_path(config_dir, cluster, context);
     if !path.exists() {
         return Ok(None);
     }
-    Ok(Some(load_file::<ContextConfigFile>(&path)?.value.k9s))
+    Ok(Some(load_file::<ContextConfigFile>(&path)?.value))
 }
 
 /// The one rule of read-only mode: `--readonly`, else the context's
@@ -660,6 +672,35 @@ mod tests {
             config.apply_env(&env);
             assert_eq!(config.k9rs.allow_read_only_override, allowed, "{value}");
         }
+    }
+
+    #[test]
+    fn a_context_file_may_switch_on_tls_workarounds() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(load_context_file(dir.path(), "c", "x").expect("none"), None);
+        let path = context_config_path(dir.path(), "c", "x");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, "k9s:\n  skin: dark\n").expect("write");
+        let file = load_context_file(dir.path(), "c", "x")
+            .expect("read")
+            .expect("file");
+        assert_eq!(file.k9rs, crate::k9s::ContextK9rs::default(), "all off");
+        std::fs::write(
+            &path,
+            "k9s:\n  skin: dark\nk9rs:\n  tls:\n    no_tls_resumption: true\n",
+        )
+        .expect("write");
+        let file = load_context_file(dir.path(), "c", "x")
+            .expect("read")
+            .expect("file");
+        assert!(file.k9rs.tls.no_tls_resumption);
+        assert!(!file.k9rs.tls.allow_v1_client_cert && !file.k9rs.tls.trust_exact_server_cert);
+        assert_eq!(file.k9s.skin, "dark");
+        let k9s = load_context_config(dir.path(), "c", "x").expect("read");
+        assert_eq!(k9s.expect("file").skin, "dark");
+        // Written back, a file without the section stays k9s's format.
+        let plain = serde_saphyr::to_string(&ContextConfigFile::default()).expect("yaml");
+        assert!(!plain.contains("k9rs"), "{plain}");
     }
 
     #[test]

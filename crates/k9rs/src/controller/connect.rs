@@ -91,7 +91,10 @@ impl AppController {
         let get = async move {
             let session = ClusterSession::connect_with(&kubeconfigs, context.as_deref(), &options)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| match options.tls.unauthorized_hint(&e) {
+                    Some(hint) => format!("{e}; {hint}"),
+                    None => e.to_string(),
+                })?;
             let discovery = discover(&session, cache_dir).await?;
             Ok((session, discovery))
         };
@@ -303,9 +306,11 @@ impl AppController {
             self.favorites.visit(n);
         }
         let auth = session.auth_failures();
+        let unauthorized = session.unauthorized_hint();
         self.live = Some(Live {
             tables: Arc::default(),
             auth,
+            unauthorized,
             forwards,
             session,
             discovery: Arc::new(discovery),
@@ -325,7 +330,21 @@ impl AppController {
         self.act(Action::ConnState(ConnState::Live));
         self.send_header(Rbac::Unknown);
         self.report_partial_discovery();
-        self.warn_unsupported_version();
+        self.say_after_connecting();
+    }
+
+    /// Say once, after connecting, what is unusual about this connection:
+    /// TLS workarounds that are on (ADR-0016), and a server outside the
+    /// supported range.
+    fn say_after_connecting(&self) {
+        let tls = self.live.as_ref().and_then(|l| l.session.tls().summary());
+        let notes: Vec<String> = [tls, self.unsupported_version()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !notes.is_empty() {
+            self.act(Action::Status(notes.join("; ")));
+        }
     }
 
     fn restore_forwards(&self, forwards: pf::Forwards) {

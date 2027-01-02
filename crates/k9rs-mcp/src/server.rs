@@ -3,11 +3,12 @@
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use k9rs_config::Env;
 use k9rs_core::escape_untrusted;
-use k9rs_kube::{ClusterSession, ConnectOptions, Kubeconfigs};
+use k9rs_kube::{ClusterSession, ConnectOptions, Kubeconfigs, TlsOptions};
 use k9rs_resources::Registry;
 use rmcp::ErrorData;
 use rmcp::handler::server::ServerHandler;
@@ -59,9 +60,12 @@ pub struct ServerOptions {
     /// Receives one line per mutating call. Default: stderr.
     pub audit: AuditSink,
     /// Where the k9rs configuration is read from: its `readOnly` settings
-    /// overrule [`ServerOptions::allow_write`]. Default: the process
-    /// environment.
+    /// overrule [`ServerOptions::allow_write`], and the context's `k9rs.tls`
+    /// adds to [`ServerOptions::tls`]. Default: the process environment.
     pub config_env: Env,
+    /// TLS workarounds (ADR-0016), all off by default. The context's own
+    /// `k9rs.tls` settings are added to these.
+    pub tls: TlsOptions,
 }
 
 impl Default for ServerOptions {
@@ -78,6 +82,7 @@ impl Default for ServerOptions {
             max_response_bytes: 100_000,
             audit: Arc::new(|line| eprintln!("k9rs-mcp audit: {line}")),
             config_env: Env::from_process(),
+            tls: TlsOptions::default(),
         }
     }
 }
@@ -94,6 +99,7 @@ impl std::fmt::Debug for ServerOptions {
             .field("connect_timeout", &self.connect_timeout)
             .field("request_timeout", &self.request_timeout)
             .field("max_response_bytes", &self.max_response_bytes)
+            .field("tls", &self.tls)
             .finish_non_exhaustive()
     }
 }
@@ -109,6 +115,8 @@ pub struct McpServer {
     cluster: OnceCell<Cluster>,
     /// Why writing was refused at start-up despite `allow_write`.
     locked: Option<String>,
+    /// The hint of a `401 Unauthorized` has been given.
+    hinted: AtomicBool,
 }
 
 impl McpServer {
@@ -129,6 +137,7 @@ impl McpServer {
             registry: Registry::builtin(),
             cluster: OnceCell::new(),
             locked: None,
+            hinted: AtomicBool::new(false),
         };
         if server.opts.allow_write {
             server.locked = server.configured_read_only();
@@ -153,12 +162,35 @@ impl McpServer {
         k9rs_config::configured_read_only(&self.opts.config_env, &cluster, context)
     }
 
+    /// The TLS workarounds of the options and of the context's config file
+    /// (ADR-0016). An unreadable file switches none on.
+    #[must_use]
+    pub fn tls(&self) -> TlsOptions {
+        let Some(context) = self.context_name() else {
+            return self.opts.tls;
+        };
+        let cluster = self
+            .kubeconfigs
+            .context(context)
+            .map_or_else(|| context.to_owned(), |c| c.cluster);
+        let file = k9rs_config::paths::config_dir_in(&self.opts.config_env)
+            .and_then(|dir| k9rs_config::load_context_file(&dir, &cluster, context).ok())
+            .flatten();
+        let tls = file.map(|f| f.k9rs.tls).unwrap_or_default();
+        self.opts.tls.union(TlsOptions {
+            allow_v1_client_cert: tls.allow_v1_client_cert,
+            no_tls_resumption: tls.no_tls_resumption,
+            trust_exact_server_cert: tls.trust_exact_server_cert,
+        })
+    }
+
     /// The connection, established on first use and retried after failures.
     pub(crate) async fn cluster(&self) -> Result<&Cluster, ToolError> {
         self.cluster
             .get_or_try_init(|| async {
                 let connect = ConnectOptions {
                     timeout: self.opts.connect_timeout,
+                    tls: self.tls(),
                     ..ConnectOptions::default()
                 };
                 let session = ClusterSession::connect_with(
@@ -166,7 +198,11 @@ impl McpServer {
                     self.opts.context.as_deref(),
                     &connect,
                 )
-                .await?;
+                .await
+                .map_err(|e| {
+                    let hint = connect.tls.unauthorized_hint(&e);
+                    with_hint(ToolError::from(e), hint)
+                })?;
                 tokio::time::timeout(self.opts.connect_timeout, Cluster::new(session))
                     .await
                     .map_err(|_| ToolError::Unavailable("API discovery timed out".into()))?
@@ -371,14 +407,84 @@ impl ServerHandler for McpServer {
                 .map(|text| self.success(text).into())
         };
         Ok(result.unwrap_or_else(|e| {
+            let e = match e {
+                ToolError::Forbidden(_) => with_hint(e, self.unauthorized_hint()),
+                e => e,
+            };
             CallToolResult::error(vec![ContentBlock::text(self.cap(e.to_string()))]).into()
         }))
     }
 }
 
+impl McpServer {
+    /// The hint of the session's first `401 Unauthorized` (ADR-0016), the
+    /// first time it is asked for after one: for the error of a tool call.
+    fn unauthorized_hint(&self) -> Option<&'static str> {
+        let rx = self.cluster.get()?.session.unauthorized_hint()?;
+        let hint = (*rx.borrow())?;
+        (!self.hinted.swap(true, Ordering::Relaxed)).then_some(hint)
+    }
+}
+
+/// `e`, with `hint` added if it is an authorization failure.
+fn with_hint(e: ToolError, hint: Option<&'static str>) -> ToolError {
+    match (e, hint) {
+        (ToolError::Forbidden(m), Some(hint)) => ToolError::Forbidden(format!("{m}; {hint}")),
+        (e, _) => e,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::audit_line;
+    use super::*;
+
+    #[test]
+    fn tls_workarounds_come_from_the_options_and_the_context_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = dir.path().join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            "apiVersion: v1\nkind: Config\ncurrent-context: x\n\
+             clusters:\n- name: c\n  cluster:\n    server: https://127.0.0.1:1\n\
+             users:\n- name: u\n  user: {}\n\
+             contexts:\n- name: x\n  context:\n    cluster: c\n    user: u\n",
+        )
+        .unwrap();
+        let env = Env::new(k9rs_config::Os::Linux, dir.path())
+            .with_var("K9RS_CONFIG_DIR", dir.path().to_str().unwrap());
+        let server = |tls| {
+            let kubeconfigs = Kubeconfigs::load(&[&kubeconfig]).unwrap();
+            let opts = ServerOptions {
+                config_env: env.clone(),
+                tls,
+                ..ServerOptions::default()
+            };
+            McpServer::new(kubeconfigs, opts).unwrap()
+        };
+        assert!(server(TlsOptions::default()).tls().is_default(), "all off");
+        let file = dir.path().join("clusters/c/x/config.yaml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "k9rs:\n  tls:\n    trust_exact_server_cert: true\n").unwrap();
+        let flag = TlsOptions {
+            no_tls_resumption: true,
+            ..TlsOptions::default()
+        };
+        let both = server(flag).tls();
+        assert!(both.no_tls_resumption && both.trust_exact_server_cert);
+        assert!(!both.allow_v1_client_cert);
+        std::fs::write(&file, "k9rs: [\n").unwrap();
+        assert_eq!(server(flag).tls(), flag, "an unreadable file adds nothing");
+    }
+
+    #[test]
+    fn only_authorization_failures_get_the_hint() {
+        let hinted = with_hint(ToolError::Forbidden("Unauthorized".into()), Some("try X"));
+        assert_eq!(hinted.to_string(), "Forbidden: Unauthorized; try X");
+        let other = with_hint(ToolError::NotFound("pod".into()), Some("try X"));
+        assert_eq!(other.to_string(), "NotFound: pod");
+        let none = with_hint(ToolError::Forbidden("no".into()), None);
+        assert_eq!(none.to_string(), "Forbidden: no");
+    }
 
     #[test]
     fn audit_lines_are_one_visible_line() {

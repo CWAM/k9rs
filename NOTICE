@@ -6,8 +6,8 @@ They were copied or derived from projects under the Apache License, Version 2.0
 (LICENSE-APACHE), stay under that licence, and cannot be taken under the
 Unlicense or MIT instead. "Changed" below means modified by the k9rs authors.
 
-None of k9s, kubectl, apimachinery, api or metrics-server carried a NOTICE file
-at the versions named here.
+None of k9s, kubectl, apimachinery, api, metrics-server or kube-rs carried a
+NOTICE file at the versions named here.
 
 In the binaries and published crates
 ------------------------------------
@@ -32,6 +32,15 @@ https://github.com/kubernetes/apimachinery, tag v0.35.0
 
 * crates/k9rs-core/src/value.rs, `format_age`: pkg/util/duration/duration.go
   (HumanDuration), translated from Go to Rust.
+
+kube-rs, Copyright the kube-rs contributors
+https://github.com/kube-rs/kube, tag 5.3.0 (crate kube-client 5.3.0)
+
+* crates/k9rs-kube/src/tls/builder.rs: the client stack of
+  kube-client/src/client/builder.rs (the proxy branches of
+  `TryFrom<(Config, E)> for ClientBuilder`, `make_generic_builder`,
+  `with_proxy_basic_auth`) and `rustls_https_connector_with_connector` of
+  kube-client/src/client/config_ext.rs, adapted and changed.
 
 In the source repository only (tests and tooling)
 -------------------------------------------------
