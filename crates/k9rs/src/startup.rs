@@ -186,15 +186,22 @@ async fn first_run_import(env: &Env) -> Result<()> {
     Ok(())
 }
 
-/// Run the application.
-pub async fn run(cli: Cli) -> Result<()> {
-    let env = Env::from_process();
-    migrate(&env);
-    let mut loaded = K9rsConfig::load(&env);
-    if loaded.first_run && !cli.no_import {
-        first_run_import(&env).await?;
-        loaded = K9rsConfig::load(&env);
-    }
+/// What start-up reads before anything touches the terminal, shared by the
+/// TUI and the headless modes.
+pub(crate) struct Prepared {
+    /// `config.yaml` with the command line applied.
+    pub config: K9rsConfig,
+    /// The controller's settings, without the companion files.
+    pub ccfg: ControllerConfig,
+    /// The key bindings.
+    pub keys: std::sync::Arc<keys::Keys>,
+    /// Problems found so far.
+    pub problems: Vec<Problem>,
+}
+
+/// Apply the command line to `loaded`, read the kubeconfigs and the settings
+/// that follow from both. Writes nothing.
+pub(crate) fn prepare(cli: &Cli, env: &Env, loaded: k9rs_config::LoadOutcome) -> Result<Prepared> {
     for w in &loaded.warnings {
         tracing::warn!("config: {w:?}");
     }
@@ -214,11 +221,11 @@ pub async fn run(cli: Cli) -> Result<()> {
     };
     config.apply_cli(&overrides);
 
-    let config_dir = paths::config_dir_in(&env);
+    let config_dir = paths::config_dir_in(env);
     let (keys, key_problems) = keys::load_configured(&config.k9rs.keymap, config_dir.as_deref());
 
     let from_cli = !cli.kubeconfig.is_empty();
-    let kubeconfigs = load_kubeconfigs(config.kubeconfig_files(&env, from_cli), from_cli)
+    let kubeconfigs = load_kubeconfigs(config.kubeconfig_files(env, from_cli), from_cli)
         .wrap_err("cannot load kubeconfig")?;
 
     let namespace = if cli.all_namespaces {
@@ -227,24 +234,15 @@ pub async fn run(cli: Cli) -> Result<()> {
         cli.namespace.as_deref().map(NsArg::parse)
     };
     let mut ccfg = ControllerConfig::new(kubeconfigs);
-    ccfg.context = cli.context.clone();
+    ccfg.context.clone_from(&cli.context);
     ccfg.namespace = namespace;
     ccfg.state = AppState {
         read_only: config.read_only,
     };
     ccfg.cli_read_only = cli.readonly;
-    ccfg.state_path = StateFile::path_in(&env);
-    ccfg.cache_dir = paths::state_dir_in(&env).map(|d| d.join("discovery"));
-    let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
+    ccfg.state_path = StateFile::path_in(env);
+    ccfg.cache_dir = paths::state_dir_in(env).map(|d| d.join("discovery"));
 
-    let themes = ThemeSource {
-        config_dir: config_dir.clone(),
-        config_skin: config.ui.skin.clone(),
-        forced: cli.skin.is_some(),
-        mode: ColorMode::detect(),
-        invert: config.ui.invert,
-        rules: config.k9rs.skins.clone(),
-    };
     ccfg.exec = std::sync::Arc::new(ExecSettings {
         legacy_exec: cli.legacy_exec,
         forwards_path: ccfg.state_path.clone(),
@@ -258,6 +256,39 @@ pub async fn run(cli: Cli) -> Result<()> {
     problems.extend(ccfg.apply_config(&config, loaded.path.as_deref()));
     problems.extend(key_problems.iter().cloned());
     ccfg.key_problems = key_problems;
+    Ok(Prepared {
+        config,
+        ccfg,
+        keys,
+        problems,
+    })
+}
+
+/// Run the application.
+pub async fn run(cli: Cli) -> Result<()> {
+    let env = Env::from_process();
+    migrate(&env);
+    let mut loaded = K9rsConfig::load(&env);
+    if loaded.first_run && !cli.no_import {
+        first_run_import(&env).await?;
+        loaded = K9rsConfig::load(&env);
+    }
+    let Prepared {
+        config,
+        mut ccfg,
+        keys,
+        mut problems,
+    } = prepare(&cli, &env, loaded)?;
+    let config_dir = paths::config_dir_in(&env);
+    let drafts = Drafts::new(paths::state_dir_in(&env).map(|d| d.join("drafts")));
+    let themes = ThemeSource {
+        config_dir: config_dir.clone(),
+        config_skin: config.ui.skin.clone(),
+        forced: cli.skin.is_some(),
+        mode: ColorMode::detect(),
+        invert: config.ui.invert,
+        rules: config.k9rs.skins.clone(),
+    };
     let context = cli
         .context
         .clone()

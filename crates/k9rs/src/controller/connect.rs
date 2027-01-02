@@ -18,6 +18,7 @@ use super::{AppController, DISCOVERY_TTL, Live, connect, nav};
 use crate::command::ResourceCmd;
 use crate::favorites::Favorites;
 use crate::msg::UiCmd;
+use crate::nsstate;
 use crate::pf;
 use crate::pf::PfSession;
 
@@ -247,9 +248,13 @@ impl AppController {
         });
         // Active namespace: CLI > persisted > context default.
         if self.cfg.namespace.is_none() {
-            let ns = self
-                .persisted_namespace(&key, &context)
-                .unwrap_or_else(|| Scope::Namespace(session.default_namespace().to_owned()).into());
+            let ns = nsstate::starting(
+                None,
+                self.cfg.state_path.as_deref(),
+                &key,
+                &context,
+                session.default_namespace(),
+            );
             self.set_active(ns);
         }
         let saved = self

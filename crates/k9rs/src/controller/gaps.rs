@@ -633,20 +633,15 @@ impl AppController {
             // plugin makes of it.
             suspend.run(Box::new(move || signals::run_interruptible(job)))
         });
-        let kubeconfigs = &self.cfg.kubeconfigs;
-        let name = context.or_else(|| kubeconfigs.current_context());
-        let proxy_url = match (self.cfg.config_dir.as_deref(), name) {
-            (Some(dir), Some(name)) => kubeconfigs
-                .context(name)
-                .map(|c| crate::user_config::proxy_url(dir, &c.cluster, name))
-                .transpose()?
-                .flatten(),
-            _ => None,
-        };
+        let options = crate::user_config::connect_options(
+            &self.cfg.kubeconfigs,
+            self.cfg.config_dir.as_deref(),
+            context,
+            &self.cfg.connect,
+        )?;
         Ok(ConnectOptions {
             terminal: Some(gate),
-            proxy_url,
-            ..self.cfg.connect.clone()
+            ..options
         })
     }
 

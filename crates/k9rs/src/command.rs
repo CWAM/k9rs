@@ -360,6 +360,22 @@ pub fn expand_aliases(input: &str, aliases: &BTreeMap<String, String>) -> Result
     Ok(line)
 }
 
+/// The kind `input` names: through the user's aliases, else as it is. The one
+/// resolver of the `:` prompt and the headless modes.
+#[must_use]
+pub fn resolve_kind(
+    discovery: &k9rs_kube::Discovery,
+    aliases: &BTreeMap<String, String>,
+    input: &str,
+) -> Option<k9rs_core::Gvr> {
+    let expanded = expand_aliases(input, aliases).ok()?;
+    expanded
+        .split_whitespace()
+        .next()
+        .and_then(|target| discovery.resolve(target))
+        .or_else(|| discovery.resolve(input))
+}
+
 /// A namespace argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NsArg {

@@ -17,11 +17,6 @@ impl AppController {
         format!("{cluster}/{context}")
     }
 
-    pub(super) fn persisted_namespace(&self, cluster: &str, context: &str) -> Option<Namespaces> {
-        let path = self.cfg.state_path.as_ref()?;
-        nsstate::load(path, cluster, context).map(|ns| NsArg::parse(&ns).into())
-    }
-
     fn persist_namespace(&self) {
         let (Some(path), Some(live)) = (&self.cfg.state_path, &self.live) else {
             return;

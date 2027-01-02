@@ -314,7 +314,7 @@ struct ContainerPick {
 pub const ALL_CONTAINERS: &str = "all containers";
 
 /// How long the on-disk discovery cache of a context is trusted.
-const DISCOVERY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+pub(crate) const DISCOVERY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Dialog tokens of the controller itself start here, far from the actions'.
 const PICKER_TOKENS: u64 = 1 << 63;

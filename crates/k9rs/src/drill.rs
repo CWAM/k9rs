@@ -27,6 +27,19 @@ pub enum RowFilter {
 }
 
 impl RowFilter {
+    /// What `-l` and `--fields` of a command restrict to.
+    #[must_use]
+    pub fn of(labels: Option<&str>, fields: Option<&str>) -> Self {
+        match (fields, labels) {
+            (Some(fields), labels) => Self::Selectors {
+                labels: labels.unwrap_or_default().to_owned(),
+                fields: fields.to_owned(),
+            },
+            (None, Some(labels)) => Self::Labels(labels.to_owned()),
+            (None, None) => Self::None,
+        }
+    }
+
     /// For a list whose rows carry metadata only: the part that can be tested
     /// on them, and the field selector the API server has to apply.
     pub fn split_server_fields(&self) -> (Self, &str) {
