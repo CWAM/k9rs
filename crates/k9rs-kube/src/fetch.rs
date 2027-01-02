@@ -234,6 +234,10 @@ pub async fn describe_related(
     related
 }
 
+// Idea from sofka (https://github.com/nklmilojevic/sofka, src/explain.rs @ 91ad233),
+// MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević: the evidence its
+// explain view reads. Written anew for k9rs; no code copied.
+
 /// Jobs of a namespace `why_related` reads for a cron job, at most.
 pub const WHY_JOBS: usize = 500;
 
