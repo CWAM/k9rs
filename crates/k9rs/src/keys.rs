@@ -619,19 +619,25 @@ impl Keys {
         (keys, problems)
     }
 
-    /// Take the keys the user's entries `touched` claim off the tab and pane
-    /// actions that were left alone.
+    /// Take the keys the user's entries `touched` claim off the actions that
+    /// [yield](yields) and were left alone, where both apply.
     fn give_way(&mut self, touched: &[usize]) {
-        let claimed: Vec<Key> = touched
-            .iter()
-            .flat_map(|&i| &self.entries[i].keys)
-            .filter_map(|s| s.keys().first().copied())
+        let lost: Vec<(usize, Vec<Key>)> = (0..self.entries.len())
+            .filter(|i| !touched.contains(i) && yields(&self.entries[*i]))
+            .map(|i| {
+                let claimed = touched
+                    .iter()
+                    .filter(|&&t| self.overlap(&self.entries[t], &self.entries[i]))
+                    .flat_map(|&t| &self.entries[t].keys)
+                    .filter_map(|s| s.keys().first().copied())
+                    .collect();
+                (i, claimed)
+            })
             .collect();
-        for (i, e) in self.entries.iter_mut().enumerate() {
-            if !touched.contains(&i) && yields(e) {
-                e.keys
-                    .retain(|s| !s.keys().iter().any(|k| claimed.contains(k)));
-            }
+        for (i, claimed) in lost {
+            self.entries[i]
+                .keys
+                .retain(|s| !s.keys().iter().any(|k| claimed.contains(k)));
         }
     }
 
@@ -969,10 +975,15 @@ impl Keys {
     }
 }
 
-/// The tab and pane keys came after many a `keymap.yaml`: unless the user
+/// Keys that came after many a `keymap.yaml`: the tab and pane keys, why and
+/// timeline (ADR-0013) and the Flux and Argo CD keys (ADR-0012). Unless the user
 /// moved one, it gives way to whatever else they put on its key.
 fn yields(e: &Entry) -> bool {
-    (e.id.starts_with("tab.") || e.id.starts_with("pane.")) && !e.changed()
+    (e.id.starts_with("tab.")
+        || e.id.starts_with("pane.")
+        || matches!(e.id, "table.why" | "table.timeline")
+        || local(e))
+        && !e.changed()
 }
 
 /// An action whose keys are built in only on the kinds that offer it
@@ -1281,6 +1292,24 @@ mod tests {
             let has = |key: &str| list.iter().any(|k| k.eq_ignore_ascii_case(key));
             assert!(!has("f1") && has("alt-t"), "{list:?}");
         }
+    }
+
+    /// Keys added after v0.1.0 (why, timeline, Flux and Argo CD) give way to a
+    /// `keymap.yaml` that already used them, as the tab keys do; elsewhere
+    /// they keep them.
+    #[test]
+    fn keymap_yaml_takes_the_newer_table_keys_without_unbinding_them() {
+        let (keys, problems) =
+            load("table:\n  yaml: shift-z\n  logs: shift-t\nlogs:\n  logs.follow: shift-y\n");
+        assert_eq!(problems, Vec::<String>::new());
+        assert_eq!(keys.first(Scope::Table, "yaml").as_deref(), Some("shift-z"));
+        assert_eq!(keys.first(Scope::Table, "sync"), None);
+        assert_eq!(keys.first(Scope::Table, "table.timeline"), None);
+        // A key moved in another view takes nothing from the table.
+        assert_eq!(
+            keys.first(Scope::Table, "table.why").as_deref(),
+            Some("shift-y")
+        );
     }
 
     #[test]
