@@ -55,7 +55,7 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
 }
 
 /// Where cargo puts binaries: `$CARGO_TARGET_DIR` or `<root>/target`.
-fn target_dir(root: &Path) -> PathBuf {
+pub(crate) fn target_dir(root: &Path) -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
 }
 

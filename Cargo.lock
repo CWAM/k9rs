@@ -4808,6 +4808,7 @@ dependencies = [
  "k9rs",
  "k9rs-config",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
