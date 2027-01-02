@@ -100,6 +100,8 @@ pub struct LiveArgs {
     pub sort: SortProbe,
     /// Add the CPU sparkline column (`k9rs.sparklines`, pod tables).
     pub sparklines: bool,
+    /// The session's timeline, told of every change the watch sees.
+    pub timeline: Option<crate::why_view::SharedTimeline>,
 }
 
 /// How to watch a resource that may be a custom one.
@@ -685,8 +687,12 @@ pub async fn run(mut a: LiveArgs) {
                         let k = packed_key(&o);
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                         if shown(&o) {
-                            st.insert(k.clone(), o);
+                            let prev = st.insert(k.clone(), Arc::clone(&o));
+                            drop(st);
                             pending.insert(k);
+                            if let Some(t) = &a.timeline {
+                                t.saw(&a.data_gvr, prev.as_deref(), &o);
+                            }
                         } else if st.remove(&k).is_some() {
                             deleted.push(k);
                         }
@@ -695,7 +701,13 @@ pub async fn run(mut a: LiveArgs) {
                         let Some(k) = store_key(&o) else { continue };
                         let mut st = a.store.lock().unwrap_or_else(PoisonError::into_inner);
                         pending.remove(&k);
-                        if st.remove(&k).is_some() { deleted.push(k); }
+                        if st.remove(&k).is_some() {
+                            drop(st);
+                            deleted.push(k);
+                            if let Some(t) = &a.timeline {
+                                t.gone(&a.data_gvr, &o);
+                            }
+                        }
                     }
                 }
             }
@@ -1140,6 +1152,7 @@ mod tests {
             tables: Arc::default(),
             sort: SortProbe::default(),
             sparklines: false,
+            timeline: None,
         }
     }
 

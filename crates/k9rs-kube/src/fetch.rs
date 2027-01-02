@@ -186,15 +186,10 @@ pub async fn describe_related(
     kind: Option<&str>,
     obj: &Value,
 ) -> Related {
-    let meta = |k: &str| {
-        obj.pointer(&format!("/metadata/{k}"))
-            .and_then(Value::as_str)
-    };
-    let (ns, name) = (meta("namespace"), meta("name").unwrap_or_default());
+    let (ns, name) = ns_name(obj);
     let mut related = Related::default();
-    match list_events(client, ns, kind.filter(|k| !k.is_empty()), Some(name)).await {
-        Ok(events) => related.events = events,
-        Err(e) => related.events_error = Some(e.to_string()),
+    if let Err(e) = events_into(client, kind, obj, &mut related).await {
+        related.events_error = Some(e.to_string());
     }
     match (gvr.group.as_str(), gvr.resource.as_str()) {
         ("", "nodes") => {
@@ -239,14 +234,111 @@ pub async fn describe_related(
     related
 }
 
-/// The `gvr` objects of `ns` that `obj`'s `spec.selector` matches; `None`
-/// without a selector or when they cannot be listed.
-async fn selected(client: &Client, gvr: &Gvr, ns: Option<&str>, obj: &Value) -> Option<Vec<Value>> {
+// Idea from sofka (https://github.com/nklmilojevic/sofka, src/explain.rs @ 91ad233),
+// MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević: the evidence its
+// explain view reads. Written anew for k9rs; no code copied.
+
+/// Jobs of a namespace `why_related` reads for a cron job, at most.
+pub const WHY_JOBS: usize = 500;
+
+/// The evidence `k9rs_resources::why::diagnose` reads besides `obj` itself:
+/// its events and, depending on `gvr`, the pods a workload, job or service
+/// selects, the pods of a claim's namespace, a cron job's jobs and a
+/// service's endpoint slices.
+///
+/// Never fails: what cannot be read is left `None`, with the reason in the
+/// matching `*_error` field (`"forbidden"` for a `403`), so the diagnosis can
+/// say "unknown" instead of "none".
+pub async fn why_related(client: &Client, gvr: &Gvr, kind: Option<&str>, obj: &Value) -> Related {
+    let (ns, name) = ns_name(obj);
+    let mut related = Related::default();
+    if let Err(e) = events_into(client, kind, obj, &mut related).await {
+        related.events_error = Some(why_not(&e));
+    }
+    let split = |r: Option<Result<Vec<Value>>>| match r {
+        Some(Ok(items)) => (Some(items), None),
+        Some(Err(e)) => (None, Some(why_not(&e))),
+        None => (None, None),
+    };
+    match (gvr.group.as_str(), gvr.resource.as_str()) {
+        ("apps", "deployments" | "replicasets" | "statefulsets" | "daemonsets")
+        | ("", "replicationcontrollers")
+        | ("batch", "jobs") => {
+            (related.pods, related.pods_error) =
+                split(try_selected(client, &Gvr::pods(), ns, obj).await);
+        }
+        ("", "services") => {
+            (related.pods, related.pods_error) =
+                split(try_selected(client, &Gvr::pods(), ns, obj).await);
+            let of_service = format!("kubernetes.io/service-name={name}");
+            let query = [("labelSelector", of_service.as_str())];
+            let slices = Gvr::new("discovery.k8s.io", "v1", "endpointslices");
+            (related.endpoint_slices, related.endpoint_slices_error) =
+                split(Some(try_items(client, &slices, ns, &query).await));
+        }
+        ("", "persistentvolumeclaims") => {
+            let pods = try_items(client, &Gvr::pods(), ns, &[]).await;
+            (related.pods, related.pods_error) = split(Some(pods));
+        }
+        ("batch", "cronjobs") => {
+            let limit = WHY_JOBS.to_string();
+            let jobs = try_items(client, &Gvr::jobs(), ns, &[("limit", &limit)]).await;
+            (related.jobs, related.jobs_error) = split(Some(jobs));
+        }
+        _ => {}
+    }
+    related
+}
+
+/// `metadata.namespace` and `metadata.name` of `obj`.
+fn ns_name(obj: &Value) -> (Option<&str>, &str) {
+    let meta = |k: &str| {
+        obj.pointer(&format!("/metadata/{k}"))
+            .and_then(Value::as_str)
+    };
+    (meta("namespace"), meta("name").unwrap_or_default())
+}
+
+/// The events of `obj`, of `kind`, into `related`.
+async fn events_into(
+    client: &Client,
+    kind: Option<&str>,
+    obj: &Value,
+    related: &mut Related,
+) -> Result<()> {
+    let (ns, name) = ns_name(obj);
+    let kind = kind.filter(|k| !k.is_empty());
+    related.events = list_events(client, ns, kind, Some(name)).await?;
+    Ok(())
+}
+
+/// Why a read failed, in a word where there is one.
+fn why_not(e: &Error) -> String {
+    match e {
+        Error::Connect(kube::Error::Api(s)) if s.code == 403 => "forbidden".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+/// The `gvr` objects of `ns` that `obj`'s `spec.selector` matches (a label
+/// selector or a service's map); `None` without a selector.
+async fn try_selected(
+    client: &Client,
+    gvr: &Gvr,
+    ns: Option<&str>,
+    obj: &Value,
+) -> Option<Result<Vec<Value>>> {
     let selector = k9rs_filter::selector_string(obj.pointer("/spec/selector")?)?;
     if selector.is_empty() {
         return None;
     }
-    items(client, gvr, ns, &[("labelSelector", &selector)]).await
+    let query = [("labelSelector", selector.as_str())];
+    Some(try_items(client, gvr, ns, &query).await)
+}
+
+/// [`try_selected`], `None` too when they cannot be listed.
+async fn selected(client: &Client, gvr: &Gvr, ns: Option<&str>, obj: &Value) -> Option<Vec<Value>> {
+    try_selected(client, gvr, ns, obj).await?.ok()
 }
 
 /// The services an ingress sends to, and their endpoint slices.
@@ -293,11 +385,21 @@ async fn items(
     namespace: Option<&str>,
     query: &[(&str, &str)],
 ) -> Option<Vec<Value>> {
+    try_items(client, gvr, namespace, query).await.ok()
+}
+
+/// The items of one list request.
+async fn try_items(
+    client: &Client,
+    gvr: &Gvr,
+    namespace: Option<&str>,
+    query: &[(&str, &str)],
+) -> Result<Vec<Value>> {
     let path = collection_path(gvr, namespace);
-    let mut list = get_json(client, &path, query, None).await.ok()?;
+    let mut list = get_json(client, &path, query, None).await?;
     match list.get_mut("items").map(Value::take) {
-        Some(Value::Array(items)) => Some(items),
-        _ => Some(Vec::new()),
+        Some(Value::Array(items)) => Ok(items),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -363,6 +465,36 @@ mod tests {
             reqs[3].query_param("fieldSelector"),
             Some("spec.nodeName%3Dn1")
         );
+    }
+
+    #[tokio::test]
+    async fn why_reads_selected_pods_and_says_what_it_may_not_read() {
+        use k9rs_testkit::fake_api::{self, FakeServer, Reply};
+        use serde_json::json;
+        let (client, handle) = fake_api::mock_client();
+        let server = FakeServer::spawn(handle, |r| {
+            if r.path.ends_with("/events") || r.path.ends_with("/jobs") {
+                Reply::forbidden()
+            } else {
+                Reply::ok(json!({"items": [{"metadata": {"name": "x"}}]}))
+            }
+        });
+        let svc = json!({"metadata": {"name": "web", "namespace": "ns"},
+                         "spec": {"selector": {"app": "web"}}});
+        let services = Gvr::core("v1", "services");
+        let r = why_related(&client, &services, Some("Service"), &svc).await;
+        assert_eq!(r.events_error.as_deref(), Some("forbidden"));
+        assert_eq!(r.pods.map(|p| p.len()), Some(1));
+        assert_eq!(r.endpoint_slices.map(|s| s.len()), Some(1));
+        let cron = json!({"metadata": {"name": "nightly", "namespace": "ns"}});
+        let r = why_related(&client, &Gvr::new("batch", "v1", "cronjobs"), None, &cron).await;
+        assert_eq!((r.jobs, r.jobs_error.as_deref()), (None, Some("forbidden")));
+
+        let reqs = server.requests();
+        assert_eq!(reqs[1].path, "/api/v1/namespaces/ns/pods");
+        assert_eq!(reqs[1].query_param("labelSelector"), Some("app%3Dweb"));
+        assert_eq!(reqs[4].path, "/apis/batch/v1/namespaces/ns/jobs");
+        assert_eq!(reqs[4].query_param("limit"), Some("500"));
     }
 
     #[tokio::test]

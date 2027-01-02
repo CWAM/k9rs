@@ -144,6 +144,21 @@ pub fn health_fn(name: &str) -> Option<HealthFn> {
     .map(|(_, f)| *f)
 }
 
+/// The report of the health function `name` on `obj` alone: no metrics, pod
+/// counts or server cells. `None` for an unknown name.
+pub(crate) fn report_of(name: &str, obj: &Value) -> Option<HealthReport> {
+    let f = health_fn(name)?;
+    let health = HealthReport::ok();
+    Some(f(&Ctx {
+        obj,
+        metrics: None,
+        pod_count: None,
+        health: &health,
+        cells: None,
+        resources: None,
+    }))
+}
+
 /// Names of every registered computed function (for docs and schema generation).
 pub fn cell_fn_names() -> Vec<&'static str> {
     [

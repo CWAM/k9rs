@@ -64,6 +64,7 @@ pub mod terminal_title;
 pub mod theme_setup;
 mod trend;
 pub mod user_config;
+pub mod why_view;
 pub mod xray;
 
 #[cfg(test)]

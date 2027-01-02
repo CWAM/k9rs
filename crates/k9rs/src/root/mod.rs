@@ -137,6 +137,10 @@ impl Root {
                 Action::Select(key) if self.top().is_some_and(|v| v.kind == Kind::Tree) => {
                     self.send_on_view(CtlMsg::Node(key));
                 }
+                // A line of the why view that names another object.
+                Action::Select(key) if self.top().is_some_and(|v| v.kind == Kind::Panel) => {
+                    self.send_on_view(CtlMsg::Open(key));
+                }
                 Action::Select(key) => {
                     self.snapshot();
                     let marked: Vec<String> = self

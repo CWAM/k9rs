@@ -1,0 +1,9 @@
+---
+source: crates/k9rs-tui/src/findings.rs
+expression: screen(&mut v)
+---
+✗ 12:04:10  container app waiting: CrashLoopBackOff
+! 12:04:09  container app restarted (Error), 7 restarts
+! 12:01:00  not Ready (ContainersNotReady)
+✓ 12:00:30  phase Pending → Running
+· 12:00:01  created

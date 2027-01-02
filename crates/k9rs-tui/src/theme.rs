@@ -3,6 +3,7 @@
 
 use k9rs_config::k9s::Skin;
 use k9rs_core::Health;
+use k9rs_resources::why::Level;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::color::invert_lightness;
@@ -370,6 +371,18 @@ impl Theme {
             Health::Warn => self.row_warn,
             Health::Error => self.row_error,
             Health::Completed => self.row_completed,
+        }
+    }
+
+    /// The style of a line of the why and timeline views.
+    pub fn level_style(&self, level: Level) -> Style {
+        match level {
+            Level::Heading => self.header,
+            Level::Info => self.body,
+            Level::Good => self.conn_ok,
+            Level::Warn => self.row_warn,
+            Level::Critical => self.row_error,
+            Level::Evidence => self.label,
         }
     }
 }

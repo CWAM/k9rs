@@ -42,8 +42,10 @@ pub mod registry;
 pub mod strip;
 pub mod table;
 pub mod template;
+pub mod timeline;
 pub mod tree;
 pub mod usedby;
+pub mod why;
 
 pub use actions::{
     ActionDef, ActionState, Confirm, DisabledReason, available_actions, high_blast_radius,

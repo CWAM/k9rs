@@ -85,6 +85,8 @@ drill-downs and object views are not) and opened again, instead.
 | `r` (in `:ctx`) | rename the context ✎. This **writes your kubeconfig**: the dialog names the file, only the name (and `current-context`) changes, comments and layout stay, and the old file is kept as `<file>.bak`. Its k9rs settings and pin move with it. Refused when the file cannot be edited that safely |
 | `ctrl-o` | explain: browse the schema of the table's kind ([below](#explain)) |
 | `shift-e` | events of the selected object, live, newest first (`y`/`d` on a row show the event) |
+| `shift-y` | why: why the selected object is not healthy ([below](#why-and-timeline)) |
+| `shift-t` | timeline: the selected object's state changes this session ([below](#why-and-timeline)) |
 | `shift-h` | hide or show completed pods (pod tables; remembered) |
 | `shift-w` | add or remove the `EV` column (mixed-kind views too), which marks with `⚠` the objects with a `Warning` event in the last hour (on from the start with `ui.eventMarkers: true`; it costs an events watch per open table) |
 | `ctrl-s` (in the filter prompt) | save the filter for this kind; `up`/`down` recalls it |
@@ -264,6 +266,48 @@ the view. Documents are cached next to the discovery cache.
 
 The keys that open it are `table.explain` and `detail.explain`.
 
+## Why and timeline
+
+`shift-y` on any table row (or an xray node), or `:why`, explains why that
+object is not healthy, from the object, the objects around it and its recent
+`Warning` events; no AI, and nothing is asked of anything but the API server.
+Each line has a level in the skin's colours with a mark that reads without
+colour: `✗` broken, `!` worth a look, `✓` healthy, `·` a fact, `»` what the
+cluster said. A healthy object gets one `✓` line.
+
+What it looks at: pods (phase, conditions, each container's waiting or
+terminated reason, `CrashLoopBackOff`, image pulls, `OOMKilled` with the
+memory limit, probes, the scheduler's event when unschedulable, the last
+termination); deployments, stateful sets, daemon sets and replica sets
+(rollout, ready against desired, the first 10 pods holding it up with their
+problems); jobs (failed or complete, `backoffLimit`, failed pods); cron jobs
+(suspended, last schedule and success, the newest jobs); claims (unbound,
+resize pending, the pods that mount it); nodes (`Ready`, pressure, cordon,
+taints); services (selector against pods and ready endpoints, `targetPort`s no
+pod declares); any other kind by its conditions. What RBAC does not let it read
+says `unknown (forbidden)`, never "none".
+
+`shift-t`, or `:timeline`, lists the state changes of the selected object
+that the open views' watches saw during this session, newest first: created
+and deleted, spec changes (generation), pod phase, container restarts (init
+and sidecar containers too) and waiting reasons, `Ready` flips, a workload's
+ready replicas, `Available` and `Progressing`. It is kept in memory only, at
+most 50 entries per object and 2000 objects (the least recently changed go
+first), covers only kinds a view was watching, and a context switch clears it.
+
+| Key | Action | Id (`panels`) |
+|---|---|---|
+| `j`/`k`, `g`/`G`, `pageup`/`pagedown` | move | `nav.*` |
+| `enter` | on a line ending in `→`: open that object in its table | `table.enter` |
+| `r` | why: gather the evidence again | `why.refresh` |
+| `esc` | close | `view.back` |
+
+The keys that open them are `table.why` and `table.timeline`. Both views only
+read, so read-only mode has them too.
+
+The idea of both views comes from [sofka](https://github.com/nklmilojevic/sofka)
+(its *Explain* and *Timeline*).
+
 ## Hot keys and jumps
 
 `hotkeys.yaml` (k9s format) binds a key to a `:command`:
@@ -310,7 +354,8 @@ program.
 
 k9rs has more built-in actions than k9s, so a k9s plugin can ask for a key
 that k9rs already uses (for example `shift-d`, which adds a debug container on
-pods). The built-in action wins by default: the plugin is skipped, a message
+pods, or `shift-y` and `shift-t`, which the community `argocd`, `flux` and
+`carvel` plugins use). The built-in action wins by default: the plugin is skipped, a message
 names it at start, and `:warnings` says how to fix it. Either
 
 - add `override: true` to the plugin (or hot key) to take the key in the
@@ -360,6 +405,7 @@ The keys follow k9s where k9rs has the feature. These differ.
 | Tabs and split panes | none | `{` / `}`, `f1`…`f9` and the `alt` keys ([above](#tabs-and-split-panes)) |
 | `alt` keys on macOS | | the terminal must send Option as Meta (`alt-t`, `alt-v`, `alt-1`, …) |
 | `ctrl-o`, `shift-c`, `shift-e`, `shift-w`, `ctrl-p` | not bound | explain, column chooser, events, warning marks, command palette |
+| `shift-y`, `shift-t` | not bound (plugins of the k9s community collection use them: `argocd` on `Shift-Y`, `flux` and `carvel` on `Shift-T`) | [why and timeline](#why-and-timeline); such a plugin is skipped and named by `:warnings` unless it has `override: true` (see [above](#when-a-plugin-or-hot-key-wants-a-built-in-key)) |
 | `shift-j` with several owners, one the controller | asks which | goes to the controller |
 | `z` on pods (sanitize) | asks for a fixed phrase, deletes with grace period 0, the whole namespace | names the pods and takes `delete N`; each pod keeps its grace period; in a drilled-down view only its pods |
 | Log views | `s` autoscroll, `f` full screen, `shift-c` clear, `shift-l` column lock, `c` copy | `f` follow, `c` clear, `s` also saves, `shift-l` level filter and `shift-k` column lock; there is no copy key |
@@ -402,7 +448,7 @@ unbind: [kill]                # off every key; `kill: []` does it in one section
 
 The new keys replace the old ones, which become free for plugins and hot keys.
 Sections are `global`, `table`, `detail`, `logs`, `xray` and `panels`
-(`:pulses`, `:capacity`, `:explain`); an action listed under `global` that belongs to
+(`:pulses`, `:capacity`, `:explain`, why and timeline); an action listed under `global` that belongs to
 narrower sections is moved in all of them. Keys are written `x`, `shift-x`,
 `ctrl-o`, `alt-x`, `f5`, `space`, `enter`, `esc`, `tab`, `up`, `pageup`, ….
 
@@ -416,11 +462,11 @@ prompts and dialogs are not remappable.
 | `global` | `prompt.command`, `prompt.filter`, `view.back`, `view.quit`, `palette`, `history.back`, `history.forward`, `history.last`, `help`, `aliases`, `header.toggle`, `crumbs.toggle`, `context.pinned_1` … `context.pinned_9`, `tab.new`, `tab.close`, `tab.next`, `tab.prev`, `tab.go_1` … `tab.go_9`, `pane.split_vertical`, `pane.split_horizontal`, `pane.focus_next`, `pane.close` |
 | `table` | row actions: `yaml`, `describe`, `decode`, `logs`, `logs_previous`, `edit`, `delete`, `kill`, `shell`, `attach`, `port_forward`, `debug`, `transfer`, `create`, `scale`, `restart`, `rollback`, `sanitize`, `set_image`, `trigger`, `suspend`, `reconcile`, `force_reconcile`, `refresh`, `hard_refresh`, `sync`, `autosync`, `cordon`, `uncordon`, `drain`, `show_node`, `show_forwards`, `jump_owner`, `replicasets`, `used_by` |
 | `table` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.page_up`, `nav.page_down`, `nav.half_up`, `nav.left`, `nav.right`, `table.mark`, `table.mark_range`, `table.mark_clear`, `view.toggle_wide`, `table.sort_name`, `table.sort_age`, `table.sort_status`, `table.sort_selected`, `table.column_prev`, `table.column_next`, `table.hide_completed`, `table.faults`, `table.columns`, `table.warnings`, `table.enter` |
-| `table` | `table.events`, `node.debug`, `table.copy`, `table.copy_namespace`, `table.warp`, `context.rename`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
+| `table` | `table.events`, `table.why`, `table.timeline`, `node.debug`, `table.copy`, `table.copy_namespace`, `table.warp`, `context.rename`, `table.xray`, `table.explain`, `table.save`, `namespace.all`, `namespace.favorite_1` … `namespace.favorite_9`, `helm.values`, `helm.manifest`, `helm.notes`, `helm.diff`, `helm.rollback` |
 | `detail` | `nav.*` (also `nav.half_down`), `view.toggle_wide`, `search.next`, `search.prev`, `detail.diff`, `detail.values`, `detail.managed`, `detail.decode`, `detail.copy`, `detail.explain` |
 | `logs` | `nav.*`, `view.toggle_wide`, `search.next`, `search.prev`, `logs.follow`, `logs.timestamps`, `logs.utc`, `logs.source`, `logs.sources`, `logs.json`, `logs.level`, `logs.pipe`, `logs.jaq`, `logs.clear`, `logs.save`, `logs.mark`, `logs.all_containers`, `logs.column_lock`, `logs.tail`, `logs.head`, `logs.since_1m`, `logs.since_5m`, `logs.since_15m`, `logs.since_30m`, `logs.since_1h` |
 | `xray` | `nav.up`, `nav.down`, `nav.top`, `nav.bottom`, `nav.left`, `nav.right`, `xray.mark`, `xray.mark_range`, `xray.mark_clear`, `xray.collapse`, `table.enter` |
-| `panels` | `nav.*`, `table.enter`, `panel.back`, `panel.next_tab`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
+| `panels` | `nav.*`, `table.enter`, `panel.back`, `panel.next_tab`, `why.refresh`, `capacity.sort_name`, `capacity.sort_cpu`, `capacity.sort_mem`, `capacity.sort_pods`, `capacity.sort_next`, `capacity.sort_prev`, `capacity.reverse` |
 
 ## Settings and flags that change behaviour
 
@@ -467,6 +513,7 @@ and k9rs says so.
 | `:diff <kind>/<name> <ns\|@ctx> [<ns\|@ctx>] [-n ns]` | diff two objects, read in the background (`esc` cancels while another context connects); the diff follows changes to both; in an all- or multi-namespace table the selected row's namespace is "here" |
 | `:helm`, `:pf` | Helm releases, port-forwards |
 | `:explain [<kind>[.field.path]]` | browse the schema of a kind (see [Explain](#explain)) |
+| `:why`, `:timeline` | why the selected row's object is not healthy, its state changes this session (see [Why and timeline](#why-and-timeline)) |
 | `:capacity [ns\|all]`, `:cap` | requests, limits and usage per node and namespace, for the pods of the current namespaces; `0` in the view shows all, `tab` switches tables |
 | `:logs -l <selector> \| /<regex> [ns\|-A]` | follow the logs of every matching pod, including new ones; `-l` and `/regex` (on the pod name, no spaces) can be combined. With `-p` (`--previous`), as `kubectl logs -p`: the previous instance of every restarted container of the matching pods, once |
 | `:jaq` | filter JSON log lines with a `jaq` expression (in a log view, as `E`) |

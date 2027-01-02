@@ -89,6 +89,10 @@ pub enum Verb {
     Diff,
     /// The schema of a kind.
     Explain,
+    /// Why the selected object is not healthy.
+    Why,
+    /// The selected object's state changes.
+    Timeline,
     /// Create from a template.
     Create,
     /// Apply a manifest.
@@ -227,6 +231,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         "[kind[.field]]",
         "browse the schema of a kind",
     ),
+    spec(
+        Verb::Why,
+        &["why"],
+        "",
+        "why the selected object is not healthy",
+    )
+    .local(),
+    spec(
+        Verb::Timeline,
+        &["timeline"],
+        "",
+        "the selected object's state changes this session",
+    )
+    .local(),
     spec(
         Verb::Pulses,
         &["pulses", "pulse", "pu"],
@@ -506,6 +524,10 @@ pub enum Command {
     Diff(DiffCmd),
     /// `:explain [kind[.field.path]]`.
     Explain(Option<String>),
+    /// `:why`: the why view of the selected row.
+    Why,
+    /// `:timeline`: the timeline of the selected row.
+    Timeline,
     /// `:create`, `:apply` or `:cp`, with the rest of the line as typed.
     Workflow {
         /// `create`, `apply` or `cp`.
@@ -551,6 +573,8 @@ impl Command {
             | Self::Crd
             | Self::History
             | Self::Explain(_)
+            | Self::Why
+            | Self::Timeline
             | Self::Diff(_)
             | Self::Ns(None) => Opens::View,
             Self::Quit
@@ -800,6 +824,8 @@ pub fn parse(input: &str) -> Option<Command> {
             return Some(Command::Explain(rest.first().map(|s| (*s).to_owned())));
         }
         Some(Verb::Warnings) => return Some(Command::Warnings),
+        Some(Verb::Why) => return Some(Command::Why),
+        Some(Verb::Timeline) => return Some(Command::Timeline),
         Some(Verb::ReadOnly) => {
             return Some(match rest.first().copied() {
                 None => Command::ReadOnly(ReadOnlyArg::Toggle),

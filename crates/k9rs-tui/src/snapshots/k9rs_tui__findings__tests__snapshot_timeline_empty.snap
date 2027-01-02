@@ -1,0 +1,6 @@
+---
+source: crates/k9rs-tui/src/findings.rs
+expression: screen(&mut v)
+---
+No changes seen since 12:00:00. The timeline records what the views
+were watching while they were open.

@@ -127,6 +127,10 @@ impl Root {
                 UiCmd::PushSchema(view) => {
                     self.push(ViewMeta::new(Kind::Panel), Box::new(view));
                 }
+                UiCmd::PushWhy(view) => {
+                    self.push(ViewMeta::new(Kind::Panel), Box::new(view));
+                }
+                UiCmd::PushTimeline(view) => self.push(ViewMeta::new(Kind::Panel), view),
                 UiCmd::PushTree(tree) => {
                     self.push(ViewMeta::new(Kind::Tree), Box::new(tree));
                 }

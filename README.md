@@ -28,6 +28,10 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
   object, with no `flux` or `argocd` CLI (idea from
   [sofka](https://github.com/nklmilojevic/sofka)).
 - **Between objects:** owners, "used by", a pod's node, a row's namespace.
+- **Why and timeline:** `shift-y` explains why an object is unhealthy from its
+  status, the objects around it and its warning events (Enter follows a `→`
+  line); `shift-t` lists its state changes this session. Ideas from
+  [sofka](https://github.com/nklmilojevic/sofka).
 - **Shell, attach, node shell and port-forwards** (`:pf`) without `kubectl`,
   which remains an optional fallback.
 - **Helm** releases (`:helm`), an **xray** tree (`:xray`), and **diffs** against

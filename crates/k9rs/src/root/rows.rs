@@ -33,6 +33,8 @@ impl Root {
             }
             KeyCode::Char('x') if plain && press.allows("decode") => Some(Intent::Decode),
             KeyCode::Char('E') if plain && press.allows("table.events") => Some(Intent::Events),
+            KeyCode::Char('Y') if plain && press.allows("table.why") => Some(Intent::Why),
+            KeyCode::Char('T') if plain && press.allows("table.timeline") => Some(Intent::Timeline),
             KeyCode::Char('c')
                 if plain
                     && press.allows("table.copy")
@@ -91,6 +93,8 @@ impl Root {
                     Intent::JumpOwner => "Jump owner",
                     Intent::ReplicaSets => "ReplicaSets",
                     Intent::UsedBy => "Used by",
+                    Intent::Why => "Why",
+                    Intent::Timeline => "Timeline",
                 };
                 return vec![Action::Status(crate::actions::no_row(what))];
             }

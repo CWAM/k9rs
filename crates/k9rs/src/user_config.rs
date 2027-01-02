@@ -469,4 +469,41 @@ mod tests {
             assert!(set.get(name).is_some(), "{name}");
         }
     }
+
+    /// The why and timeline keys shadow plugins of the k9s community
+    /// collection (argocd on Shift-Y, flux and carvel on Shift-T): `:warnings`
+    /// lists them.
+    #[test]
+    fn plugins_on_the_why_and_timeline_keys_are_reported() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("plugins.yaml"),
+            "plugins:\n  \
+             argocd: {shortCut: Shift-Y, command: argocd, scopes: [applications]}\n  \
+             trace: {shortCut: Shift-T, command: flux, scopes: [kustomizations]}\n  \
+             moved: {shortCut: Shift-T, override: true, command: kctrl, scopes: [apps]}\n",
+        )
+        .unwrap();
+        let s = load(Some(d.path()), None, &Keys::default());
+        let reported: Vec<&str> = s
+            .problems
+            .iter()
+            .filter(|p| p.file == "plugins.yaml")
+            .map(|p| p.message.as_str())
+            .collect();
+        assert_eq!(reported.len(), 2, "{reported:?}");
+        assert!(
+            reported.iter().any(|m| m.contains("\"argocd\"")),
+            "{reported:?}"
+        );
+        assert!(
+            reported.iter().any(|m| m.contains("\"trace\"")),
+            "{reported:?}"
+        );
+        // `override: true` takes the key back, silently.
+        assert!(
+            !reported.iter().any(|m| m.contains("\"moved\"")),
+            "{reported:?}"
+        );
+    }
 }

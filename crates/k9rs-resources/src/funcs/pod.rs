@@ -14,7 +14,8 @@ use super::{CellFn, Ctx, HealthFn, HealthReport, ts};
 
 const NODE_LOST: &str = "NodeLost";
 
-fn is_sidecar(c: &Value) -> bool {
+/// Is the init container spec `c` a sidecar (`restartPolicy: Always`)?
+pub(crate) fn is_sidecar(c: &Value) -> bool {
     field_str(c, "restartPolicy") == "Always"
 }
 
@@ -223,15 +224,16 @@ fn pod_node_name(pod: &Value) -> String {
 
 // ------------------------------------------------------------ cell functions
 
-fn pod_ready(c: &Ctx<'_>) -> CellValue {
-    let pod = c.obj;
+/// `(ready, total)` of the `READY` column: containers and sidecars.
+pub(crate) fn ready_counts(pod: &Value) -> (usize, usize) {
     let s = container_stats(arr_at(pod, "/status/containerStatuses"));
     let (ir, it, _) = sidecar_stats(pod);
-    text(format!(
-        "{}/{}",
-        s.ready + ir,
-        arr_at(pod, "/spec/containers").len() + it
-    ))
+    (s.ready + ir, arr_at(pod, "/spec/containers").len() + it)
+}
+
+fn pod_ready(c: &Ctx<'_>) -> CellValue {
+    let (ready, total) = ready_counts(c.obj);
+    text(format!("{ready}/{total}"))
 }
 
 fn pod_status(c: &Ctx<'_>) -> CellValue {

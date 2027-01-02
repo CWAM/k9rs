@@ -27,6 +27,9 @@ may have been fixed in passing; check before working on it.
   - optional AI assistant panel;
   - cluster discovery through `aws`/`az`/`gcloud`, update check (#657).
 
+- **Why (`shift-y`) for more kinds:** Ingress (backends, TLS secret expiry), Gateway API `HTTPRoute` (parent and backend refs), HPA (targets, `ScalingActive`), PDB (disruptions allowed), cert-manager `Certificate` and External Secrets `ExternalSecret` get only the generic conditions check today. Pods' own events are not read for the pods listed under a workload.
+- **Timeline (`shift-t`):** mixed-kind views (`:pods,svc`) and custom resources listed through server tables do not feed it; nor does a kind no view watches. In a mixed-kind view `:why` and `:timeline` are refused (the keys work there).
+
 ## Headless modes (ADR-0015)
 
 - `--snapshot` has no wide output, ignores the saved column layout, prints one kind, and fails where the TUI would narrow to permitted namespaces.

@@ -40,6 +40,10 @@ pub enum Intent {
     ReplicaSets,
     /// `u`: what uses a config map, secret, service account and the like.
     UsedBy,
+    /// `shift-y`: why the object is not healthy.
+    Why,
+    /// `shift-t`: the object's state changes this session.
+    Timeline,
     /// `c`: copy the name (handled by the root, never sent on).
     Copy,
 }
@@ -88,6 +92,8 @@ pub enum CtlMsg {
     ToggleManaged,
     /// Enter on a tree node.
     Node(ObjectKey),
+    /// Enter on a line of the why view that names another object.
+    Open(ObjectKey),
     /// `w`: show the top table's kind in this namespace.
     Warp(String),
     /// `shift-d` in a YAML view: diff against last-applied.
@@ -253,6 +259,10 @@ pub enum UiCmd {
     PushTree(crate::xray::SharedTree),
     /// Push the schema browser of `:explain`.
     PushSchema(k9rs_tui::SharedSchema),
+    /// Push the why view of an object.
+    PushWhy(crate::why_view::SharedWhy),
+    /// Push the timeline of an object.
+    PushTimeline(Box<crate::why_view::TimelineView>),
     /// Replace the text of the top detail view.
     SetDetailText {
         /// The view meant; nothing happens when another one is on top.

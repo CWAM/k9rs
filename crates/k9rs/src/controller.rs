@@ -59,6 +59,7 @@ mod select;
 mod stack;
 mod tables;
 mod used_by;
+mod why;
 use extras::Extra;
 mod settings;
 mod version;
@@ -414,6 +415,10 @@ pub struct AppController {
     last_reauth: Option<std::time::Instant>,
     /// Which objects have a port-forward; outlives sessions.
     marks: watch::Sender<Arc<pf::Marks>>,
+    /// The state changes the watches saw in this context.
+    timeline: crate::why_view::SharedTimeline,
+    /// A row intent a command asked for, run once the command is done.
+    queued: Option<(String, Intent)>,
 }
 
 impl AppController {
@@ -485,6 +490,8 @@ impl AppController {
             watch_tx: None,
             live_refresh: None,
             marks: watch::Sender::new(Arc::default()),
+            timeline: crate::why_view::SharedTimeline::default(),
+            queued: None,
         }
     }
 
@@ -628,6 +635,7 @@ impl AppController {
             CtlMsg::SaveColumns { resource, layout } => self.save_columns(resource, layout),
             CtlMsg::Namespaces(names) => self.pick_namespaces(names),
             CtlMsg::Node(key) => self.open_node(key).await,
+            CtlMsg::Open(key) => self.open_object(&key),
             CtlMsg::ToggleDiff => self.toggle_diff(),
             CtlMsg::Explain(row) => self.explain_view(row.as_deref()),
             CtlMsg::ToggleValues => self.toggle_values(),
@@ -680,6 +688,10 @@ impl AppController {
             }
             CtlMsg::LogWindow(w) => self.restart_logs(w),
             CtlMsg::Warp(namespace) => self.warp(namespace),
+        }
+        // `:why` and `:timeline` act on the selected row, as their keys do.
+        if let Some((key, intent)) = self.queued.take() {
+            Box::pin(self.select(&key, intent)).await;
         }
     }
 

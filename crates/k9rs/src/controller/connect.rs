@@ -415,6 +415,8 @@ impl AppController {
         self.pipe.forget();
         self.cancel_compare();
         self.live = None;
+        // The timeline is of one context.
+        self.timeline.clear();
         self.cfg.namespace = None;
         self.ui(UiCmd::ResetAll);
         self.apply_skin(name);

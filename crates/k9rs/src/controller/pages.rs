@@ -176,6 +176,14 @@ impl AppController {
             ("{table.hide_completed}", "hide or show completed pods"),
             ("ctrl-s (filter)", "save the filter for this kind"),
             ("{table.events}", "events of the selected object"),
+            (
+                "{table.why} / :why",
+                "why the selected object is unhealthy; enter opens a → line, {panels:why.refresh} reads again",
+            ),
+            (
+                "{table.timeline} / :timeline",
+                "state changes of the selected object this session",
+            ),
             ("{shell} / {attach}", "shell (node shell on nodes) / attach"),
             ("{port_forward}", "port-forward"),
             ("{delete} (:pf)", "stop a port-forward"),

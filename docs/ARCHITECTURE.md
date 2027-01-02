@@ -69,6 +69,8 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | `--check`, `--snapshot`, `info` | `bin::live` (`once`), `tui::ordered_rows` | `bin::headless` |
 | Pulses, capacity | `resources::capacity` | `tui::charts`, `bin::pulses`, `bin::capacity_view` |
 | Related objects (`o`, `f`, `shift-j`, `z`) | `resources::actions` | `bin::controller::related` |
+| Why (`shift-y`, `:why`) | `resources::why`, `kube::fetch::why_related` | `tui::findings`, `bin::why_view`, `bin::controller::why` |
+| Timeline (`shift-t`, `:timeline`) | `resources::timeline` | `tui::findings`, `bin::why_view` (fed by `bin::live`), `bin::controller::why` |
 | Config and kubeconfig watching | `config` | `bin::kubeconfig_watch` |
 | TLS workarounds (ADR-0016) | `kube::tls` (client built around a changed rustls config; `tls::builder` follows kube 5.3), `config::k9s::ContextTls` | `bin::cli`, `bin::controller::gaps::connect_options`, `bin::controller::connect`, `mcp` |
 
@@ -208,6 +210,8 @@ actions, which are queued rather than handled recursively.
 | `:` command grammar | `k9rs::command` |
 | Filter engine and smart case | `k9rs_filter::FilterSpec`, `find_literal` |
 | When an event happened | `k9rs_core::event_time` |
+| Why an object is unhealthy (findings) | `k9rs_resources::why::diagnose` (status logic from `funcs`) |
+| An object's state changes this session | `k9rs_resources::timeline` (`transitions`, bounded `Timeline`; the session's one store is `bin::why_view::SharedTimeline`, owned by the controller) |
 | Raw-object identity, type meta, `str_at`, YAML | `k9rs_core::json` |
 | `~` expansion; replacing a file atomically | `k9rs_core::fs::{expand_home, write_atomic}` |
 | Kubeconfig paths and patterns | `k9rs_kube::Kubeconfigs` |

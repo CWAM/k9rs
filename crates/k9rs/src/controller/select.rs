@@ -251,6 +251,11 @@ impl AppController {
             Intent::JumpOwner => self.jump_owner(&obj),
             Intent::UsedBy => self.used_by(&gvr, &obj),
             Intent::ReplicaSets => self.show_replica_sets(&obj),
+            // A container row is about its pod.
+            Intent::Why if in_containers => self.why(&Gvr::pods(), Arc::unwrap_or_clone(obj)),
+            Intent::Why => self.why(&gvr, Arc::unwrap_or_clone(obj)),
+            Intent::Timeline if in_containers => self.timeline(&Gvr::pods(), &obj),
+            Intent::Timeline => self.timeline(&gvr, &obj),
         }
     }
 
