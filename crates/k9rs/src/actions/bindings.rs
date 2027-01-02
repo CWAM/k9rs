@@ -1,11 +1,11 @@
 //! Which action or plugin a key is bound to in a view.
 
 use k9rs_core::{Gvr, Key, ObjectKey};
-use k9rs_resources::actions::{ActionDef, ActionState};
+use k9rs_resources::actions::{ActionDef, ActionState, available_actions};
 use k9rs_tui::keymap::normalize;
 
 use super::{Runtime, ViewCtx, single_key};
-use crate::keys::Press;
+use crate::keys::{Press, Scope};
 
 /// What a key is bound to in a view.
 #[derive(Debug, Clone)]
@@ -51,8 +51,11 @@ pub(super) fn bindings(
     let mut out: Vec<(Key, Bound)> = Vec::new();
     // Plugins first: `plugins_for` only returns the ones that may bind here
     // (non-overriding built-in clashes are already dropped).
+    let shadowed = kind_keys(ctx, rt);
     for e in rt.plugins.plugins_for(&sc, ctx.read_only) {
-        if let Some(k) = single_key(e.shortcut.as_str()) {
+        if let Some(k) = single_key(e.shortcut.as_str())
+            && (e.plugin.override_ || !shadowed.contains(&k))
+        {
             out.push((k, Bound::Plugin(e.name.clone())));
         }
     }
@@ -64,6 +67,20 @@ pub(super) fn bindings(
         }
     }
     out
+}
+
+/// The keys built in on this view's kind only (ADR-0012): a plugin on one of
+/// them is shadowed here unless it overrides. Read-only mode and RBAC do not
+/// free them, so that a key means the same on a kind whatever one may do.
+pub(super) fn kind_keys(ctx: &ViewCtx, rt: &Runtime) -> Vec<Key> {
+    let Some(desc) = ctx.action_descriptor() else {
+        return Vec::new();
+    };
+    available_actions(&desc, None, false, |_, _, _| true)
+        .iter()
+        .filter(|(a, _)| a.local_keys)
+        .flat_map(|(a, _)| rt.keys.held(Scope::Table, a.id))
+        .collect()
 }
 
 /// May this press run `bound`?

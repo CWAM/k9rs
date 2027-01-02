@@ -18,6 +18,7 @@ use k9rs::plugin_exec::{Captured, Runner};
 use k9rs::root::Root;
 use k9rs_config::k9s::Plugins;
 use k9rs_core::{Action, Key, KeyCode};
+use k9rs_fakeapi::FakeApi;
 use k9rs_kube::{ClusterSession, Kubeconfigs};
 use k9rs_plugin::{CommandSpec, PluginSet};
 use k9rs_testkit::fake_api::{FakeServer, RecordedRequest, Reply, mock_client, watch_event};
@@ -137,7 +138,10 @@ struct Harness {
     ctl: AppController,
     ctl_rx: UnboundedReceiver<CtlMsg>,
     act_rx: UnboundedReceiver<Action>,
-    server: FakeServer,
+    /// The mock server, when the test answers requests itself.
+    server: Option<FakeServer>,
+    /// The stateful fake API server, when the test runs on it.
+    api: Option<FakeApi>,
 }
 
 fn no_extra() -> Handler {
@@ -160,6 +164,13 @@ async fn harness_with(
             .collect(),
     ));
     let server = FakeServer::spawn(handle, api(deny, extra));
+    let mut h = harness_on(client, set_up).await;
+    h.server = Some(server);
+    h
+}
+
+/// A harness whose controller talks to `client`, in namespace `default`.
+async fn harness_on(client: kube::Client, set_up: impl FnOnce(&mut ControllerConfig)) -> Harness {
     let (ui_tx, ui_rx) = unbounded_channel();
     let (act_tx, act_rx) = unbounded_channel();
     let (ctl_tx, ctl_rx) = unbounded_channel();
@@ -176,7 +187,8 @@ async fn harness_with(
         ctl,
         ctl_rx,
         act_rx,
-        server,
+        server: None,
+        api: None,
     }
 }
 
@@ -210,7 +222,9 @@ impl Harness {
         }
         let reqs: Vec<String> = self
             .server
-            .requests()
+            .as_ref()
+            .map(FakeServer::requests)
+            .unwrap_or_default()
             .iter()
             .map(|r| format!("{} {}?{}", r.method, r.path, r.query))
             .collect();
@@ -240,6 +254,8 @@ impl Harness {
 
     fn requests(&self, method: Method) -> Vec<RecordedRequest> {
         self.server
+            .as_ref()
+            .expect("a mock server")
             .requests()
             .into_iter()
             .filter(|r| r.method == method)
@@ -250,6 +266,8 @@ impl Harness {
 fn enter() -> Key {
     Key::new(KeyCode::Enter)
 }
+
+mod gitops;
 
 // --------------------------------------------------------------------- tests
 

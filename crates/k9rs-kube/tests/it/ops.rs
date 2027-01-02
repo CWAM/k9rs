@@ -869,3 +869,115 @@ async fn drain_leaves_a_pod_that_took_the_name_of_one_it_listed() {
         "uid-app"
     );
 }
+
+// ------------------------------------------------------------------ gitops
+
+fn application(rv: &str, extra: Value) -> Value {
+    let mut app = json!({"apiVersion":"argoproj.io/v1alpha1","kind":"Application",
+        "metadata":{"name":"web","namespace":"argocd","resourceVersion":rv},
+        "spec":{"syncPolicy":{"syncOptions":["CreateNamespace=true"]}}});
+    app.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    app
+}
+
+fn applications() -> Gvr {
+    Gvr::new("argoproj.io", "v1alpha1", "applications")
+}
+
+/// A `409` answer to each of the first `conflicts` patches; the object read
+/// back is at version 43.
+fn conflicting(conflicts: usize, fresh: Value) -> impl FnMut(&RecordedRequest) -> Reply {
+    let mut left = conflicts;
+    move |req| match req.method {
+        Method::PATCH if left > 0 => {
+            left -= 1;
+            Reply::status(409, "Conflict", "the object has been modified")
+        }
+        Method::GET => Reply::ok(fresh.clone()),
+        _ => Reply::ok(application("44", json!({}))),
+    }
+}
+
+#[tokio::test]
+async fn flux_reconcile_is_one_annotation_patch() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, |_| Reply::ok(obj("Kustomization", json!({}))));
+    let ks = Gvr::new("kustomize.toolkit.fluxcd.io", "v1", "kustomizations");
+    let out = ops::flux_reconcile(&client, &ks, Some("flux-system"), "apps", true)
+        .await
+        .unwrap();
+    assert_eq!(out.message, "force reconcile requested: flux-system/apps");
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(
+        reqs[0].path,
+        "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/apps"
+    );
+    assert_eq!(
+        reqs[0].content_type.as_deref(),
+        Some("application/merge-patch+json")
+    );
+    let a = &reqs[0].json_body().unwrap()["metadata"]["annotations"];
+    let at = a["reconcile.fluxcd.io/requestedAt"].as_str().unwrap();
+    assert!(at.parse::<jiff::Timestamp>().is_ok(), "RFC 3339: {at}");
+    assert_eq!(a["reconcile.fluxcd.io/forceAt"], at);
+}
+
+#[tokio::test]
+async fn a_sync_that_conflicts_reads_the_application_again_once() {
+    let (client, handle) = mock_client();
+    let server = FakeServer::spawn(handle, conflicting(1, application("43", json!({}))));
+    let seen = application("42", json!({}));
+    let out = ops::argocd_sync(
+        &client,
+        &applications(),
+        Some("argocd"),
+        "web",
+        &seen,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.message, "sync requested: argocd/web");
+    let reqs = server.requests();
+    let methods: Vec<_> = reqs.iter().map(|r| r.method.clone()).collect();
+    assert_eq!(methods, [Method::PATCH, Method::GET, Method::PATCH]);
+    let first = reqs[0].json_body().unwrap();
+    let second = reqs[2].json_body().unwrap();
+    assert_eq!(first["metadata"]["resourceVersion"], "42");
+    assert_eq!(second["metadata"]["resourceVersion"], "43");
+    assert_eq!(
+        second["operation"]["sync"]["syncOptions"],
+        json!(["CreateNamespace=true"])
+    );
+}
+
+#[tokio::test]
+async fn a_second_conflict_or_a_sync_begun_meanwhile_is_reported() {
+    let (client, handle) = mock_client();
+    let _server = FakeServer::spawn(handle, conflicting(2, application("43", json!({}))));
+    let seen = application("42", json!({}));
+    let err = ops::argocd_sync(
+        &client,
+        &applications(),
+        Some("argocd"),
+        "web",
+        &seen,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, OpError::Stale(_)), "{err}");
+
+    // Someone else's sync started between the two reads: no second patch.
+    let (client, handle) = mock_client();
+    let busy = application("43", json!({"operation": {"sync": {}}}));
+    let server = FakeServer::spawn(handle, conflicting(1, busy));
+    let err = ops::argocd_sync(&client, &applications(), Some("argocd"), "web", &seen, true)
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), "an operation is already in progress");
+    assert_eq!(server.requests().len(), 2);
+}

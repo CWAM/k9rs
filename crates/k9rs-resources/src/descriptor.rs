@@ -273,6 +273,15 @@ pub enum Capability {
     Drain,
     Decode,
     SetImage,
+    /// Flux CD: ask the controller to reconcile now (ADR-0012).
+    Reconcile,
+    /// Argo CD Application: compare with Git again (ADR-0012).
+    Refresh,
+    /// Argo CD Application: start a sync operation (ADR-0012).
+    Sync,
+    /// Argo CD Application or ApplicationSet: turn automated sync off and on
+    /// (ADR-0012).
+    AutoSync,
 }
 
 /// What `Enter` does on a row.

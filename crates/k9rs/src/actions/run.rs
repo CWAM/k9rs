@@ -6,6 +6,7 @@ use k9rs_tui::Selection;
 use super::confirm::simple_confirm;
 use super::delete::delete;
 use super::drain::drain;
+use super::gitops;
 use super::image::set_image;
 use super::rollout::{rollback, suspend};
 use super::scale::scale;
@@ -24,6 +25,8 @@ const DIALOG_FIRST: &[&str] = &[
     "scale",
     "set_image",
     "rollback",
+    "sync",
+    "autosync",
     "drain",
     "shell",
     "attach",
@@ -51,6 +54,9 @@ pub(super) async fn run_action(
         return match def.id {
             "delete" => delete(io, &groups, &skipped).await,
             "kill" => simple_confirm(io, def, &groups, &skipped, "grace period 0").await,
+            "reconcile" | "force_reconcile" | "refresh" | "hard_refresh" => {
+                gitops::bulk(io, def, &groups, &skipped).await;
+            }
             _ => simple_confirm(io, def, &groups, &skipped, "").await,
         };
     }
@@ -61,6 +67,8 @@ pub(super) async fn run_action(
         "set_image" => set_image(ctx, io, first).await,
         "rollback" => rollback(ctx, io, first).await,
         "suspend" => suspend(ctx, io, first).await,
+        "sync" => gitops::sync(ctx, io, first).await,
+        "autosync" => gitops::autosync(ctx, io, first).await,
         "drain" => drain(ctx, io, first).await,
         "shell" | "attach" | "port_forward" => {
             // In a container list the row names a container of `ctx.pod`.

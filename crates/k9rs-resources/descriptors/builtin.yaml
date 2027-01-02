@@ -643,3 +643,245 @@
     - { name: VALID, fn: valid, wide: true }
     - { name: AGE, path: .metadata.creationTimestamp, type: age }
   capabilities: [delete, describe, edit, yaml]
+
+# ---------------------------------------------------------------------------
+# GitOps kinds (ADR-0012): Flux CD and Argo CD custom resources. Not from k9s:
+# written for k9rs. Which Flux kinds can be suspended and reconciled follows
+# sofka (https://github.com/nklmilojevic/sofka, src/app/helpers.rs @ 91ad233,
+# `flux_suspendable`), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+# The version in each gvr is one the project serves; lookup ignores it, so any
+# served version gets these columns instead of the CRD's printer columns.
+
+- gvr: kustomize.toolkit.fluxcd.io/v1/kustomizations
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastAppliedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: helm.toolkit.fluxcd.io/v2/helmreleases
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastAttemptedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: source.toolkit.fluxcd.io/v1/gitrepositories
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.artifact.revision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: source.toolkit.fluxcd.io/v1/ocirepositories
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.artifact.revision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: source.toolkit.fluxcd.io/v1/helmrepositories
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.artifact.revision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: source.toolkit.fluxcd.io/v1/helmcharts
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.artifact.revision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: source.toolkit.fluxcd.io/v1/buckets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.artifact.revision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: image.toolkit.fluxcd.io/v1/imagerepositories
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: image.toolkit.fluxcd.io/v1/imageupdateautomations
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastPushCommit }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: notification.toolkit.fluxcd.io/v1beta3/alerts
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: notification.toolkit.fluxcd.io/v1/receivers
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: infra.contrib.fluxcd.io/v1alpha2/terraforms
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastAppliedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: fluxcd.controlplane.io/v1/resourcesets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastAppliedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: fluxcd.controlplane.io/v1/resourcesetinputproviders
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastExportedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: fluxcd.controlplane.io/v1/fluxinstances
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: READY, path: '.status.conditions[?(@.type=="Ready")].status' }
+    - { name: SUSPENDED, fn: flux_suspended, type: bool }
+    - { name: MESSAGE, path: '.status.conditions[?(@.type=="Ready")].message' }
+    - { name: REVISION, path: .status.lastAppliedRevision }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: ready_condition
+  capabilities: [suspend, reconcile, delete, describe, edit, yaml]
+
+- gvr: argoproj.io/v1alpha1/applications
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: SYNC, path: .status.sync.status }
+    - { name: HEALTH, path: .status.health.status }
+    - { name: REVISION, fn: argocd_revision }
+    - { name: AUTO-SYNC, fn: argocd_auto_sync, type: bool }
+    - { name: OPERATION, path: .status.operationState.phase, wide: true }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  health: argocd_health
+  capabilities: [refresh, sync, auto_sync, delete, describe, edit, yaml]
+
+# An ApplicationSet has no sync of its own; `s` pauses it (applicationsSync
+# create-only) and back.
+- gvr: argoproj.io/v1alpha1/applicationsets
+  columns:
+    - { name: NAMESPACE, path: .metadata.namespace, when: all-namespaces }
+    - { name: NAME, path: .metadata.name }
+    - { name: APPLICATIONS-SYNC, path: .spec.syncPolicy.applicationsSync }
+    - { name: LABELS, fn: labels, wide: true }
+    - { name: VALID, fn: valid, wide: true }
+    - { name: AGE, path: .metadata.creationTimestamp, type: age }
+  capabilities: [auto_sync, delete, describe, edit, yaml]

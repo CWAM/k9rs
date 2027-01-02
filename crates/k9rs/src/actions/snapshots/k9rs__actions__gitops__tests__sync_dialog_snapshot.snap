@@ -1,0 +1,15 @@
+---
+source: crates/k9rs/src/actions/gitops.rs
+expression: shot
+---
+
+
+   ┌ Sync application argocd/guestbook ─────────────────────┐
+   │ source: https://git.example.com/apps (HEAD, guestbook) │
+   │ options: CreateNamespace=true, ServerSideApply=true    │
+   │ Prune deletes what is no longer in Git.                │
+   │                                                        │
+   │ Prune: [ ]                                             │
+   │                                                        │
+   │  Sync (y)    Cancel (n)                                │
+   └────────────────────────────────────────────────────────┘

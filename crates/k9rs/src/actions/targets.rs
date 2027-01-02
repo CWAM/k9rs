@@ -79,7 +79,16 @@ fn describe_targets(gvr: &Gvr, ts: &[Target]) -> Vec<String> {
 pub(super) fn is_multi(id: &str) -> bool {
     matches!(
         id,
-        "delete" | "kill" | "restart" | "cordon" | "uncordon" | "trigger"
+        "delete"
+            | "kill"
+            | "restart"
+            | "cordon"
+            | "uncordon"
+            | "trigger"
+            | "reconcile"
+            | "force_reconcile"
+            | "refresh"
+            | "hard_refresh"
     )
 }
 

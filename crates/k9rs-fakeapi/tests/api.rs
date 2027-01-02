@@ -337,3 +337,64 @@ async fn controllers_recreate_a_deleted_replicaset_pod() {
     }
     panic!("no replacement: {:?}", web().await);
 }
+
+/// A merge patch of `path`: the status code and the object returned.
+async fn merge_patch(api: &FakeApi, path: &str, body: &str) -> (u16, Value) {
+    let (c, b) = call(
+        api,
+        "PATCH",
+        path,
+        "application/json",
+        "application/merge-patch+json",
+        body,
+    )
+    .await;
+    (c, serde_json::from_str(&b).unwrap_or(Value::Null))
+}
+
+/// What the Flux and Argo CD actions rely on (ADR-0012): the opt-in fixtures load, a
+/// merge patch removes keys set to `null`, and a patch pinned to an old
+/// `resourceVersion` is a `409`.
+#[tokio::test]
+async fn gitops_fixtures_merge_patch_nulls_and_resource_version_pins() {
+    let api = FakeApi::start(Options {
+        extra_fixtures: vec![k9rs_fakeapi::GITOPS_FIXTURES.into()],
+        ..Options::default()
+    })
+    .await
+    .expect("start")
+    .1;
+    let (c, list) = get_json(
+        &api,
+        "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/default/kustomizations",
+    )
+    .await;
+    assert_eq!(c, 200);
+    assert_eq!(list["items"].as_array().map(Vec::len), Some(3));
+    let path = "/apis/argoproj.io/v1alpha1/namespaces/default/applications/guestbook";
+    let (_, app) = get_json(&api, path).await;
+    let rv = app["metadata"]["resourceVersion"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let off = json!({
+        "metadata": {"resourceVersion": rv, "annotations": {"k9rs.dev/argocd-automated": "{}"}},
+        "spec": {"syncPolicy": {"automated": null}},
+    });
+    let (c, off) = merge_patch(&api, path, &off.to_string()).await;
+    assert_eq!(c, 200, "{off}");
+    assert!(off.pointer("/spec/syncPolicy/automated").is_none(), "{off}");
+    assert_eq!(
+        off["spec"]["syncPolicy"]["syncOptions"],
+        json!(["CreateNamespace=true"])
+    );
+    // The same version again: the object has moved on.
+    let sync = json!({"metadata": {"resourceVersion": rv}, "operation": {"sync": {}}});
+    let (c, _) = merge_patch(&api, path, &sync.to_string()).await;
+    assert_eq!(c, 409);
+    let (_, now) = get_json(&api, path).await;
+    assert!(
+        now.get("operation").is_none(),
+        "a refused patch changes nothing"
+    );
+}

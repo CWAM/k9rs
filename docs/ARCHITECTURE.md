@@ -50,6 +50,7 @@ Workspace dependencies (normal dependencies only). There are no back-edges.
 | Describe (TUI and MCP) | `kube::fetch::describe_related`, `resources::describe` | `tui::detail`, `bin::controller`, `mcp` |
 | Secret decode | — | `bin::secret` |
 | Actions (delete, scale, drain, …) | `resources::actions`, `kube::ops` | `bin::actions`, `tui::dialog` |
+| Flux CD and Argo CD actions ([ADR-0012](adr/0012-gitops-actions.md)) | `resources::actions`, `resources::funcs::gitops`, `kube::ops::gitops` | `bin::actions::gitops`, `bin::keys` (keys local to their kinds) |
 | Edit | `kube::ops` | `bin::editor` |
 | Logs | `kube::logs` | `bin::logs`, `tui::log_view`, `tui::log_json`, `tui::log_jaq` |
 | Shell, attach, node shell | `kube::exec` | `bin::shell` |

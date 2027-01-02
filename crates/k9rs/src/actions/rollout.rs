@@ -1,4 +1,4 @@
-//! Rollback and `CronJob` suspend.
+//! Rollback and suspend (`CronJob`s here, Flux kinds in [`super::gitops`]).
 
 use k9rs_kube::ops;
 use k9rs_tui::{ConfirmDialog, FieldKind, FieldSpec, InputDialog};
@@ -48,6 +48,9 @@ pub(super) async fn rollback(ctx: &ViewCtx, io: &Io, t: &Target) {
 }
 
 pub(super) async fn suspend(ctx: &ViewCtx, io: &Io, t: &Target) {
+    if ops::gitops::flux_kind(&ctx.gvr) {
+        return super::gitops::flux_suspend(ctx, io, t).await;
+    }
     let obj = match ctx.object(t.ns.as_deref(), &t.name).await {
         Ok(o) => o,
         Err(e) => return io.error(e),

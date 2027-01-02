@@ -235,32 +235,34 @@ fn deployment_job_and_event_snapshots() {
 
 #[test]
 fn every_other_kind_snapshot() {
-    let misc = fixture("misc");
+    insta::assert_snapshot!(kinds_table("misc"));
+}
+
+/// The tables of a fixture that maps GVRs to objects, one after another.
+fn kinds_table(name: &str) -> String {
     let reg = reg();
+    let map: BTreeMap<String, Value> = serde_json::from_value(fixture(name)).unwrap();
     let mut out = String::new();
-    let map: BTreeMap<String, Value> = serde_json::from_value(misc).unwrap();
     for (gvr, objs) in &map {
         let g: Gvr = gvr.parse().unwrap();
         let d = reg.get(&g).unwrap_or_else(|| panic!("no descriptor {g}"));
         out.push_str(&format!("===== {g}\n"));
         out.push_str(&table(d, &items(objs), &RenderCtx::default()));
     }
-    insta::assert_snapshot!(out);
+    out
+}
+
+/// Flux CD and Argo CD kinds (ADR-0012): the Kustomization and Application
+/// tables, among others.
+#[test]
+fn gitops_kinds_snapshot() {
+    insta::assert_snapshot!(kinds_table("gitops"));
 }
 
 /// Cluster-scoped and control-plane kinds added in wave 7 (see `builtin.yaml`).
 #[test]
 fn cluster_kinds_snapshot() {
-    let reg = reg();
-    let map: BTreeMap<String, Value> = serde_json::from_value(fixture("cluster_kinds")).unwrap();
-    let mut out = String::new();
-    for (gvr, objs) in &map {
-        let g: Gvr = gvr.parse().unwrap();
-        let d = reg.get(&g).unwrap_or_else(|| panic!("no descriptor {g}"));
-        out.push_str(&format!("===== {g}\n"));
-        out.push_str(&table(d, &items(objs), &RenderCtx::default()));
-    }
-    insta::assert_snapshot!(out);
+    insta::assert_snapshot!(kinds_table("cluster_kinds"));
 }
 
 #[test]

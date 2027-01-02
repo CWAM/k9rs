@@ -11,6 +11,7 @@
 //! | [`delete()`] | `delete`, `kill` |
 //! | [`workload`] | `scale`, `restart`, `set_image`, `undo_deployment`, `rollback_replicaset` |
 //! | [`cronjob`] | `cronjob_trigger`, `cronjob_suspend` |
+//! | [`gitops`] | `flux_reconcile`, `flux_suspend`, `argocd_refresh`, `argocd_sync`, `argocd_autosync` (ADR-0012) |
 //! | [`node`] | `cordon`, `uncordon`, `drain` |
 //! | [`apply`] | `apply_yaml` (server-side apply) |
 //! | [`edit`] | `edit_prepare`, `edit_save` (merge patch) |
@@ -31,6 +32,7 @@ pub mod cronjob;
 pub mod debug;
 pub mod delete;
 pub mod edit;
+pub mod gitops;
 pub mod node;
 pub mod workload;
 
@@ -45,6 +47,7 @@ pub use apply::{ApplyOpts, apply_yaml};
 pub use cronjob::{cronjob_suspend, cronjob_trigger};
 pub use delete::{DeleteOpts, Propagation, delete, kill};
 pub use edit::{EDIT_MANAGER, edit_patch, edit_prepare, edit_save};
+pub use gitops::{argocd_autosync, argocd_refresh, argocd_sync, flux_reconcile, flux_suspend};
 pub use node::{DrainEvent, DrainOpts, cordon, drain, uncordon};
 pub use workload::{restart, rollback_replicaset, scale, set_image, undo_deployment};
 

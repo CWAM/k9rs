@@ -197,7 +197,7 @@ Goal: replace k9s for looking at a cluster, and beat it on large clusters.
 - [ ] **Resource engine ([ADR-0002](adr/0002-descriptor-driven-resources.md)):**
   - built-in descriptors for the ~40 kinds k9s renders specially
   - every other kind shows the server's printer columns (a custom resource's from its definition, over the watch; otherwise the server-side `Table`), so CRDs work on day one
-  - *Partial:* 46 built-in descriptors. Every kind that k9s renders with its own `Header()` has one. The 17 added in wave 7 (priority classes, leases, ingress classes, webhook configurations, limit ranges, quotas, runtime classes, CSRs, CSI drivers and nodes, volume attachments, controller revisions, pod templates, API services, flow schemas, priority levels) have no k9s renderer: k9s shows their server Table, so their columns follow the kubectl printer columns. Custom resources use the `additionalPrinterColumns` of their definition; every other kind the server-side `Table`.
+  - *Partial:* 63 built-in descriptors. Every kind that k9s renders with its own `Header()` has one. The 17 added in wave 7 (priority classes, leases, ingress classes, webhook configurations, limit ranges, quotas, runtime classes, CSRs, CSI drivers and nodes, volume attachments, controller revisions, pod templates, API services, flow schemas, priority levels) have no k9s renderer: k9s shows their server Table, so their columns follow the kubectl printer columns. 17 more are the Flux CD and Argo CD kinds ([ADR-0012](adr/0012-gitops-actions.md)). Custom resources use the `additionalPrinterColumns` of their definition; every other kind the server-side `Table`.
 - [ ] **Virtualised table:**
   - format only the visible window
   - sort with typed values (`Quantity`, durations, ints), fixing #3793 and #4423
@@ -322,7 +322,7 @@ Goal: ship the features k9s closed as "not planned" that users still want, plus 
 ### Phase 4 — Platform (`v1.x`)
 
 - [ ] **Merged multi-cluster views** with a `CONTEXT` column (Aptakube), and a k9s issue that is still open (#4480). One `ClusterSession` per context feeds a merged store.
-- [ ] **GitOps status:** Argo CD Applications and Flux Kustomizations and HelmReleases, showing sync, health and drift.
+- [ ] **GitOps status:** Argo CD Applications and Flux Kustomizations and HelmReleases, showing sync, health and drift. *Partial:* tables for the Flux kinds and Argo CD Applications and ApplicationSets (ready, suspended, sync, health, revision, auto-sync) and their actions as patches: reconcile, force reconcile, suspend, refresh, hard refresh, sync, auto-sync off/on ([ADR-0012](adr/0012-gitops-actions.md)). Still to do: which Kustomization or Application manages a row, drift, Argo CD resource trees and per-resource sync, HelmRelease reset, MCP tools.
 - [ ] **Security:** read Trivy Operator and Kubescape report CRDs, plus an optional `grype` or `trivy` subprocess scan ([ADR-0007](adr/0007-optional-heavy-features.md)). Show policy, Gateway API and admission-policy views (Lens 2026.5).
 - [ ] **Event retention:** a local SQLite store keeps events past the cluster's roughly 1 h default (Radar).
 - [ ] **Plugins tier 1:** JSON-RPC over stdio for column providers, custom views and hooks ([ADR-0006](adr/0006-plugin-tiers.md)).

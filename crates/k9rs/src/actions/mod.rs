@@ -29,6 +29,7 @@ mod confirm;
 mod delete;
 mod dispatch;
 mod drain;
+mod gitops;
 mod hints;
 mod image;
 mod io;

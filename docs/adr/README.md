@@ -15,7 +15,9 @@ supersedes an old one. Status values: *Proposed* → *Accepted* → (*Superseded
 | [0008](0008-redundancy-gates.md) | Redundancy is prevented by architecture and CI gates | Proposed |
 | [0009](0009-license.md) | License: Unlicense OR MIT (as ripgrep) | Accepted |
 | [0010](0010-kubernetes-version-support.md) | Supported Kubernetes versions follow kube-rs (latest and 5 below) | Accepted |
+| [0011](0011-state-and-per-context-config-layout.md) | Where state and per-context config live | Accepted |
+| [0012](0012-gitops-actions.md) | Flux CD and Argo CD actions are patches of the object | Proposed |
+| [0015](0015-headless-output-and-exit-codes.md) | Headless modes: output and exit codes | Accepted |
 | [0016](0016-tls-workarounds.md) | Opt-in TLS workarounds: v1 client certificates, no resumption, exact-CA server certificates | Accepted |
 
 Template: Context · Decision · Consequences · Alternatives considered.
-| [0015](0015-headless-output-and-exit-codes.md) | Headless modes: output and exit codes | Accepted |

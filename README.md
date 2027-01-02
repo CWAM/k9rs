@@ -11,8 +11,8 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 ## Features
 
 - **Watch-driven tables** for any kind, CRDs included, with built-in columns for
-  46 common kinds, custom columns from `views.yaml` and CPU/memory from
-  metrics-server.
+  63 common kinds (Flux CD and Argo CD included), custom columns from
+  `views.yaml` and CPU/memory from metrics-server.
 - **k9s-style commands and filters:** `:pods kube-system`, `-l app=web`,
   `@context`, regex filters with smart case, `!` inverse, `-f` fuzzy.
 - **Drill-down, YAML and describe**: highlighted YAML and `kubectl describe`
@@ -23,6 +23,10 @@ A Kubernetes terminal UI written in Rust: a ground-up rewrite of
 - **Actions:** edit, delete, kill, scale, restart, rollback, cronjob
   trigger and suspend, cordon, drain, sanitizing completed and failed pods.
   RBAC-aware, and all gone in read-only mode.
+- **Flux CD and Argo CD:** reconcile, suspend and resume Flux objects; refresh,
+  sync and switch auto-sync of Argo CD Applications, each as one patch of the
+  object, with no `flux` or `argocd` CLI (idea from
+  [sofka](https://github.com/nklmilojevic/sofka)).
 - **Between objects:** owners, "used by", a pod's node, a row's namespace.
 - **Shell, attach, node shell and port-forwards** (`:pf`) without `kubectl`,
   which remains an optional fallback.
