@@ -100,6 +100,8 @@ const GLOBAL: Fixed = &[
 
 const TABLE: Fixed = &[
     ("table.events", &["shift-e"]),
+    ("table.why", &["shift-y"]),
+    ("table.timeline", &["shift-t"]),
     ("node.debug", &["shift-d"]),
     ("table.copy", &["c"]),
     ("table.copy_namespace", &["n"]),
@@ -186,6 +188,7 @@ const PANELS: Fixed = &[
     ("table.enter", &["enter"]),
     ("panel.back", &["backspace"]),
     ("panel.next_tab", &["tab"]),
+    ("why.refresh", &["r"]),
     ("capacity.sort_name", &["shift-n"]),
     ("capacity.sort_cpu", &["shift-c"]),
     ("capacity.sort_mem", &["shift-m"]),
@@ -469,6 +472,11 @@ impl Keys {
         }
         if id == "context.rename" {
             return resource == "contexts";
+        }
+        // Rows that are not objects have no health and no history.
+        if matches!(id, "table.why" | "table.timeline") {
+            return !matches!(resource, "releases" | "contexts" | "aliases" | "help")
+                && !resource.starts_with("used-by(");
         }
         // `n` is a release's notes.
         if matches!(id, "table.copy_namespace" | "table.warp") {

@@ -2,13 +2,12 @@
 //! rows lead to them.
 
 use k9rs_core::json::str_at;
-use k9rs_core::{Action, ColumnSpec, Gvr, Scope};
+use k9rs_core::{Action, ColumnSpec, Gvr, ObjectKey};
 use k9rs_kube::fetch::{collection_path, get_json};
 use k9rs_resources::usedby::{referrer_kinds, uses};
 use serde_json::Value;
 
 use super::{AppController, Special};
-use crate::drill::RowFilter;
 
 /// One user: its kind, namespace and name.
 type User = (Gvr, String, String);
@@ -96,11 +95,6 @@ impl AppController {
         let Some(gvr) = referrer_kinds().into_iter().find(|g| g.to_string() == kind) else {
             return;
         };
-        let filter = RowFilter::Selectors {
-            labels: String::new(),
-            fields: format!("metadata.name={name}"),
-        };
-        let scope = Scope::Namespace(namespace.to_owned());
-        self.open_table(gvr, scope, filter, None, None);
+        self.open_object(&ObjectKey::new(gvr, Some(namespace.to_owned()), name));
     }
 }

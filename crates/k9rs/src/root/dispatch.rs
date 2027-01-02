@@ -290,6 +290,8 @@ fn palette_keys(view: Option<&Gvr>) -> Vec<KeyHint> {
         ("d", "Describe"),
         ("shift-e", "Events"),
         ("ctrl-o", "Explain"),
+        ("shift-y", "Why"),
+        ("shift-t", "Timeline"),
         ("shift-w", "Mark warnings"),
         ("c", "Copy name"),
         ("ctrl-w", "Wide columns"),

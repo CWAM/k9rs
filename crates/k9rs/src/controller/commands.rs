@@ -10,7 +10,7 @@ use crate::command;
 use crate::command::{Command, NsArg, ResourceCmd};
 use crate::drill::RowFilter;
 use crate::history::Target;
-use crate::msg::UiCmd;
+use crate::msg::{Intent, UiCmd};
 use crate::multi::Namespaces;
 
 impl AppController {
@@ -68,6 +68,8 @@ impl AppController {
             Command::Xray { kind, namespace } => self.open_xray(&kind, namespace),
             Command::Diff(d) => self.open_diff(d),
             Command::Explain(target) => self.explain_command(target.as_deref()),
+            Command::Why => self.queue_row(Intent::Why, "why"),
+            Command::Timeline => self.queue_row(Intent::Timeline, "timeline"),
             Command::History => self.push_history(),
             Command::Workflow { verb, args } => self.workflow(verb, &args),
             Command::Invalid(usage) => self.err(usage),

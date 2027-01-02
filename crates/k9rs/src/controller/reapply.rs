@@ -103,6 +103,7 @@ impl AppController {
             tables: Arc::clone(&live.tables),
             sort: opened.sort.clone(),
             sparklines: self.cfg.sparklines,
+            timeline: Some(self.timeline.clone()),
         };
         Some(TaskGuard(tokio::spawn(live::run(args))))
     }
