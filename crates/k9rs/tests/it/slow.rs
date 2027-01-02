@@ -16,9 +16,13 @@ const SLOW: Duration = Duration::from_millis(700);
 
 struct App {
     api: FakeApi,
+    // Only the `credentials` tests, which need `sh`, read this and `actions`.
+    // `actions` must be held everywhere: it keeps the channel open.
+    #[cfg_attr(not(unix), expect(dead_code))]
     kubeconfig: PathBuf,
     ctl: UnboundedSender<CtlMsg>,
     ui: UnboundedReceiver<UiCmd>,
+    #[cfg_attr(not(unix), expect(dead_code))]
     actions: UnboundedReceiver<Action>,
     _dir: tempfile::TempDir,
 }
@@ -95,6 +99,7 @@ impl App {
     }
 
     /// The status and error texts reported so far.
+    #[cfg(unix)]
     fn reported(&mut self) -> Vec<String> {
         std::iter::from_fn(|| self.actions.try_recv().ok())
             .filter_map(|a| match a {

@@ -22,7 +22,7 @@ Key decisions are recorded as ADRs in [`adr/`](adr/).
 
 ## Current status
 
-_As of 2026-12-27 (main `77a8baa`)._
+_As of 2026-12-27 (main `77a8baa`). CI and release facts updated 2027-01-02._
 
 Every Phase 0–3 feature in this roadmap is built and wired into the app, and Phase 4 has
 the `k9rs-mcp` server; the rest of Phase 4 is deliberately not started. The code has
@@ -31,27 +31,29 @@ been through a line-by-line verification of the backlog, a test-suite audit
 four-part final audit (security, correctness, docs/UX/release, architecture) whose
 findings are fixed or listed in [BACKLOG.md](BACKLOG.md).
 
-What has **not** happened is what this environment cannot do, so **no phase exit
-criterion is formally met yet**:
+v0.1.0 was released on GitHub and the Homebrew tap on 2026-12-30. CI runs on Linux,
+macOS and Windows, and the kind end-to-end suite passes there. What has **not** happened,
+so **no phase exit criterion is formally met yet**:
 
-- nothing has been released, and the GitHub owner and package names are not claimed
+- the tests have not run on Windows: on 2026-12-30 that CI job failed at clippy, before
+  the test step (the Windows release binary builds);
+- crates.io, winget and AUR are manual publishing steps and are not verified here
   ([PUBLISHING.md](PUBLISHING.md));
-- every test runs against the fake API server and mocks: the kind end-to-end suite,
-  the KWOK benchmark, GitHub CI and the macOS and Windows builds have never run;
+- the KWOK benchmark has not been run;
 - the comparison with k9s on the same cluster has not been measured.
 
 An unticked box below is unticked for one of those reasons or for a gap named in its
 *Partial* note; a ticked box means the item works in the app against the fake API.
 
-- **Phase 0:** done except the KWOK benchmark run and a first GitHub CI run.
+- **Phase 0:** done except the KWOK benchmark run and a green Windows CI job.
 - **Phase 1:** built. At 50k pods against the fake API: first rows 43 ms after sync,
   462 MiB RSS loaded (350 MiB at the end of the run), about 60 FPS scrolling, filter 59 ms mean;
   at 100k: 830 MiB loaded, filter 130 ms mean. Not verified on KWOK or against k9s
   ([performance.md](performance.md)).
 - **Phase 2:** built, including keymap.yaml with k9s/vim/emacs presets, every k9s setting
   wired or reported, read-only and typed confirmations everywhere, native exec/edit/port-forward
-  (edit sends a merge patch, like `kubectl edit`). Packaging recipes and the release
-  configuration are written but unverified on a real release.
+  (edit sends a merge patch, like `kubectl edit`). The release
+  configuration is verified by v0.1.0; the Docker, Nix, AUR and winget recipes are not.
 - **Phase 3:** built: logs v2 (JSON, jaq, pipe, label/regex selection), history, command
   palette, tabs and split panes, multi-namespace and mixed-kind views, explain browser,
   pulses, capacity, xray, live diffs, Helm, debug containers, node shell and debug, file
@@ -156,19 +158,19 @@ Goal: a workspace where it is easier to do the right thing than to cut corners.
 
 - [x] Licence files (`UNLICENSE`, `LICENSE-MIT`, `COPYING`).
 - [x] Cargo workspace with the crates above, shared `[workspace.dependencies]`, workspace `[lints]` (`clippy::pedantic` warn, `unsafe_code = "forbid"`), edition 2024. MSRV is set via `rust-version = "1.95"`; no `rust-toolchain.toml` pin (it would force a toolchain download). `k9rs-jobs` and `k9rs-highlight` are not created yet.
-- [x] CI (GitHub Actions) on Linux, macOS and Windows (workflow written; first run on GitHub pending):
+- [x] CI (GitHub Actions) on Linux, macOS and Windows (the Windows job has not passed yet):
   - fmt, clippy `-D warnings`, nextest, doc tests
   - `cargo-deny` (licences and advisories), `cargo-machete` (unused dependencies)
   - MSRV check and the duplication gate (§6)
 - [x] `k9rs-testkit`: a fake API server (kube `Client` over `tower-test`) plus a `TestBackend` → `insta` snapshot helper.
   - *Note:* a `wiremock` variant was planned and dropped: no test needs it. `tower-test` scripts single requests and `k9rs-fakeapi` already serves real HTTP, watches and upgrades included.
 - [ ] A kind cluster in CI for end-to-end smoke tests, and a KWOK cluster with **50k fake pods** as the scale benchmark.
-  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. CI guards performance at 20k pods against the fake API (the `scale` job). Fake-API results at 50k pods are in [performance.md](performance.md); KWOK has not been run yet, and neither CI job has a recorded run.
+  - *Partial:* `cargo xtask e2e` (run by the CI `e2e` job), `cargo xtask bench` (KWOK) and `cargo xtask bench --fake` exist. CI guards performance at 20k pods against the fake API (the `scale` job). Fake-API results at 50k pods are in [performance.md](performance.md). Both CI jobs passed on 2026-12-30. KWOK has not been run yet.
 - [x] `xtask`: generate JSON Schemas (bottom pattern), shell completions, man pages and the syntect asset dump (bat pattern).
   - *Note:* `ci`, `schema`, `e2e`, `bench`, `demo`, `completions` (bash, zsh, fish, PowerShell, elvish) and `man`; `completions` and `man` write to `target/dist-assets/` and are release assets. No dump step was needed: k9rs uses syntect's bundled binary pack (`SyntaxSet::load_defaults_newlines`), loaded on the first detail view, not at startup (about 1 ms to load and 6 ms for the first YAML line in a release build).
 - [x] `docs/ARCHITECTURE.md` and a `CONTRIBUTING.md` that includes "how to add a resource kind" (target: one descriptor entry, no new view code).
 
-**Exit:** CI is green on 3 OSes (pending first GitHub run). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
+**Exit:** CI is green on 3 OSes (pending on Windows). An empty TUI opens and quits, restoring the terminal even on panic (done, verified with `--debug-panic`). The KWOK benchmark harness runs.
 
 ### Phase 1 — Read-only core (`v0.1`) — "browse anything, fast"
 
@@ -261,7 +263,7 @@ Goal: a k9s user can switch and not miss anything they use every day.
 - [ ] **Mouse** (click, wheel, double-click #4377) with a toggle; clipboard via `arboard` plus OSC 52 over SSH.
   - *Partial:* mouse (when `ui.enableMouse` is set) and clipboard (system or OSC 52) work; not verified in a range of real terminals.
 - [ ] **Packaging:** static musl, Homebrew, `cargo binstall`, winget (#1697), AUR, Nix, Docker.
-  - *Partial:* the cargo-dist 0.34 config and generated `release.yml` (`dist plan` passes, the global build with completions and man pages runs locally, and a host-target archive builds with the `k9rs-<target>/` folder layout), shell and PowerShell installers, the Homebrew formula (tap `cwam/homebrew-tap` is a placeholder), `cargo binstall` metadata, and recipes for Docker, Nix, AUR and winget in `packaging/`. Not verified: no release has been tagged; the musl targets, the Docker image, the Nix build, the AUR package and the winget manifest have not been built, and the musl target could not be added here (`static.rust-lang.org` is blocked). crates.io publishing is ready (`cargo publish --workspace --dry-run` passes). The release steps are in [RELEASING.md](RELEASING.md) and the one-off setup in [PUBLISHING.md](PUBLISHING.md).
+  - *Partial:* the cargo-dist 0.34 config and generated `release.yml` (`dist plan` passes, the global build with completions and man pages runs locally, and a host-target archive builds with the `k9rs-<target>/` folder layout), shell and PowerShell installers, the Homebrew formula (tap `cwam/homebrew-tap`), `cargo binstall` metadata, and recipes for Docker, Nix, AUR and winget in `packaging/`. v0.1.0 built and published every archive (musl included), the installers and the Homebrew formulae. Not verified: `cargo binstall`, the Docker image, the Nix build, the AUR package and the winget manifest. crates.io publishing is ready (`cargo publish --workspace --dry-run` passes). The release steps are in [RELEASING.md](RELEASING.md) and the one-off setup in [PUBLISHING.md](PUBLISHING.md).
 
 **Exit:**
 - Parity checklist complete against the k9s feature inventory in [k9s-architecture.md §4](research/k9s-architecture.md#4-complete-feature-inventory), except the items deferred by [ADR-0007](adr/0007-optional-heavy-features.md).

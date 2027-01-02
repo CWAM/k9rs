@@ -53,10 +53,9 @@ Open:
 ## Release readiness
 
 - **Repository home:** `github.com/cwam/k9rs` (decided 2026-12-26; every URL uses it).
-  Create the repository and push before publishing anything, and claim the crates.io,
+  Claim the crates.io,
   winget (`cwam.k9rs`) and AUR (`k9rs-bin`) names ([PUBLISHING.md](PUBLISHING.md) section 0).
 - **Unfilled placeholders:**
-  - the `HOMEBREW_TAP_TOKEN` secret (the tap repository `cwam/homebrew-tap` exists);
   - the Nix `fakeHash`;
   - AUR `SKIP` sums;
   - winget `InstallerSha256`.
@@ -72,7 +71,7 @@ Open:
 
 ## Test and infrastructure
 
-- **Never run against a real cluster:** the kind e2e (`cargo xtask e2e`), the KWOK bench (`cargo xtask bench`), and the macOS and Windows CI matrix. The first real runs are the maintainer's.
+- **Not run yet:** the KWOK bench (`cargo xtask bench`), and the tests on Windows (that CI job failed at clippy on 2026-12-30). The kind e2e (`cargo xtask e2e`) and the Linux and macOS tests pass in CI.
 - **fakeapi:** the only controller recreates deleted ReplicaSet pods (`--controllers`); no Deployment rollouts, Jobs or garbage collection beyond delete cascades.
 - **PTY tests** are timing-sensitive on loaded machines; prefer filters and `expect` over cursor-position assumptions.
 - **Parallel development:** use a private `CARGO_TARGET_DIR` per worktree (see CONTRIBUTING).

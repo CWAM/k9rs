@@ -6,7 +6,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage = "https://github.com/cwam/k9rs"
 authors.workspace = true
 readme = "README.md"
 keywords = ["kubernetes", "k8s", "tui", "terminal", "k9s"]

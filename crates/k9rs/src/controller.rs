@@ -314,7 +314,7 @@ struct ContainerPick {
 pub const ALL_CONTAINERS: &str = "all containers";
 
 /// How long the on-disk discovery cache of a context is trusted.
-const DISCOVERY_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+const DISCOVERY_TTL: std::time::Duration = std::time::Duration::from_mins(10);
 
 /// Dialog tokens of the controller itself start here, far from the actions'.
 const PICKER_TOKENS: u64 = 1 << 63;
@@ -613,7 +613,7 @@ impl AppController {
             CtlMsg::ToggleDiff => self.toggle_diff(),
             CtlMsg::Explain(row) => self.explain_view(row.as_deref()),
             CtlMsg::ToggleValues => self.toggle_values(),
-            CtlMsg::Key { press, selection } => self.key(press, selection).await,
+            CtlMsg::Key { press, selection } => self.key(press, selection),
             CtlMsg::LastView => self.history_last(),
             CtlMsg::PinnedContext(slot) => self.switch_pinned(slot),
             CtlMsg::Dialog { token, value } => {
@@ -679,7 +679,7 @@ impl AppController {
 
     /// A key the views did not bind. A press with no built-in action left on
     /// it only reaches plugins.
-    async fn key(&mut self, press: Press, selection: Selection) {
+    fn key(&mut self, press: Press, selection: Selection) {
         let key = press.key;
         if press.builtin && self.extra_key(&press, &selection) {
             return;

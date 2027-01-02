@@ -138,7 +138,7 @@ mod tests {
             "k9s:\n  apiServerTimeout: 2m0s\n  gpuVendors: {x: acme.com/gpu}\n  thresholds:\n    \
              cpu: {warn: 40, critical: 200}\n  ui: {logo: \"a\\nb\\n\", crumbsless: true}\n",
         );
-        assert_eq!(api_timeout(&c), Some(Duration::from_secs(120)));
+        assert_eq!(api_timeout(&c), Some(Duration::from_mins(2)));
         assert_eq!(gpu_resources(&c), ["acme.com/gpu"]);
         let p = Prefs::new(&c, "");
         assert_eq!(p.levels.cpu, (40, 90));

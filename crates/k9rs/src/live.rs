@@ -996,7 +996,7 @@ mod tests {
             list().for_each(|e| events.send(e).expect("running"));
             let mut seen = 0;
             while seen < resets {
-                let action = tokio::time::timeout(Duration::from_secs(60), actions.recv());
+                let action = tokio::time::timeout(Duration::from_mins(1), actions.recv());
                 if let Some(Action::TableDelta(_, Delta::Reset(rows))) =
                     action.await.expect("a reset in time")
                 {
