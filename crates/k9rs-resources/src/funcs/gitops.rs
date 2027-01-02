@@ -1,8 +1,8 @@
 //! Flux CD and Argo CD custom resources (ADR-0012): the state their actions
 //! toggle, and the computed cells and health of their tables.
 //!
-//! Idea from sofka (https://github.com/nklmilojevic/sofka, src/columns.rs and
-//! src/argocd.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola
+//! Idea from sofka (<https://github.com/nklmilojevic/sofka>, src/columns.rs
+//! and src/argocd.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola
 //! Milojević: a SUSPENDED column that also reads the Flux Operator's reconcile
 //! annotation, and an AUTO-SYNC column for Argo CD. Written anew for k9rs.
 

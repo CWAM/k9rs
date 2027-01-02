@@ -352,7 +352,7 @@ async fn merge_patch(api: &FakeApi, path: &str, body: &str) -> (u16, Value) {
     (c, serde_json::from_str(&b).unwrap_or(Value::Null))
 }
 
-/// What the GitOps actions rely on (ADR-0012): the opt-in fixtures load, a
+/// What the Flux and Argo CD actions rely on (ADR-0012): the opt-in fixtures load, a
 /// merge patch removes keys set to `null`, and a patch pinned to an old
 /// `resourceVersion` is a `409`.
 #[tokio::test]

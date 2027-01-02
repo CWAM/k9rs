@@ -2,11 +2,11 @@
 //! the object, the change the `flux` CLI or the Argo CD API server would make;
 //! neither that CLI nor the Argo CD API server is needed.
 //!
-//! Idea from sofka (https://github.com/nklmilojevic/sofka, src/app/helpers.rs
-//! @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević: these
-//! actions as plain patches, and keeping an Application's automated policy in
-//! an annotation while auto-sync is off. Written anew for k9rs; the field and
-//! annotation names are the Flux and Argo CD API.
+//! Idea from sofka (<https://github.com/nklmilojevic/sofka>,
+//! src/app/helpers.rs @ 91ad233), MIT OR Apache-2.0, Copyright (c) 2026 Nikola
+//! Milojević: these actions as plain patches, and keeping an Application's
+//! automated policy in an annotation while auto-sync is off. Written anew for
+//! k9rs; the field and annotation names are the Flux and Argo CD API.
 //!
 //! The patches are built by pure functions (tested below); the `async` ones
 //! send them. Those that depend on the object as it was read pin its
