@@ -50,6 +50,10 @@ pub struct ActionDef {
     pub dangerous: bool,
     /// Confirmation required.
     pub confirm: Confirm,
+    /// Its keys are built in only on the kinds that offer the action: a k9s
+    /// plugin on the same key keeps it on every other kind, and is shadowed
+    /// (with a warning) on these unless it sets `override: true`.
+    pub local_keys: bool,
 }
 
 /// Does deleting an object of `gvr` take much more with it than itself? Such
@@ -85,6 +89,7 @@ const fn def(
         mutating: false,
         dangerous: false,
         confirm: Confirm::None,
+        local_keys: false,
     }
 }
 
@@ -106,7 +111,17 @@ impl ActionDef {
         self.access_resource = Some(access);
         self
     }
+    const fn local_keys(mut self) -> Self {
+        self.local_keys = true;
+        self
+    }
 }
+
+/// Kinds whose controller honours a forced reconcile
+/// (`reconcile.fluxcd.io/forceAt`): Flux's HelmRelease and the Flux
+/// Operator's ResourceSetInputProvider and FluxInstance.
+pub const FORCE_RECONCILE: &[&str] =
+    &["helmreleases", "resourcesetinputproviders", "fluxinstances"];
 
 use Capability as C;
 
@@ -162,6 +177,43 @@ pub static ACTIONS: &[ActionDef] = &[
         .via("jobs")
         .mutating(Confirm::YesNo),
     def("suspend", "Suspend/Resume", &["s"], C::Suspend, "patch").mutating(Confirm::None),
+    // Flux CD and Argo CD (ADR-0012): each is a patch of the object, with the
+    // keys of the k9s flux and argocd plugins. Idea from sofka
+    // (https://github.com/nklmilojevic/sofka, src/app/mod.rs @ 91ad233),
+    // MIT OR Apache-2.0, Copyright (c) 2026 Nikola Milojević.
+    def("reconcile", "Reconcile", &["r"], C::Reconcile, "patch")
+        .mutating(Confirm::None)
+        .local_keys(),
+    def(
+        "force_reconcile",
+        "Force reconcile",
+        &["shift-r"],
+        C::Reconcile,
+        "patch",
+    )
+    .on(FORCE_RECONCILE)
+    .mutating(Confirm::None)
+    .local_keys(),
+    def("refresh", "Refresh", &["r"], C::Refresh, "patch")
+        .mutating(Confirm::None)
+        .local_keys(),
+    def(
+        "hard_refresh",
+        "Hard refresh",
+        &["shift-r"],
+        C::Refresh,
+        "patch",
+    )
+    .mutating(Confirm::None)
+    .local_keys(),
+    // Prune asks for the name typed back.
+    def("sync", "Sync", &["shift-z"], C::Sync, "patch")
+        .mutating(Confirm::YesNo)
+        .dangerous()
+        .local_keys(),
+    def("autosync", "Auto-sync off/on", &["s"], C::AutoSync, "patch")
+        .mutating(Confirm::YesNo)
+        .local_keys(),
     def("cordon", "Cordon", &["c"], C::Cordon, "patch").mutating(Confirm::YesNo),
     def("uncordon", "Uncordon", &["u"], C::Cordon, "patch").mutating(Confirm::YesNo),
     def("drain", "Drain", &["r"], C::Drain, "patch")
@@ -380,6 +432,112 @@ mod tests {
         seen.borrow_mut().clear();
         available_actions(&desc("nodes"), Some("d"), false, rec);
         assert!(seen.borrow().iter().all(|(_, _, n)| n.is_none()));
+    }
+
+    const GITOPS: [&str; 6] = [
+        "reconcile",
+        "force_reconcile",
+        "refresh",
+        "hard_refresh",
+        "sync",
+        "autosync",
+    ];
+
+    fn gitops_ids(resource: &str) -> Vec<&'static str> {
+        let acts = available_actions(&desc(resource), Some("n"), false, |_, _, _| true);
+        ids(&acts)
+            .into_iter()
+            .filter(|id| GITOPS.contains(id) || *id == "suspend")
+            .collect()
+    }
+
+    #[test]
+    fn gitops_kinds_offer_their_actions() {
+        assert_eq!(gitops_ids("kustomizations"), ["suspend", "reconcile"]);
+        for force in FORCE_RECONCILE {
+            assert_eq!(
+                gitops_ids(force),
+                ["suspend", "reconcile", "force_reconcile"],
+                "{force}"
+            );
+        }
+        assert_eq!(
+            gitops_ids("applications"),
+            ["refresh", "hard_refresh", "sync", "autosync"]
+        );
+        // An ApplicationSet has no operation to start: no sync, no refresh.
+        assert_eq!(gitops_ids("applicationsets"), ["autosync"]);
+        // Every Flux kind of the list, and no built-in kind besides them.
+        let flux: Vec<_> = Registry::builtin()
+            .iter()
+            .filter(|d| d.capabilities.contains(&C::Reconcile))
+            .map(|d| d.gvr.group.clone())
+            .collect();
+        assert_eq!(flux.len(), 15);
+        assert!(
+            flux.iter()
+                .all(|g| g.ends_with(".fluxcd.io") || g == "fluxcd.controlplane.io"),
+            "{flux:?}"
+        );
+        let sync = ACTIONS.iter().find(|a| a.id == "sync").unwrap();
+        assert!(sync.dangerous && sync.mutating && sync.local_keys);
+        assert!(
+            ACTIONS
+                .iter()
+                .all(|a| GITOPS.contains(&a.id) == a.local_keys)
+        );
+    }
+
+    #[test]
+    fn read_only_removes_every_gitops_action() {
+        for resource in [
+            "kustomizations",
+            "helmreleases",
+            "applications",
+            "applicationsets",
+        ] {
+            let ro = ids(&available_actions(
+                &desc(resource),
+                Some("n"),
+                true,
+                |_, _, _| true,
+            ));
+            assert!(
+                ro.iter().all(|id| !GITOPS.contains(id) && *id != "suspend"),
+                "{resource}: {ro:?}"
+            );
+            assert!(ro.contains(&"yaml"), "{resource}: {ro:?}");
+        }
+    }
+
+    #[test]
+    fn a_denied_patch_greys_out_every_gitops_action() {
+        for resource in [
+            "kustomizations",
+            "helmreleases",
+            "applications",
+            "applicationsets",
+        ] {
+            let acts = available_actions(&desc(resource), Some("n"), false, |verb, gvr, _| {
+                !(verb == "patch" && gvr.resource == resource)
+            });
+            let gitops: Vec<_> = acts
+                .iter()
+                .filter(|(a, _)| GITOPS.contains(&a.id))
+                .collect();
+            assert!(!gitops.is_empty(), "{resource}");
+            for (a, state) in gitops {
+                assert_eq!(
+                    *state,
+                    ActionState::Disabled(DisabledReason::Forbidden {
+                        verb: "patch",
+                        resource: resource.to_owned(),
+                    }),
+                    "{resource} {}",
+                    a.id
+                );
+            }
+        }
     }
 
     #[test]

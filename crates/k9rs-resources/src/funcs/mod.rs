@@ -11,6 +11,8 @@ use crate::metrics::MetricsSample;
 
 mod cluster;
 mod common;
+mod gitops;
+pub use gitops::{APPSET_PAUSED_POLICY, argocd_appset_paused, argocd_auto_sync, flux_suspended};
 mod misc;
 mod net;
 mod node;
@@ -117,6 +119,7 @@ pub fn cell_fn(name: &str) -> Option<CellFn> {
         storage::CELL_FNS,
         misc::CELL_FNS,
         cluster::CELL_FNS,
+        gitops::CELL_FNS,
     ]
     .into_iter()
     .flatten()
@@ -133,6 +136,7 @@ pub fn health_fn(name: &str) -> Option<HealthFn> {
         storage::HEALTH_FNS,
         misc::HEALTH_FNS,
         cluster::HEALTH_FNS,
+        gitops::HEALTH_FNS,
     ]
     .into_iter()
     .flatten()
@@ -151,6 +155,7 @@ pub fn cell_fn_names() -> Vec<&'static str> {
         storage::CELL_FNS,
         misc::CELL_FNS,
         cluster::CELL_FNS,
+        gitops::CELL_FNS,
     ]
     .into_iter()
     .flatten()

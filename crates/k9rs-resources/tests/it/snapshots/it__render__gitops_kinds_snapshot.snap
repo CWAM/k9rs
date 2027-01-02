@@ -1,0 +1,106 @@
+---
+source: crates/k9rs-resources/tests/it/render.rs
+expression: "kinds_table(\"gitops\")"
+---
+===== argoproj.io/v1alpha1/applications
+--- argocd/guestbook [Ok]
+ NAME                   guestbook
+ SYNC                   Synced
+ HEALTH                 Healthy
+ REVISION               0123456
+ AUTO-SYNC              true
+*OPERATION              Succeeded
+*LABELS                 
+*VALID                  
+ AGE                    26h
+--- argocd/multi [Warn]
+ NAME                   multi
+ SYNC                   OutOfSync
+ HEALTH                 Healthy
+ REVISION               0123456,1.4.0
+ AUTO-SYNC              false
+*OPERATION              
+*LABELS                 
+*VALID                  out of sync
+ AGE                    26h
+--- argocd/broken [Error]
+ NAME                   broken
+ SYNC                   Synced
+ HEALTH                 Degraded
+ REVISION               0123456
+ AUTO-SYNC              false
+*OPERATION              Running
+*LABELS                 
+*VALID                  Deployment has 0 ready pods
+ AGE                    26h
+===== argoproj.io/v1alpha1/applicationsets
+--- argocd/clusters [Unknown]
+ NAME                   clusters
+ APPLICATIONS-SYNC      create-only
+*LABELS                 
+*VALID                  
+ AGE                    26h
+--- argocd/teams [Unknown]
+ NAME                   teams
+ APPLICATIONS-SYNC      
+*LABELS                 
+*VALID                  
+ AGE                    26h
+===== fluxcd.controlplane.io/v1/fluxinstances
+--- flux-system/flux [Ok]
+ NAME                   flux
+ READY                  True
+ SUSPENDED              true
+ MESSAGE                Reconciliation finished
+ REVISION               v2.7.0@sha256:abc
+*LABELS                 
+*VALID                  
+ AGE                    26h
+===== helm.toolkit.fluxcd.io/v2/helmreleases
+--- apps/podinfo [Warn]
+ NAME                   podinfo
+ READY                  Unknown
+ SUSPENDED              false
+ MESSAGE                Running 'upgrade' action with timeout of 5m0s
+ REVISION               6.7.1
+*LABELS                 
+*VALID                  Running 'upgrade' action with timeout of 5m0s
+ AGE                    26h
+===== kustomize.toolkit.fluxcd.io/v1/kustomizations
+--- flux-system/apps [Ok]
+ NAME                   apps
+ READY                  True
+ SUSPENDED              false
+ MESSAGE                Applied revision: main@sha1:0123456789abcdef0123456789abcdef01234567
+ REVISION               main@sha1:0123456789abcdef0123456789abcdef01234567
+*LABELS                 
+*VALID                  
+ AGE                    26h
+--- flux-system/infra [Error]
+ NAME                   infra
+ READY                  False
+ SUSPENDED              true
+ MESSAGE                kustomize build failed: accumulating resources
+ REVISION               main@sha1:0123456789abcdef0123456789abcdef01234567
+*LABELS                 
+*VALID                  kustomize build failed: accumulating resources
+ AGE                    26h
+--- flux-system/new [Ok]
+ NAME                   new
+ READY                  
+ SUSPENDED              false
+ MESSAGE                
+ REVISION               
+*LABELS                 
+*VALID                  
+ AGE                    26h
+===== source.toolkit.fluxcd.io/v1/gitrepositories
+--- flux-system/flux-system [Ok]
+ NAME                   flux-system
+ READY                  True
+ SUSPENDED              false
+ MESSAGE                stored artifact for revision 'main@sha1:0123456789abcdef0123456789abcdef01234567'
+ REVISION               main@sha1:0123456789abcdef0123456789abcdef01234567
+*LABELS                 
+*VALID                  
+ AGE                    26h

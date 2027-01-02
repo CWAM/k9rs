@@ -11,8 +11,8 @@ use serde_json::Value;
 use super::util::{NA, NONE, arr_at, field_str, str_at, text};
 use super::{CellFn, Ctx, HealthFn, HealthReport};
 
-/// The `status` of the first condition whose `type` is `kind`, if any.
-fn condition<'a>(obj: &'a Value, kind: &str) -> Option<&'a Value> {
+/// The first condition whose `type` is `kind`, if any.
+pub(super) fn condition<'a>(obj: &'a Value, kind: &str) -> Option<&'a Value> {
     arr_at(obj, "/status/conditions")
         .iter()
         .find(|c| field_str(c, "type") == kind)
