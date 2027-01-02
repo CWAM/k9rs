@@ -15,6 +15,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
 use crate::component::{Component, KeyHint};
 use crate::theme::Theme;
+use crate::widgets::cursor_step;
 
 /// Rows moved by page up and down before the view was ever drawn.
 const PAGE: usize = 10;
@@ -242,14 +243,11 @@ impl Component for SchemaView {
                 vec![Action::Render]
             }
             Action::Key(key) if !key.ctrl && !key.alt => {
-                let page = isize::try_from(self.page).unwrap_or(1);
+                if let Some(step) = cursor_step(key.code, self.page) {
+                    self.move_by(step);
+                    return vec![Action::Render];
+                }
                 match key.code {
-                    KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
-                    KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
-                    KeyCode::PageDown => self.move_by(page),
-                    KeyCode::PageUp => self.move_by(-page),
-                    KeyCode::Char('g') | KeyCode::Home => self.cursor = 0,
-                    KeyCode::Char('G') | KeyCode::End => self.move_by(isize::MAX),
                     KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.enter(),
                     KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') | KeyCode::Esc => {
                         self.up();

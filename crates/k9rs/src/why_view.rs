@@ -107,16 +107,16 @@ impl Component for SharedWhy {
         }
         self.lock().handle_action(action)
     }
-    fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        Component::draw(&mut *self.lock(), frame, area);
-    }
-    fn title(&self) -> String {
-        self.lock().title()
-    }
     fn hints(&self) -> Vec<KeyHint> {
         let mut hints = self.lock().hints();
         hints.push(KeyHint::new("r", "refresh"));
         hints
+    }
+    fn title(&self) -> String {
+        self.lock().title()
+    }
+    fn draw(&mut self, frame: &mut Frame, area: Rect) {
+        self.lock().draw(frame, area);
     }
 }
 

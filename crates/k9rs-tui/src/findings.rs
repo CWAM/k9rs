@@ -18,6 +18,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 use crate::component::{Component, KeyHint};
 use crate::theme::Theme;
+use crate::widgets::cursor_step;
 
 /// Rows moved by page up and down before the view was ever drawn.
 const PAGE: usize = 10;
@@ -154,21 +155,15 @@ impl Component for FindingsView {
         if key.ctrl || key.alt {
             return Vec::new();
         }
-        let page = isize::try_from(self.page).unwrap_or(1);
-        match key.code {
-            KeyCode::Char('j') | KeyCode::Down => self.move_by(1),
-            KeyCode::Char('k') | KeyCode::Up => self.move_by(-1),
-            KeyCode::PageDown => self.move_by(page),
-            KeyCode::PageUp => self.move_by(-page),
-            KeyCode::Char('g') | KeyCode::Home => self.cursor = 0,
-            KeyCode::Char('G') | KeyCode::End => self.move_by(isize::MAX),
-            KeyCode::Enter => {
-                let target = self.lines().get(self.cursor).and_then(|f| f.target.clone());
-                return target.map(Action::Select).into_iter().collect();
-            }
-            _ => return Vec::new(),
+        if let Some(step) = cursor_step(key.code, self.page) {
+            self.move_by(step);
+            return vec![Action::Render];
         }
-        vec![Action::Render]
+        if key.code != KeyCode::Enter {
+            return Vec::new();
+        }
+        let target = self.lines().get(self.cursor).and_then(|f| f.target.clone());
+        target.map(Action::Select).into_iter().collect()
     }
 
     fn draw(&mut self, frame: &mut Frame, area: Rect) {

@@ -186,15 +186,10 @@ pub async fn describe_related(
     kind: Option<&str>,
     obj: &Value,
 ) -> Related {
-    let meta = |k: &str| {
-        obj.pointer(&format!("/metadata/{k}"))
-            .and_then(Value::as_str)
-    };
-    let (ns, name) = (meta("namespace"), meta("name").unwrap_or_default());
+    let (ns, name) = ns_name(obj);
     let mut related = Related::default();
-    match list_events(client, ns, kind.filter(|k| !k.is_empty()), Some(name)).await {
-        Ok(events) => related.events = events,
-        Err(e) => related.events_error = Some(e.to_string()),
+    if let Err(e) = events_into(client, kind, obj, &mut related).await {
+        related.events_error = Some(e.to_string());
     }
     match (gvr.group.as_str(), gvr.resource.as_str()) {
         ("", "nodes") => {
@@ -251,15 +246,10 @@ pub const WHY_JOBS: usize = 500;
 /// matching `*_error` field (`"forbidden"` for a `403`), so the diagnosis can
 /// say "unknown" instead of "none".
 pub async fn why_related(client: &Client, gvr: &Gvr, kind: Option<&str>, obj: &Value) -> Related {
-    let meta = |k: &str| {
-        obj.pointer(&format!("/metadata/{k}"))
-            .and_then(Value::as_str)
-    };
-    let (ns, name) = (meta("namespace"), meta("name").unwrap_or_default());
+    let (ns, name) = ns_name(obj);
     let mut related = Related::default();
-    match list_events(client, ns, kind.filter(|k| !k.is_empty()), Some(name)).await {
-        Ok(events) => related.events = events,
-        Err(e) => related.events_error = Some(why_not(&e)),
+    if let Err(e) = events_into(client, kind, obj, &mut related).await {
+        related.events_error = Some(why_not(&e));
     }
     let split = |r: Option<Result<Vec<Value>>>| match r {
         Some(Ok(items)) => (Some(items), None),
@@ -294,6 +284,28 @@ pub async fn why_related(client: &Client, gvr: &Gvr, kind: Option<&str>, obj: &V
         _ => {}
     }
     related
+}
+
+/// `metadata.namespace` and `metadata.name` of `obj`.
+fn ns_name(obj: &Value) -> (Option<&str>, &str) {
+    let meta = |k: &str| {
+        obj.pointer(&format!("/metadata/{k}"))
+            .and_then(Value::as_str)
+    };
+    (meta("namespace"), meta("name").unwrap_or_default())
+}
+
+/// The events of `obj`, of `kind`, into `related`.
+async fn events_into(
+    client: &Client,
+    kind: Option<&str>,
+    obj: &Value,
+    related: &mut Related,
+) -> Result<()> {
+    let (ns, name) = ns_name(obj);
+    let kind = kind.filter(|k| !k.is_empty());
+    related.events = list_events(client, ns, kind, Some(name)).await?;
+    Ok(())
 }
 
 /// Why a read failed, in a word where there is one.
